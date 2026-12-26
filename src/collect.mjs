@@ -74,21 +74,44 @@ const dirSize = p => exists(p) ? parseInt(run('du', ['-sk', p]).split(/\s/)[0] |
 const progress = text => process.stderr.write(`  ${text}\n`)
 
 const CACHE = path.join(os.tmpdir(), 'mamemop-cache')
-function cacheAge(file) {
-  try { return Date.now() - fs.statSync(file).mtimeMs } catch { return Infinity }
+function safeCacheFile(stat) {
+  return stat.isFile() && stat.uid === process.getuid() && stat.nlink === 1
+}
+function withCacheFile(file, write, use) {
+  try {
+    let dir = fs.lstatSync(CACHE, { throwIfNoEntry: false })
+    if (!dir && write) {
+      fs.mkdirSync(CACHE, { mode: 0o700 })
+      dir = fs.lstatSync(CACHE)
+    }
+    if (!dir?.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o022)) return null
+    const entry = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (entry ? !safeCacheFile(entry) : !write) return null
+
+    // Recheck the opened file before reading or truncating it.
+    const { O_RDONLY, O_WRONLY, O_CREAT, O_NOFOLLOW, O_NONBLOCK } = fs.constants
+    const flags = write ? O_WRONLY | O_CREAT : O_RDONLY
+    const fd = fs.openSync(file, flags | O_NOFOLLOW | O_NONBLOCK, 0o600)
+    try {
+      const stat = fs.fstatSync(fd)
+      return safeCacheFile(stat) ? use(fd, stat) : null
+    } finally { fs.closeSync(fd) }
+  } catch { return null }
+}
+function readCache(file, maxAge = Infinity) {
+  return withCacheFile(file, false, (fd, stat) =>
+    Date.now() - stat.mtimeMs < maxAge ? readJson(fd, null) : null)
 }
 function writeCache(file, value) {
-  try {
-    fs.mkdirSync(CACHE, { recursive: true, mode: 0o700 })
-    fs.writeFileSync(file, JSON.stringify(value))
-  } catch { /* The result is still usable without a disk cache. */ }
+  withCacheFile(file, true, fd => {
+    fs.ftruncateSync(fd)
+    fs.writeFileSync(fd, JSON.stringify(value))
+  })
 }
 function cached(name, hours, compute) {
   const file = path.join(CACHE, name + '.json')
-  if (cacheAge(file) < hours * 3600e3) {
-    const hit = readJson(file, null)
-    if (hit) return hit
-  }
+  const hit = readCache(file, hours * 3600e3)
+  if (hit) return hit
   const value = compute()
   writeCache(file, value)
   return value
@@ -423,16 +446,14 @@ function codexNative(ask) {
     return probes.get(key)
   }
   // Match the TUI's 24-hour cache, including older entries without checkedAt.
-  if (cacheAge(nativeFile) <= 24 * 3600e3) {
-    const skills = readJson(nativeFile)?.skills
-    if (Array.isArray(skills)) return { how: 'native', skills: skills.filter(safeCodexSkill) }
-  }
+  const skills = readCache(nativeFile, 24 * 3600e3)?.skills
+  if (Array.isArray(skills)) return { how: 'native', skills: skills.filter(safeCodexSkill) }
   return null
 }
 
 // how: 'native' (read without a model) | 'asked' (the agent answered) | 'failed' | null (never asked)
 function agentsLoaded(ask) {
-  const answers = ask ? askAgents() : readJson(path.join(CACHE, 'ask.json'))
+  const answers = ask ? askAgents() : readCache(path.join(CACHE, 'ask.json')) ?? {}
   return AGENTS.map(agent => {
     if (agent.id === 'codex') return { ...agent, how: null, skills: null, ...codexNative(ask) }
     const answer = answers[agent.name]
