@@ -954,8 +954,10 @@ export function collectDiff({ save = false } = {}) {
   const file = path.join(dir, 'snapshot.json')
   const currentAt = new Date().toISOString()
   // snapshotState can write other cache files, so validate the directory first.
-  if (!lstatSafe(dir)?.isDirectory()) throw new InvalidSnapshotDirectoryError('Invalid snapshot directory')
-  fs.chmodSync(dir, 0o700)
+  const invalid = () => new InvalidSnapshotDirectoryError('Invalid snapshot directory')
+  try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }) } catch { throw invalid() }
+  if (!lstatSafe(dir)?.isDirectory()) throw invalid()
+  try { fs.chmodSync(dir, 0o700) } catch { throw invalid() }
   const state = snapshotState()
   const stat = lstatSafe(file)
   const raw = stat?.isFile() ? readJson(file) : null
