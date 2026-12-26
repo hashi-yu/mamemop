@@ -133,6 +133,22 @@ const globalInstructions = () => [
   path.join(piDir(), 'AGENTS.md'),
   home('.config/opencode/AGENTS.md'),
 ].map(file => ({ name: tilde(file), file }))
+
+// Rules folders and override instruction files documented by each tool. Each entry keeps the agent that reads it.
+const ruleFiles = (dir, ext) => list(dir).filter(name => !name.startsWith('.') && name.endsWith(ext)).map(name => path.join(dir, name))
+const extraProjectInstructions = root => [
+  ...ruleFiles(path.join(root, '.agents/rules'), '.md').map(file => ({ agent: 'antigravity', scope: 'project', name: path.relative(root, file), file })),
+  ...ruleFiles(path.join(root, '.cursor/rules'), '.mdc').map(file => ({ agent: 'cursor', scope: 'project', name: path.relative(root, file), file })),
+]
+const extraGlobalInstructions = () => {
+  const geminiConfig = home('.gemini/config'), pi = piDir()
+  return [
+    ...ruleFiles(path.join(claudeDir(), 'rules'), '.md').map(file => ({ agent: 'claude-code', scope: 'global', name: tilde(file), file })),
+    ...[path.join(geminiConfig, 'AGENTS.md'), path.join(geminiConfig, 'GEMINI.md')].map(file => ({ agent: 'antigravity', scope: 'global', name: tilde(file), file })),
+    ...ruleFiles(path.join(geminiConfig, 'rules'), '.md').map(file => ({ agent: 'antigravity', scope: 'global', name: tilde(file), file })),
+    ...[path.join(pi, 'AGENTS.override.md'), path.join(pi, 'CLAUDE.md')].map(file => ({ agent: 'pi', scope: 'global', name: tilde(file), file })),
+  ]
+}
 const PROJECT_CONFIGS = [
   ['.claude', 'claude-code'],
   ['.agents', 'shared'],
@@ -168,10 +184,15 @@ export function collectHere({ cwd = process.cwd() } = {}) {
   const root = repoRoot || abs
 
   const candidates = [
-    ...PROJECT_INSTRUCTIONS.map(name => ({ scope: 'project', name, file: path.join(root, name) })),
-    ...globalInstructions().map(item => ({ scope: 'global', name: item.name, file: item.file })),
+    ...PROJECT_INSTRUCTIONS.map(name => ({ scope: 'project', name, file: path.join(root, name), base: true })),
+    ...globalInstructions().map(item => ({ scope: 'global', name: item.name, file: item.file, base: true })),
+    ...extraProjectInstructions(root).map(item => ({ ...item, base: false })),
+    ...extraGlobalInstructions().map(item => ({ ...item, base: false })),
   ]
   const instructions = []
+  // One canonical file counts once when cwd === $HOME or folders overlap. Existing project/global instruction
+  // aliases (AGENTS.md linked to CLAUDE.md) stay listed with their link relation.
+  const seenCanonical = new Map()
   for (const item of candidates) {
     if (!isFile(item.file)) continue
     if (isBlockedCredentialFile(item.file)) continue
@@ -180,16 +201,27 @@ export function collectHere({ cwd = process.cwd() } = {}) {
     let realPath = item.file
     try { realPath = fs.realpathSync(item.file) } catch {}
     if (isBlockedCredentialFile(realPath)) continue
-    const buf = fs.readFileSync(item.file)
+    const identity = item.base ? path.basename(item.file) : null
+    const prior = seenCanonical.get(realPath)
+    if (prior) {
+      if (!item.base || !prior.allBase || (identity !== null && prior.baseIdentities.has(identity))) continue
+      prior.baseIdentities.add(identity)
+    } else {
+      seenCanonical.set(realPath, { allBase: !!item.base, baseIdentities: new Set(item.base ? [identity] : []) })
+    }
+    let buf
+    try { buf = fs.readFileSync(item.file) } catch { continue }
     const text = buf.toString('utf8')
     const lines = text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
+    let linkTarget = null
+    if (isLink) { try { linkTarget = tilde(fs.readlinkSync(item.file)) } catch {} }
     instructions.push({
       scope: item.scope,
       name: item.name,
       path: tilde(item.file),
       realPath: tilde(realPath),
       isLink,
-      linkTarget: isLink ? tilde(fs.readlinkSync(item.file)) : null,
+      linkTarget,
       bytes: buf.length,
       lines,
       sha1: crypto.createHash('sha1').update(buf).digest('hex'),
@@ -559,7 +591,7 @@ const globalInstructionLoads = () => [
   { agent: 'antigravity', scope: 'global', file: home('.gemini/GEMINI.md') },
   { agent: 'pi', scope: 'global', file: path.join(piDir(), 'AGENTS.md') },
   { agent: 'opencode', scope: 'global', file: home('.config/opencode/AGENTS.md') },
-].map(item => ({ ...item, name: tilde(item.file) }))
+].map(item => ({ ...item, name: tilde(item.file) })).concat(extraGlobalInstructions())
 // What opencode reads while the file above does not exist.
 const opencodeFallback = () => {
   const file = path.join(claudeDir(), 'CLAUDE.md')
@@ -610,10 +642,18 @@ export function collectBloat({ cwd = process.cwd(), skills: sharedSkills = null,
   const instructionFiles = [
     ...[...globalInstructionLoads(), ...(isFile(home('.config/opencode/AGENTS.md')) ? [] : [opencodeFallback()])].map(item => ({ ...item, path: item.file })),
     ...PROJECT_INSTRUCTION_LOADS.map(item => ({ ...item, path: path.join(root, item.name) })),
+    ...extraProjectInstructions(root).map(item => ({ ...item, path: item.file })),
   ]
+  const seenInstructionLoads = new Set()
   for (const item of instructionFiles) {
     const st = statSafe(item.path)
     if (!st || !st.isFile()) continue
+    if (isBlockedCredentialFile(item.path)) continue
+    const realPath = realOf(item.path)
+    if (isBlockedCredentialFile(realPath)) continue
+    const key = `${item.agent}\0${realPath}`
+    if (seenInstructionLoads.has(key)) continue
+    seenInstructionLoads.add(key)
     ensureAgent(item.agent)
     const bytes = st.size
     rows.push({

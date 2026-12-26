@@ -243,6 +243,7 @@ test('blank config root overrides fall back to home paths across collectors and 
     enabledPlugins: { 'home-on@m': true }, mcpServers: { 'cc-home-server': { command: 'npx' } },
   })
   fx.write('.claude/CLAUDE.md', '# home claude\n')
+  fx.write('.claude/rules/home-rule.md', '# home rule\n')
   fx.write('.claude/skills/home-cc/SKILL.md', skillFile('home-cc'))
   fx.write('.codex/config.toml', 'model = "home-codex"\n[mcp_servers.cx-home-server]\ncommand = "npx"\n')
   fx.write('.codex/hooks.json', { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo home-codex' }] }] } })
@@ -250,6 +251,8 @@ test('blank config root overrides fall back to home paths across collectors and 
   fx.write('.codex/skills/home-cx/SKILL.md', skillFile('home-cx'))
   fx.write('.pi/agent/settings.json', { defaultProvider: 'home', defaultModel: 'home-pi' })
   fx.write('.pi/agent/AGENTS.md', '# home pi\n')
+  fx.write('.pi/agent/AGENTS.override.md', '# home pi override\n')
+  fx.write('.pi/agent/CLAUDE.md', '# home pi claude\n')
   fx.write('.pi/agent/mcp.json', { mcpServers: { 'pi-home-server': { command: 'npx' } } })
   fx.write('.pi/agent/extensions/home-ext.ts', 'export default function home() {}\n')
   fx.write('.pi/agent/skills/home-pi/SKILL.md', skillFile('home-pi'))
@@ -258,8 +261,9 @@ test('blank config root overrides fall back to home paths across collectors and 
   const hookFiles = out.hooks.rows.map(h => h.file)
   for (const file of ['~/.claude/settings.json', '~/.codex/hooks.json', '~/.pi/agent/extensions/home-ext.ts']) assert.ok(hookFiles.includes(file), file)
   assert.deepEqual(out.skills.rows.map(r => r.name).sort(), ['home-cc', 'home-cx', 'home-pi'])
-  for (const file of ['~/.claude/CLAUDE.md', '~/.codex/AGENTS.md', '~/.pi/agent/AGENTS.md']) {
+  for (const file of ['~/.claude/CLAUDE.md', '~/.claude/rules/home-rule.md', '~/.codex/AGENTS.md', '~/.pi/agent/AGENTS.md', '~/.pi/agent/AGENTS.override.md', '~/.pi/agent/CLAUDE.md']) {
     assert.ok(out.here.instructions.some(i => i.scope === 'global' && i.path === file), file)
+    assert.ok(out.bloat.rows.some(r => r.kind === 'instruction' && r.path === file), file)
   }
   assert.deepEqual(out.mcp.rows.map(r => [r.agent, r.name, r.file]).sort(), [
     ['claude-code', 'cc-home-server', '~/.claude/settings.json'],
@@ -326,6 +330,212 @@ test('collectHere skips blocked credential files without reading them', t => {
   const here = JSON.parse(r.stdout)
   assert.ok(here.instructions.some(i => i.path === '~/projects/app/CLAUDE.md'))
   assert.ok(!here.instructions.some(i => i.path === '~/alt-claude/CLAUDE.md' || i.path === '~/alt-pi/AGENTS.md'))
+  assert.ok(!r.stdout.includes(sentinel))
+})
+
+test('collectHere, collectBloat and status collect rules folders and override instruction files', t => {
+  const fx = configFixture(t, 'instruction-rules')
+  const body = label => `# ${label}\nsecond line\n`
+  const files = {
+    '.claude/rules/claude-rule.md': body('claude rule'),
+    '.claude/rules/notes.txt': 'not markdown\n',
+    '.gemini/config/AGENTS.md': body('antigravity agents'),
+    '.gemini/config/GEMINI.md': body('antigravity gemini'),
+    '.gemini/config/rules/antigravity-rule.md': body('antigravity rule'),
+    '.gemini/config/rules/ignore.mdc': 'wrong extension\n',
+    '.pi/agent/AGENTS.md': body('pi agents'),
+    '.pi/agent/AGENTS.override.md': body('pi override'),
+    '.pi/agent/CLAUDE.md': body('pi claude'),
+    'projects/app/.agents/rules/workspace-rule.md': body('workspace rule'),
+    'projects/app/.agents/rules/ignore.txt': 'not markdown\n',
+    'projects/app/.cursor/rules/cursor-rule.mdc': body('cursor rule'),
+    'projects/app/.cursor/rules/ignore.md': 'wrong extension\n',
+    'projects/app/.cursorrules': 'legacy cursor rules\n',
+  }
+  for (const [rel, text] of Object.entries(files)) fx.write(rel, text)
+  const out = fx.run({})
+
+  const wantHere = [
+    ['global', '~/.claude/rules/claude-rule.md', '~/.claude/rules/claude-rule.md', 'claude rule'],
+    ['global', '~/.gemini/config/AGENTS.md', '~/.gemini/config/AGENTS.md', 'antigravity agents'],
+    ['global', '~/.gemini/config/GEMINI.md', '~/.gemini/config/GEMINI.md', 'antigravity gemini'],
+    ['global', '~/.gemini/config/rules/antigravity-rule.md', '~/.gemini/config/rules/antigravity-rule.md', 'antigravity rule'],
+    ['global', '~/.pi/agent/AGENTS.md', '~/.pi/agent/AGENTS.md', 'pi agents'],
+    ['global', '~/.pi/agent/AGENTS.override.md', '~/.pi/agent/AGENTS.override.md', 'pi override'],
+    ['global', '~/.pi/agent/CLAUDE.md', '~/.pi/agent/CLAUDE.md', 'pi claude'],
+    ['project', '.agents/rules/workspace-rule.md', '~/projects/app/.agents/rules/workspace-rule.md', 'workspace rule'],
+    ['project', '.cursor/rules/cursor-rule.mdc', '~/projects/app/.cursor/rules/cursor-rule.mdc', 'cursor rule'],
+  ]
+  for (const [scope, name, relPath, label] of wantHere) {
+    const row = out.here.instructions.find(i => i.scope === scope && i.name === name && i.path === relPath)
+    assert.ok(row, `${scope}:${name}`)
+    assert.equal(row.bytes, Buffer.byteLength(body(label)), name)
+    assert.equal(row.lines, 2, name)
+    assert.equal(out.here.instructions.filter(i => i.path === relPath).length, 1, name)
+  }
+  assert.ok(out.here.instructions.some(i => i.scope === 'project' && i.name === '.cursorrules'))
+  for (const file of ['~/.claude/rules/notes.txt', '~/.gemini/config/rules/ignore.mdc', '~/projects/app/.agents/rules/ignore.txt', '~/projects/app/.cursor/rules/ignore.md']) {
+    assert.ok(!out.here.instructions.some(i => i.path === file), file)
+  }
+
+  const wantBloat = [
+    ['claude-code', '~/.claude/rules/claude-rule.md', 'global', '~/.claude/rules/claude-rule.md', 'claude rule'],
+    ['antigravity', '~/.gemini/config/AGENTS.md', 'global', '~/.gemini/config/AGENTS.md', 'antigravity agents'],
+    ['antigravity', '~/.gemini/config/GEMINI.md', 'global', '~/.gemini/config/GEMINI.md', 'antigravity gemini'],
+    ['antigravity', '~/.gemini/config/rules/antigravity-rule.md', 'global', '~/.gemini/config/rules/antigravity-rule.md', 'antigravity rule'],
+    ['pi', '~/.pi/agent/AGENTS.md', 'global', '~/.pi/agent/AGENTS.md', 'pi agents'],
+    ['pi', '~/.pi/agent/AGENTS.override.md', 'global', '~/.pi/agent/AGENTS.override.md', 'pi override'],
+    ['pi', '~/.pi/agent/CLAUDE.md', 'global', '~/.pi/agent/CLAUDE.md', 'pi claude'],
+    ['antigravity', '~/projects/app/.agents/rules/workspace-rule.md', 'project', '.agents/rules/workspace-rule.md', 'workspace rule'],
+    ['cursor', '~/projects/app/.cursor/rules/cursor-rule.mdc', 'project', '.cursor/rules/cursor-rule.mdc', 'cursor rule'],
+  ]
+  for (const [agent, relPath, scope, name, label] of wantBloat) {
+    const rows = out.bloat.rows.filter(r => r.kind === 'instruction' && r.agent === agent && r.path === relPath)
+    assert.equal(rows.length, 1, `${agent}:${relPath}`)
+    assert.equal(rows[0].scope, scope, `${agent}:${name}`)
+    assert.equal(rows[0].name, name, `${agent}:${name}`)
+    assert.equal(rows[0].bytes, Buffer.byteLength(body(label)), `${agent}:${name}`)
+    assert.equal(rows[0].tokens, Math.ceil(Buffer.byteLength(body(label)) / 4), `${agent}:${name}`)
+  }
+  for (const file of ['~/.claude/rules/notes.txt', '~/.gemini/config/rules/ignore.mdc', '~/projects/app/.agents/rules/ignore.txt', '~/projects/app/.cursor/rules/ignore.md']) {
+    assert.ok(!out.bloat.rows.some(r => r.path === file), file)
+  }
+  const agentBytes = id => out.bloat.agents.find(a => a.agent === id)?.instructionBytes || 0
+  assert.equal(agentBytes('claude-code'), Buffer.byteLength(body('claude rule')))
+  assert.equal(agentBytes('cursor'), Buffer.byteLength(body('cursor rule')))
+  assert.equal(agentBytes('antigravity'), Buffer.byteLength(body('antigravity agents')) + Buffer.byteLength(body('antigravity gemini')) + Buffer.byteLength(body('antigravity rule')) + Buffer.byteLength(body('workspace rule')))
+  assert.equal(agentBytes('pi'), Buffer.byteLength(body('pi agents')) + Buffer.byteLength(body('pi override')) + Buffer.byteLength(body('pi claude')))
+
+  const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+  const status = spawnSync(process.execPath, [cli, 'status', '--json'], { cwd: fx.repo, env: { HOME: fx.home, TMPDIR: fx.tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1' }, encoding: 'utf8', timeout: 20000 })
+  assert.equal(status.error, undefined, String(status.error))
+  assert.equal(status.status, 0, status.stderr)
+  const summary = JSON.parse(status.stdout)
+  assert.equal(summary.rows.find(r => r.area === 'here').detail, `${out.here.instructions.length} instructions, ${out.here.configs.length} configs, ${out.here.localSkills.length} local skills`)
+  assert.equal(summary.rows.find(r => r.area === 'bloat').count, out.bloat.rows.length)
+})
+
+test('rules folders and override instructions respect CLAUDE_CONFIG_DIR and PI_CODING_AGENT_DIR', t => {
+  const fx = configFixture(t, 'instruction-overrides')
+  fx.write('alt-claude/CLAUDE.md', '# alt claude\n')
+  fx.write('alt-claude/rules/alt-rule.md', '# alt rule\n')
+  fx.write('alt-pi/AGENTS.md', '# alt pi\n')
+  fx.write('alt-pi/AGENTS.override.md', '# alt pi override\n')
+  fx.write('alt-pi/CLAUDE.md', '# alt pi claude\n')
+  fx.write('.claude/CLAUDE.md', '# old claude\n')
+  fx.write('.claude/rules/old-rule.md', '# old rule\n')
+  fx.write('.pi/agent/AGENTS.md', '# old pi\n')
+  fx.write('.pi/agent/AGENTS.override.md', '# old override\n')
+  fx.write('.pi/agent/CLAUDE.md', '# old pi claude\n')
+  const out = fx.run({ CLAUDE_CONFIG_DIR: '  ~/alt-claude  ', PI_CODING_AGENT_DIR: '~/alt-pi' })
+  const want = ['~/alt-claude/CLAUDE.md', '~/alt-claude/rules/alt-rule.md', '~/alt-pi/AGENTS.md', '~/alt-pi/AGENTS.override.md', '~/alt-pi/CLAUDE.md']
+  const old = ['~/.claude/CLAUDE.md', '~/.claude/rules/old-rule.md', '~/.pi/agent/AGENTS.md', '~/.pi/agent/AGENTS.override.md', '~/.pi/agent/CLAUDE.md']
+  const herePaths = out.here.instructions.map(i => i.path), bloatPaths = out.bloat.rows.filter(r => r.kind === 'instruction').map(r => r.path)
+  for (const file of want) {
+    assert.ok(herePaths.includes(file), `here ${file}`)
+    assert.ok(bloatPaths.includes(file), `bloat ${file}`)
+  }
+  for (const file of old) {
+    assert.ok(!herePaths.includes(file), `here ${file}`)
+    assert.ok(!bloatPaths.includes(file), `bloat ${file}`)
+  }
+  assert.ok(out.bloat.rows.some(r => r.kind === 'instruction' && r.agent === 'claude-code' && r.path === '~/alt-claude/rules/alt-rule.md'))
+  assert.ok(out.bloat.rows.some(r => r.kind === 'instruction' && r.agent === 'pi' && r.path === '~/alt-pi/AGENTS.override.md'))
+  assert.ok(out.bloat.rows.some(r => r.kind === 'instruction' && r.agent === 'pi' && r.path === '~/alt-pi/CLAUDE.md'))
+})
+
+test('cwd === $HOME lists each canonical instruction file once', t => {
+  const fx = configFixture(t, 'instruction-home-dedupe')
+  fx.write('.claude/CLAUDE.md', '# home claude\n')
+  fx.write('.claude/rules/home-rule.md', '# home rule\n')
+  fx.write('.codex/AGENTS.md', '# home codex\n')
+  fx.write('.gemini/config/rules/global-rule.md', '# global rule\n')
+  fx.write('.agents/rules/project-rule.md', '# project rule\n')
+  const out = fx.run({}, fx.home)
+  const paths = out.here.instructions.map(i => i.path)
+  for (const file of ['~/.claude/CLAUDE.md', '~/.claude/rules/home-rule.md', '~/.codex/AGENTS.md', '~/.gemini/config/rules/global-rule.md', '~/.agents/rules/project-rule.md']) {
+    assert.equal(paths.filter(p => p === file).length, 1, file)
+  }
+  assert.equal(new Set(out.here.instructions.map(i => i.realPath)).size, out.here.instructions.length)
+  const mine = out.here.instructions.find(i => i.path === '~/.claude/CLAUDE.md')
+  assert.deepEqual([mine.scope, mine.name], ['project', '.claude/CLAUDE.md'])
+  const codex = out.here.instructions.find(i => i.path === '~/.codex/AGENTS.md')
+  assert.deepEqual([codex.scope, codex.name], ['project', '.codex/AGENTS.md'])
+  assert.equal(out.bloat.rows.filter(r => r.kind === 'instruction' && r.agent === 'claude-code' && r.path === '~/.claude/CLAUDE.md').length, 1)
+  assert.equal(out.bloat.rows.filter(r => r.kind === 'instruction' && r.agent === 'opencode' && r.path === '~/.claude/CLAUDE.md' && r.shared).length, 1)
+  assert.equal(out.bloat.rows.filter(r => r.kind === 'instruction' && r.agent === 'codex' && r.path === '~/.codex/AGENTS.md').length, 1)
+})
+
+test('config roots set to $HOME deduplicate against project instructions, including overlapping rules', t => {
+  const fx = configFixture(t, 'instruction-root-dedupe')
+  fx.write('AGENTS.md', '# home agents\n')
+  fx.write('CLAUDE.md', '# home claude\n')
+  fx.write('AGENTS.override.md', '# home override\n')
+  fx.write('.gemini/config/rules/shared.md', '# shared rule\n')
+  fx.write('.claude/rules/home-rule.md', '# home claude rule\n')
+  fx.write('rules/root-rule.md', '# root rule\n')
+  fs.mkdirSync(path.join(fx.home, '.agents/rules'), { recursive: true })
+  fs.symlinkSync('../../.gemini/config/rules/shared.md', path.join(fx.home, '.agents/rules/shared-link.md'))
+  const out = fx.run({ CLAUDE_CONFIG_DIR: '~', PI_CODING_AGENT_DIR: '~' }, fx.home)
+  const lines = out.here.instructions
+  assert.equal(lines.filter(i => i.path === '~/AGENTS.md').length, 1)
+  assert.equal(lines.filter(i => i.path === '~/CLAUDE.md').length, 1)
+  assert.equal(lines.filter(i => i.path === '~/AGENTS.override.md').length, 1)
+  assert.equal(new Set(lines.map(i => i.realPath)).size, lines.length)
+  assert.deepEqual([lines.find(i => i.path === '~/AGENTS.md').scope, lines.find(i => i.path === '~/AGENTS.md').name], ['project', 'AGENTS.md'])
+  assert.deepEqual([lines.find(i => i.path === '~/CLAUDE.md').scope, lines.find(i => i.path === '~/CLAUDE.md').name], ['project', 'CLAUDE.md'])
+  const shared = lines.filter(i => i.path === '~/.agents/rules/shared-link.md' || i.path === '~/.gemini/config/rules/shared.md')
+  assert.equal(shared.length, 1)
+  assert.deepEqual([shared[0].scope, shared[0].name, shared[0].isLink], ['project', '.agents/rules/shared-link.md', true])
+  assert.ok(lines.some(i => i.scope === 'global' && i.path === '~/AGENTS.override.md'))
+  assert.ok(lines.some(i => i.scope === 'global' && i.path === '~/rules/root-rule.md'))
+  assert.ok(!lines.some(i => i.path === '~/.claude/rules/home-rule.md'))
+
+  const rows = out.bloat.rows.filter(r => r.kind === 'instruction')
+  const pi = rows.filter(r => r.agent === 'pi').map(r => r.path)
+  for (const file of ['~/AGENTS.md', '~/CLAUDE.md', '~/AGENTS.override.md']) assert.equal(pi.filter(p => p === file).length, 1, file)
+  assert.equal(rows.filter(r => r.agent === 'claude-code' && r.path === '~/CLAUDE.md').length, 1)
+  assert.equal(rows.filter(r => r.agent === 'claude-code' && r.path === '~/rules/root-rule.md').length, 1)
+  assert.equal(rows.filter(r => r.agent === 'antigravity' && r.path === '~/.gemini/config/rules/shared.md').length, 1)
+  assert.equal(rows.filter(r => r.agent === 'antigravity' && r.path === '~/.agents/rules/shared-link.md').length, 0)
+})
+
+test('rules folders skip credential links, broken links and non-regular files', t => {
+  const fx = configFixture(t, 'instruction-safe')
+  const sentinel = 'RULES_SAFE_SENTINEL_7711'
+  fx.write('alt-claude/.credentials.json', JSON.stringify({ apiKey: sentinel }), 0o000)
+  fx.write('store.json', JSON.stringify({ apiKey: sentinel }))
+  fx.write('alt-pi/placeholder', '')
+  fs.mkdirSync(path.join(fx.home, 'alt-claude/rules'), { recursive: true })
+  fs.symlinkSync('../.credentials.json', path.join(fx.home, 'alt-claude/rules/leak.md'))
+  fs.symlinkSync('../store.json', path.join(fx.home, 'alt-pi/models.json'))
+  fs.symlinkSync('models.json', path.join(fx.home, 'alt-pi/AGENTS.override.md'))
+  fs.symlinkSync('models.json', path.join(fx.home, 'alt-pi/CLAUDE.md'))
+  fx.write('.gemini/config/rules/global.md', '# global rule\n')
+  fx.write('projects/app/.cursor/rules/ok.mdc', '# ok\n')
+  fs.symlinkSync('/no/such/file', path.join(fx.repo, '.cursor/rules/broken.mdc'))
+  fs.mkdirSync(path.join(fx.repo, '.agents/rules/folder.md'), { recursive: true })
+  fs.symlinkSync(path.join(fx.home, '.gemini/config/rules'), path.join(fx.repo, '.agents/rules/linkdir.md'))
+  const fifo = path.join(fx.repo, '.cursor/rules/pipe.mdc')
+  const fifoCreated = spawnSync('mkfifo', [fifo]).status === 0
+  const script = `const { collectHere, collectBloat } = await import(${JSON.stringify(MODULE)}); const cwd = process.cwd(); console.log(JSON.stringify({ here: collectHere({ cwd }), bloat: collectBloat({ cwd, skills: { agents: [], rows: [] }, mcp: { totals: { byAgent: {} } } }) }))`
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: fx.repo,
+    env: { HOME: fx.home, TMPDIR: fx.tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1', CLAUDE_CONFIG_DIR: '~/alt-claude', PI_CODING_AGENT_DIR: '~/alt-pi' },
+    encoding: 'utf8', timeout: 20000,
+  })
+  assert.equal(r.error, undefined, String(r.error))
+  assert.equal(r.status, 0, r.stderr)
+  const out = JSON.parse(r.stdout)
+  const herePaths = out.here.instructions.map(i => i.path), bloatPaths = out.bloat.rows.filter(r => r.kind === 'instruction').map(r => r.path)
+  for (const file of ['~/.gemini/config/rules/global.md', '~/projects/app/.cursor/rules/ok.mdc']) {
+    assert.ok(herePaths.includes(file), `here ${file}`)
+    assert.ok(bloatPaths.includes(file), `bloat ${file}`)
+  }
+  for (const file of ['~/alt-claude/rules/leak.md', '~/alt-pi/AGENTS.override.md', '~/alt-pi/CLAUDE.md', '~/projects/app/.cursor/rules/broken.mdc', '~/projects/app/.agents/rules/folder.md', '~/projects/app/.agents/rules/linkdir.md', ...(fifoCreated ? ['~/projects/app/.cursor/rules/pipe.mdc'] : [])]) {
+    assert.ok(!herePaths.includes(file), `here ${file}`)
+    assert.ok(!bloatPaths.includes(file), `bloat ${file}`)
+  }
   assert.ok(!r.stdout.includes(sentinel))
 })
 
