@@ -38,3 +38,37 @@ test('--help mentions --version, and where --theme and --icons are explained', (
   assert.match(tui, /--theme/)
   assert.match(tui, /--icons/)
 })
+
+for (const kind of ['read-only directory', 'regular file']) {
+  for (const args of [['--version'], ['--help'], ['status', '--json']]) {
+    test(`${args.join(' ')} works with a ${kind} as TMPDIR`, () => {
+      const home = fs.mkdtempSync(`${os.tmpdir()}/mamemop-cli-`)
+      const tmp = `${home}/tmp`
+      try {
+        if (kind === 'regular file') fs.writeFileSync(tmp, 'untouched')
+        else fs.mkdirSync(tmp, { mode: 0o555 })
+        const env = { HOME: home, TMPDIR: tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+        const { status, stdout, stderr } = spawnSync(process.execPath, [CLI, ...args], { cwd: home, env, encoding: 'utf8' })
+        assert.equal(status, 0, stderr)
+        assert.doesNotMatch(stderr, /Error:|mamemop-cache/)
+        if (args[0] === '--version') assert.equal(stdout, `${pkg.version}\n`)
+        else if (args[0] === '--help') assert.match(stdout, /--version/)
+        else assert.equal(JSON.parse(stdout).summary.skills, 0)
+        if (kind === 'regular file') assert.equal(fs.readFileSync(tmp, 'utf8'), 'untouched')
+      } finally {
+        if (kind === 'read-only directory') fs.chmodSync(tmp, 0o755)
+        fs.rmSync(home, { recursive: true, force: true })
+      }
+    })
+  }
+}
+
+test('help and version leave a writable TMPDIR empty', t => {
+  const tmp = fs.mkdtempSync(`${os.tmpdir()}/mamemop-cli-`)
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  for (const arg of ['--help', '--version']) {
+    const result = spawnSync(process.execPath, [CLI, arg], { cwd: tmp, env: { HOME: tmp, TMPDIR: tmp } })
+    assert.equal(result.status, 0)
+    assert.deepEqual(fs.readdirSync(tmp), [])
+  }
+})
