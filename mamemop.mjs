@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // mamemop: where AI coding agents' config lives on this machine, who installed it, and which agent loads it.
 // Read-only unless a maintain command is given --apply. Entry point: parses argv, picks a command from the table, reports errors.
+import fs from 'node:fs'
 import { COMMANDS, GROUPS, LIST_FLAGS, CliError, fail } from './src/commands.mjs'
 import { setColor, bold, dim, pad } from './src/render.mjs'
 
@@ -9,6 +10,8 @@ const GLOBAL_FLAGS = {
   'no-color': { help: 'no colour (also off when NO_COLOR is set or stdout is not a terminal)' },
   help: { help: 'show help (also -h)' },
 }
+// Only without a command, so no command lists it as its own.
+const TOP_FLAGS = { version: { help: 'print the version of mamemop' }, ...GLOBAL_FLAGS }
 // A command's own flags are { name: help } or { name: { arg, help } } when the flag takes a value.
 const ownFlags = cmd => Object.entries(cmd.flags || {}).map(([name, flag]) => [name, typeof flag === 'string' ? { help: flag } : flag])
 const flagsOf = cmd => ({
@@ -27,7 +30,7 @@ function parse(argv) {
     if (token === '-h') { opts.help = true; continue }
     if (!token.startsWith('--') || token === '--') { if (token.startsWith('-') && token !== '-') fail(`unknown option ${token}`); positionals.push(token); continue }
     const eq = token.indexOf('='), name = token.slice(2, eq < 0 ? undefined : eq)
-    if (!VALUE_FLAGS.has(name)) { if (eq >= 0 && (Object.hasOwn(GLOBAL_FLAGS, name) || Object.hasOwn(LIST_FLAGS, name))) fail(`--${name} takes no value`); opts[name] = eq < 0 ? true : token.slice(eq + 1); continue }
+    if (!VALUE_FLAGS.has(name)) { if (eq >= 0 && (Object.hasOwn(TOP_FLAGS, name) || Object.hasOwn(LIST_FLAGS, name))) fail(`--${name} takes no value`); opts[name] = eq < 0 ? true : token.slice(eq + 1); continue }
     if (eq >= 0) opts[name] = token.slice(eq + 1)
     else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) opts[name] = argv[++i]
     else fail(`--${name} needs a value`)
@@ -60,11 +63,12 @@ ${bold('Usage')}
 ${GROUPS.map(group => `${bold(group.title)}${group.note ? dim('  ' + group.note) : ''}\n${group.commands.map(commandLine).join('\n')}`).join('\n\n')}
 
 ${bold('Options')}
-${Object.entries({ ...LIST_FLAGS, ...GLOBAL_FLAGS }).map(flagLine).join('\n')}
+${Object.entries({ ...LIST_FLAGS, ...TOP_FLAGS }).map(flagLine).join('\n')}
 
   With no filter and no --all, --sort, --reverse or --limit, a command prints a summary dashboard.
   With any of them, it prints a table. --json prints data.
   --apply is not a global flag: it is accepted by clean, fix and backup only.
+  --theme and --icons change how the interactive view looks: see mamemop tui --help.
 
 ${bold('Examples')}
   mamemop                               browse it all interactively
@@ -81,6 +85,8 @@ ${bold('Examples')}
                                          apply one kind, with a rollback backup
   mamemop backup --restore <id>         preview undoing an applied change`)
 }
+
+const version = () => JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 
 function commandHelp(name, cmd) {
   const filters = Object.entries(cmd.filters || {}), own = ownFlags(cmd)
@@ -102,9 +108,9 @@ function main(argv) {
   let [name, ...args] = positionals
   // `mamemop help <command>` is `mamemop <command> --help`.
   if (name === 'help' && args.length) { [name, ...args] = args; opts.help = true }
-  if (name === 'help' || (!name && opts.help)) {
-    for (const flag of Object.keys(opts)) if (!Object.hasOwn(GLOBAL_FLAGS, flag)) fail(`unknown option --${flag} (see mamemop --help)`)
-    return help()
+  if (name === 'help' || (!name && (opts.help || opts.version))) {
+    for (const flag of Object.keys(opts)) if (!Object.hasOwn(TOP_FLAGS, flag)) fail(`unknown option --${flag} (see mamemop --help)`)
+    return name === 'help' || opts.help ? help() : console.log(version())
   }
   const bare = !name
   name ||= defaultCommand(opts)

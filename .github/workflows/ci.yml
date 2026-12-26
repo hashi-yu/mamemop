@@ -113,6 +113,7 @@ jobs:
           export XDG_CONFIG_HOME="$HOME_DIR/.config"
           cd "$CLEAN_DIR"
           node "$CLEAN_DIR/package/mamemop.mjs" --help > "$OUT_DIR/help.out" 2> "$OUT_DIR/help.err"
+          node "$CLEAN_DIR/package/mamemop.mjs" --version > "$OUT_DIR/version.out" 2> "$OUT_DIR/version.err"
           node "$CLEAN_DIR/package/mamemop.mjs" status --json > "$OUT_DIR/status.out" 2> "$OUT_DIR/status.err"
           node "$CLEAN_DIR/package/mamemop.mjs" audit --json > "$OUT_DIR/audit.out" 2> "$OUT_DIR/audit.err"
           node "$CLEAN_DIR/package/mamemop.mjs" tui --help > "$OUT_DIR/tui-help.out" 2> "$OUT_DIR/tui-help.err"
@@ -122,13 +123,17 @@ jobs:
             cat "$OUT_DIR/home.diff" >&2
             exit 1
           fi
-          python3 - "$OUT_DIR" <<'PY'
+          python3 - "$OUT_DIR" "$GITHUB_WORKSPACE/package.json" <<'PY'
           import json, pathlib, sys
           out = pathlib.Path(sys.argv[1])
           for name in ('status', 'audit'):
               data = json.loads((out / f'{name}.out').read_text(encoding='utf-8'))
               if not data:
                   raise SystemExit(f'{name} --json produced empty JSON')
+          expected = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))['version']
+          printed = (out / 'version.out').read_text(encoding='utf-8')
+          if printed != expected + '\n':
+              raise SystemExit(f'mamemop --version printed {printed!r}, package.json says {expected!r}')
           if 'mamemop' not in (out / 'help.out').read_text(encoding='utf-8'):
               raise SystemExit('mamemop --help did not print help')
           if 'mamemop tui' not in (out / 'tui-help.out').read_text(encoding='utf-8'):
