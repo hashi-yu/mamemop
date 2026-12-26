@@ -1241,14 +1241,24 @@ test('CLI help matches options, table mode and summaries with CLI behavior', () 
     assert.equal(run('tui', '--json').code, 1)
     assert.match(run('tui', '--json').err, /tui has no JSON output/)
 
-    // --theme belongs to the TUI alone, takes 4 names, and is checked before anything else happens.
-    assert.match(tui.out, /--theme <bean\|retro\|pastel\|toy>/)
+    // --theme belongs to the TUI alone, takes 10 names and 3 older ones, and is checked before anything else happens.
+    assert.match(tui.out, /--theme <name>/)
+    const names = ['bean', 'berry', 'citrus', 'peach', 'matcha', 'playdate', 'honey', 'strawberry', 'arcade', 'sand']
+    assert.ok(tui.out.includes(`Themes: ${names.join(', ')}.`), tui.out)
     assert.match(tui.out, /--theme, then MAMEMOP_THEME, then the saved one, then bean/)
-    for (const name of ['nope', '', 'toString', 'constructor', 'valueOf', '__proto__']) assert.deepEqual(run('tui', `--theme=${name}`), { code: 1, out: '', err: `mamemop: unknown theme "${name}" (use bean, retro, pastel, toy)\n` })
-    for (const name of ['bean', 'retro', 'pastel', 'toy']) assert.match(run('tui', '--theme', name).err, /needs an interactive terminal/)
+    for (const name of ['nope', '', 'toString', 'constructor', 'valueOf', '__proto__']) assert.deepEqual(run('tui', `--theme=${name}`), { code: 1, out: '', err: `mamemop: unknown theme "${name}" (use ${names.join(', ')})\n` })
+    for (const name of [...names, 'retro', 'pastel', 'toy']) assert.match(run('tui', '--theme', name).err, /needs an interactive terminal/)
     assert.match(run('tui', '--theme').err, /--theme needs a value/)
     for (const name of ['status', 'here', 'skills', 'hooks', 'mcp', 'clean', 'fix', 'backup', 'json']) assert.deepEqual(run(name, '--theme', 'bean'), { code: 1, out: '', err: `mamemop: unknown option --theme for "${name}" (see mamemop ${name} --help)\n` })
     assert.equal(run('--theme', 'bean').code, 1) // without a terminal this is status
+
+    // --icons follows the same rules, with 2 values.
+    assert.match(tui.out, /--icons <nerd\|plain>/)
+    assert.match(tui.out, /--icons, then MAMEMOP_ICONS/)
+    for (const name of ['nope', '', 'ascii', 'toString']) assert.deepEqual(run('tui', `--icons=${name}`), { code: 1, out: '', err: `mamemop: unknown icons "${name}" (use nerd or plain)\n` })
+    for (const name of ['nerd', 'plain']) assert.match(run('tui', '--icons', name).err, /needs an interactive terminal/)
+    assert.match(run('tui', '--icons').err, /--icons needs a value/)
+    for (const name of ['status', 'skills', 'json']) assert.deepEqual(run(name, '--icons', 'nerd'), { code: 1, out: '', err: `mamemop: unknown option --icons for "${name}" (see mamemop ${name} --help)\n` })
     assert.ok(!fs.existsSync(h.at('.config')))
 
     // 2. top-level options do not advertise --apply; it is scoped to clean, fix and backup.

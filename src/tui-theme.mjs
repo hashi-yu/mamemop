@@ -1,50 +1,48 @@
-// How the TUI looks: the 4 themes with their colours, and the lines, frames, bars and dots drawn with them. No terminal access.
-// Colours are for text only, never for the background, so any terminal theme stays as the user chose it. The one exception is the bean, pixel by pixel.
+// How the TUI looks: one design, Candy Bean, in ten colour themes. Round frames, square pills, ten icons and the bean are the same in all of them. No terminal access: the only thing it touches is the file with the name of the picked theme.
 //
-// Terminals disagree about how wide "─", "│" or "●" are: one cell or two. `ambiguous` says which, when the terminal has told.
-// Until then (2) every glyph gets two cells of room, and long lines use "╌", "╍" or "=", which are one cell wide in every terminal.
+// Three rules keep it readable on a dark and on a light terminal, which is never asked for its colours:
+//   1. Words are in the terminal's own text colour. A colour only marks things, and never alone: there is always a sign or a word as well.
+//   2. A colour you have to read is a middle tone: 3:1 or better on white, on cream and on near black. (No fixed colour can do more than 4.03:1 on all of them.)
+//   3. The background is filled in 3 places only: the bean, the open tab and tool badges, and the selected row. There both colours are ours.
+//
+// Terminals disagree about how wide "─", "●" or an icon is: one cell or two. `ambiguous` says which, when the terminal has told. Until then it is 2.
+//   Icons: every icon has a box of 3 cells, and nothing else is ever put in there. So there is room between it and the words whatever the font and the terminal make of it, and no list moves when the answer comes.
+//     The first blank is printed together with the icon, in the same style: kitty and WezTerm draw an icon in its full size only in front of one, and squeeze it otherwise.
+//   Lines: long lines are "╌" until the answer is 1, because "╌" is one cell everywhere. Corners and walls get 2 cells of room.
+//   The bean: half blocks when the answer is 1, blanks in one colour until then, as before.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import * as T from './tui-copy.mjs'
 
-export const REV = '\x1b[7m', BOLD = '\x1b[1m', DIM = '\x1b[2m', PLAIN = '\x1b[22m', RESET = '\x1b[0m'
-const UNREV = '\x1b[27m'
+export const REV = '\x1b[7m', BOLD = '\x1b[1m', DIM = '\x1b[2m', RESET = '\x1b[0m'
 
-// The roles of the colours, the same in every theme. [256 colours, 16 colours]
-//   green: focus, titles, what is confirmed    gold: worth a look    wood: group headings, what can be tidied up    line: frames and rules
-const COMMON = {
-  coral: ['38;5;210', '31'], // plaintext secrets, nothing else, and the same in every theme
-  none: ['39', '39'], // back to the terminal's own text colour
+// ── The themes ── They differ in these colours and in nothing else: frames, icons, the bean and the badges of the tools are the same in all of them.
+//   pill: the selected row and the tab All, [behind, name, facts]     here: the frame you move in     line: the other frame and the rules, always DIM: only that is equally faint on dark and on light
+//   brand: the broom     app: "mame"     cursor     mark: icons of headings     head: words of headings     bubble     keys: what you can press, and the first words of the bean
+//   good: what is on or tidy     secret: a key in plain text     attention: worth a look. Nothing else in a theme has the colour of these two, and no theme has a colour of a tool.
+// Each is [256 colours, 16 colours]; 0 is the text colour of the terminal. keys, head, good and the two warnings are words: 3:1 or better on dark and on light. The others are lines and shapes: 1.9:1 or better.
+const GREEN = [113, 16, 22] // the green of the bean
+export const PALETTES = {
+  bean: { pill: GREEN, here: [70, 32], line: [137, 0], brand: [137, 32], app: [70, 32], cursor: [178, 32], mark: [137, 0], head: [137, 0], bubble: [137, 0], keys: [137, 32], good: [64, 32], secret: [197, 31], attention: [136, 33] },
+  berry: { pill: GREEN, here: [70, 32], line: [244, 0], brand: [70, 32], app: [70, 32], cursor: [205, 35], mark: [205, 35], head: [0, 0], bubble: [205, 35], keys: [199, 35], good: [64, 32], secret: [197, 31], attention: [136, 33] },
+  citrus: { pill: GREEN, here: [106, 32], line: [101, 0], brand: [142, 32], app: [70, 32], cursor: [142, 32], mark: [106, 32], head: [0, 0], bubble: [142, 32], keys: [64, 32], good: [64, 32], secret: [197, 31], attention: [136, 33] },
+  peach: { pill: GREEN, here: [107, 32], line: [138, 0], brand: [210, 35], app: [70, 32], cursor: [210, 35], mark: [210, 35], head: [0, 0], bubble: [180, 0], keys: [138, 0], good: [65, 32], secret: [197, 31], attention: [136, 33] },
+  matcha: { pill: [114, 16, 22], here: [108, 32], line: [101, 0], brand: [108, 32], app: [71, 32], cursor: [137, 32], mark: [108, 2], head: [137, 0], bubble: [108, 2], keys: [137, 32], good: [65, 32], secret: [197, 31], attention: [136, 33] },
+  playdate: { pill: GREEN, here: [0, 0], line: [244, 0], brand: [70, 32], app: [70, 32], cursor: [70, 32], mark: [244, 2], head: [0, 0], bubble: [244, 2], keys: [0, 0], good: [64, 32], secret: [197, 31], attention: [136, 33] },
+  honey: { pill: GREEN, here: [178, 33], line: [136, 0], brand: [178, 33], app: [70, 32], cursor: [178, 33], mark: [178, 33], head: [136, 33], bubble: [178, 33], keys: [64, 32], good: [64, 32], secret: [196, 31], attention: [169, 35] },
+  strawberry: { pill: [218, 16, 89], here: [211, 35], line: [139, 0], brand: [211, 35], app: [71, 32], cursor: [71, 32], mark: [71, 32], head: [169, 35], bubble: [71, 32], keys: [169, 35], good: [65, 32], secret: [197, 31], attention: [136, 33] },
+  arcade: { pill: [119, 16, 22], here: [34, 32], line: [244, 0], brand: [200, 35], app: [34, 32], cursor: [200, 35], mark: [34, 32], head: [0, 0], bubble: [34, 32], keys: [200, 35], good: [64, 32], secret: [197, 31], attention: [136, 33] },
+  sand: { pill: GREEN, here: [144, 32], line: [101, 0], brand: [70, 32], app: [70, 32], cursor: [70, 32], mark: [144, 2], head: [101, 0], bubble: [144, 2], keys: [101, 0], good: [64, 32], secret: [197, 31], attention: [136, 33] },
 }
-// A mark is [glyph, ASCII, colour or dim]. Its shape differs per theme, its colour never does.
-const MARKS = { quiet: ['·', '.', null], leftover: ['△', '-', 'wood'], on: ['●', '*', 'green'], attention: ['▲', '^', 'gold'], linked: ['◇', '~', null], off: ['○', 'o', null], secret: ['!', '!', 'coral'] }
-const marks = shapes => Object.fromEntries(Object.entries(MARKS).map(([state, [glyph, ...rest]]) => [state, [shapes[state] || glyph, ...rest]]))
+export const QUIET = [244, 2] // words of second rank, in every theme. Not DIM: that is unreadable on half of the light terminals
+// The colours of the tools, for the open tab and the badges: [behind, text]. The same in every theme, and none of them is used for anything else.
+export const TOOL = { 'claude-code': [166, 16], codex: [26, 231], pi: [97, 231], opencode: [30, 231], antigravity: [62, 231], cursor: [240, 231] }
 
-/**
- * The themes differ in colours and glyphs only, never in the layout. lines.safe is one cell wide in every terminal; `ascii` stands in outside UTF-8.
- * Every glyph takes at most the two cells that are kept for it.
- */
-const PRESETS = {
-  bean: { // Warm Bean Note, in the colours of assets/logo-dark.svg
-    palette: { green: ['38;5;113', '32'], gold: ['38;5;215', '33'], wood: ['38;5;173', '33'], line: ['38;5;180', '39'] },
-    lines: { corners: '╭╮╰╯', wall: '│', solid: '─', safe: '╌' }, ascii: { wall: '|', solid: '-' }, marks: marks({}), bar: '●○', cursor: '>',
-  },
-  retro: { // Retro Handheld Guide
-    palette: { green: ['38;5;113', '32'], gold: ['38;5;220', '33'], wood: ['38;5;179', '33'], line: ['38;5;178', '39'] },
-    lines: { corners: '╔╗╚╝', wall: '║', solid: '═', safe: '=' }, ascii: { wall: '|', solid: '=' }, marks: marks({ on: '★', linked: '☆' }), bar: '★☆', cursor: '►', prompt: ' ▼',
-  },
-  pastel: { // Pastel Stationery
-    palette: { green: ['38;5;115', '32'], gold: ['38;5;228', '33'], wood: ['38;5;223', '33'], line: ['38;5;183', '39'] },
-    lines: { corners: '╭╮╰╯', wall: '╎', solid: '╌', safe: '╌' }, ascii: { wall: ':', solid: '-' }, marks: marks({ on: '✿' }), bar: '•·', cursor: '›',
-  },
-  toy: { // Playdate / PICO-8 Toy
-    palette: { green: ['38;5;113', '32'], gold: ['38;5;227', '33'], wood: ['38;5;214', '33'], line: ['39', '39'] },
-    lines: { corners: '┏┓┗┛', wall: '┃', solid: '━', safe: '╍' }, ascii: { wall: '|', solid: '-' }, marks: marks({ on: '■', off: '□' }), bar: '■□', cursor: '▸',
-  },
-}
-export const THEMES = Object.keys(PRESETS), DEFAULT_THEME = 'bean'
-export const isTheme = name => typeof name === 'string' && Object.hasOwn(PRESETS, name)
+export const THEMES = Object.keys(PALETTES), DEFAULT_THEME = 'bean'
+export const isTheme = name => typeof name === 'string' && Object.hasOwn(PALETTES, name)
+const OLD_THEMES = ['retro', 'pastel', 'toy'] // of earlier versions, which had other frames and signs too
+/** The theme somebody means by this name: it may be saved, or in a script, since before there were ten. null: nobody ever had such a theme. */
+export const themeCalled = name => isTheme(name) ? name : OLD_THEMES.includes(name) ? DEFAULT_THEME : null
 export const nextTheme = name => THEMES[(THEMES.indexOf(name) + 1) % THEMES.length]
 
 // ── The theme picked with t, kept as one word in a file of its own. Nothing else about the TUI is ever saved. ──
@@ -59,10 +57,7 @@ function withFile(file, flags, use) {
 }
 /** The saved theme, or null when there is none that can be used. Never writes. */
 export function readTheme(file = themeFile()) {
-  try {
-    const name = withFile(file, fs.constants.O_RDONLY, fd => { const b = Buffer.alloc(64); return b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, 0)).trim() })
-    return isTheme(name) ? name : null
-  } catch { return null }
+  try { return themeCalled(withFile(file, fs.constants.O_RDONLY, fd => { const b = Buffer.alloc(64); return b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, 0)).trim() })) } catch { return null }
 }
 /** Saves the theme when that is possible, and says whether it was. Never through a link, which could lead to any other file. */
 export function saveTheme(name, file = themeFile()) {
@@ -75,69 +70,91 @@ export function saveTheme(name, file = themeFile()) {
 }
 /** --theme, then MAMEMOP_THEME, then the saved theme. A name in MAMEMOP_THEME that is no theme gives the default one. */
 export function startTheme(flag, env = process.env) {
-  if (isTheme(flag)) return flag
-  if (env.MAMEMOP_THEME) return isTheme(env.MAMEMOP_THEME) ? env.MAMEMOP_THEME : DEFAULT_THEME
+  if (themeCalled(flag)) return themeCalled(flag)
+  if (env.MAMEMOP_THEME) return themeCalled(env.MAMEMOP_THEME) ?? DEFAULT_THEME
   return readTheme(themeFile(env)) ?? DEFAULT_THEME
 }
-
-/** The same text without its colours, for the selected row: in reverse video a text colour would fill the background. */
-export const uncolored = s => s.replace(/\x1b\[(?:38;5;\d+|3[0-79])m/g, '')
-
-/** Whether these environment variables ask for something other than UTF-8. Nothing set means UTF-8, as on every Mac. */
-export function isUtf8(env) {
-  const locale = env.LC_ALL || env.LC_CTYPE || env.LANG || ''
-  return !locale || /utf-?8/i.test(locale)
+// ── The icons ── [Nerd Font v3, any other font, ASCII, whose colour, bold where it is a character of the font]. One is told from the next by its shape, not by its colour.
+// The broom and the icons of headings are only there to look nice, and have no stand-in: without a Nerd Font the words do.
+export const ICONS = {
+  brand: ['\u{f00e2}', '', '', 'brand'], // md-broom
+  cursor: ['\u{f0e62}', '▸', '>', 'cursor', true], // md-seed
+  settings: ['\u{f062e}', '', '', 'mark'], // md-tune
+  projects: ['\u{f062c}', '', '', 'mark'], // md-source_branch
+  look: ['\u{f06d0}', '', '', 'mark'], // md-eye_outline
+  on: ['\u{f111}', '●', '*', 'good'], // fa-circle
+  off: ['\u{f10c}', '○', 'o', 'quiet'], // fa-circle_o
+  secret: ['\u{f084}', '!', '!', 'secret', true], // fa-key
+  attention: ['\u{f421}', '▲', '^', 'attention', true], // oct-alert
+  tidy: ['\u{f0674}', '✦', '*', 'good'], // md-creation
 }
+export const ICON = 3 // cells for an icon: itself and 2 blanks
+export const SIGNS = { step: ['›', '>'], dot: ['·', '|'], tail: ['◂', '<'] } // [character, ASCII]
+export const LINES = { corners: '╭╮╰╯', wall: '│', solid: '─', safe: '╌' }
+const ASCII_LINES = { corners: '++++', wall: '|', solid: '-', safe: '-' }
 
-/**
- * name: one of THEMES. color: false gives no colour codes at all. depth: bits of colour the terminal has. utf8: false draws with ASCII.
- * measure(text) = the cells a text may take. Pieces are { row, x, t, s }: print t at that exact position, in style s, unchanged.
- */
-export function createTheme({ name = DEFAULT_THEME, color = true, depth = 8, utf8 = true, measure = s => s.length } = {}) {
-  const preset = PRESETS[isTheme(name) ? name : DEFAULT_THEME], g = utf8 ? preset.lines : { corners: '++++', safe: preset.ascii.solid, ...preset.ascii }
-  const ink = Object.fromEntries(Object.entries({ ...preset.palette, ...COMMON }).map(([role, codes]) => [role, color ? `\x1b[${codes[depth >= 8 ? 0 : 1]}m` : ''])), LINE = DIM + ink.line
-  const cells = ambiguous => utf8 ? ambiguous : 1 // of one corner or wall
-  const run = (w, ambiguous) => (ambiguous === 1 ? g.solid : g.safe).repeat(Math.max(0, w))
-  const rule = (row, x, w, ambiguous = 2) => ({ row, x, t: run(w, ambiguous), s: LINE })
-  // The line goes first. A wide corner then takes the cell after it as well.
-  function edge(row, x, w, [left, right], s, ambiguous) {
-    const end = x + w - cells(ambiguous)
+/** name: one of THEMES. color: false gives no colour codes at all. depth: bits of colour the terminal has. utf8: false draws with ASCII. icons: 'nerd' or 'plain', see iconSet(). */
+export function createTheme({ name = DEFAULT_THEME, color = true, depth = 8, utf8 = true, icons = 'plain' } = {}) {
+  if (!isTheme(name)) name = DEFAULT_THEME
+  const { pill: [fill, front, second], line, ...roles } = PALETTES[name]
+  const rich = depth >= 8, fills = color && rich // nobody knows what the 16 colours look like, so text is never put on them
+  const set = !utf8 ? 2 : icons === 'nerd' ? 0 : 1, L = utf8 ? LINES : ASCII_LINES
+  const code = ([c256, c16]) => !color ? 0 : rich ? c256 && `38;5;${c256}` : c16, sgr = c => c ? `\x1b[${c}m` : ''
+  const ink = { ...Object.fromEntries(Object.entries(roles).map(([role, c]) => [role, sgr(code(c))])), line: DIM + sgr(code(line)), quiet: sgr(code(QUIET)) || DIM }
+  const pair = (front, back) => `\x1b[38;5;${front};48;5;${back}m`
+  const sign = name => SIGNS[name][utf8 ? 0 : 1]
+  const corner = ambiguous => utf8 ? ambiguous : 1
+  const run = (w, ambiguous) => (ambiguous === 1 ? L.solid : L.safe).repeat(Math.max(0, w))
+
+  function edge(row, x, w, [left, right], s, ambiguous) { // the line first: a wide corner then takes the cell after it as well
+    const end = x + w - corner(ambiguous)
     return [{ row, x, t: run(end - x, ambiguous), s }, { row, x, t: left, s }, { row, x: end, t: right, s }]
   }
-  /** A box around everything from (x, y), w by h cells, its lines included. title and count must fit in w - 8 cells. */
-  function frame({ x, y, w, h, title = '', count = '', attention = false, ambiguous = 2 }) {
-    const s = attention ? ink.gold : LINE, bottom = y + h - 1, out = [...edge(y, x, w, g.corners.slice(0, 2), s, ambiguous), ...edge(bottom, x, w, g.corners.slice(2), s, ambiguous)]
-    for (let row = y + 1; row < bottom; row++) {
-      for (const at of [x, x + w - cells(ambiguous)]) out.push({ row, x: at, t: g.wall, s })
+  function box({ x, y, w, h }, s, ambiguous, tail = null) {
+    const out = [...edge(y, x, w, L.corners.slice(0, 2), s, ambiguous), ...edge(y + h - 1, x, w, L.corners.slice(2), s, ambiguous)]
+    for (let row = y + 1; row < y + h - 1; row++) {
+      out.push(row === tail ? { row, x, t: sign('tail'), s: s + BOLD } : { row, x, t: L.wall, s })
+      out.push({ row, x: x + w - corner(ambiguous), t: L.wall, s })
     }
-    if (title) out.push({ row: y, x: x + 2, t: ` ${title} `, s: (attention ? ink.gold : ink.green) + BOLD })
-    if (count) out.push({ row: bottom, x: x + w - 5 - measure(count), t: ` ${count} `, s: DIM })
     return out
   }
   return {
-    ink, rule, frame,
-    cursor: utf8 ? preset.cursor : '>', // in front of the selected row
-    say: words => words + (utf8 && preset.prompt || ''), // what the bean says
-    brand: `${BOLD}${ink.green}mame${ink.none}mop${PLAIN}`,
-    /** The quiet name of a value, padded to col cells, and the value that stands out (a path does not need to). */
-    pair: (label, value, col, bold = true) => `${DIM}${label}${' '.repeat(Math.max(0, col - measure(label)))}${PLAIN}${bold ? BOLD + value + PLAIN : value}`,
-    /** share (0 to 1) of a line that takes at most `cells_` cells. Never empty, so a small share is still seen. dot: the state of what it measures; linked is not confirmed, so never green. */
-    bar(share, cells_, { heavy = false, dot = 'on' } = {}) {
-      const [on, off] = utf8 && color ? preset.bar : '=-', n = Math.floor(cells_ / measure(on))
-      if (n < 1) return ''
-      const full = Math.min(n, Math.max(1, Math.round(share * n)))
-      return `${heavy ? ink.gold : dot === 'linked' ? ink.none : ink.green}${on.repeat(full)}${ink.none}${DIM}${off.repeat(n - full)}${PLAIN}`
+    name, color, ink, sign, fills,
+    /** How many cells n signs side by side take, the blank after them included. One sign always has 2. */
+    room: (n, ambiguous) => utf8 && ambiguous === 2 ? 2 * n : n + 1,
+    key: k => utf8 ? k : ({ '↑↓': 'Up/Down', '←': 'Left', '→': 'Right' })[k] || k,
+    rule: (row, x, w, ambiguous) => ({ row, x, t: run(w, ambiguous), s: ink.line }),
+    /** A box of w by h cells, its lines included. here: the list you move in. The other one is only looked at. title and count must fit in w - 10 cells. */
+    frame({ here = false, title = '', count = '', countCells = count.length, ambiguous = 2, ...area }) {
+      const { x, y, w, h } = area, out = box(area, here ? ink.here : ink.line, ambiguous)
+      if (title) out.push({ row: y, x: x + (here ? 5 : 3) - 1, t: ` ${title} `, s: BOLD })
+      if (count) out.push({ row: y + h - 1, x: x + w - 5 - countCells, t: ` ${count} `, s: ink.quiet })
+      return out
     },
-    /** state: on (confirmed), attention, leftover (harmless, can be tidied), linked (not confirmed, so never green), off, secret, or quiet (nothing to say). Leave two cells for it. */
-    dot(state) {
-      const [glyph, ascii, tone] = preset.marks[state], t = utf8 ? glyph : ascii
-      return tone ? `${ink[tone]}${t}${ink.none}` : `${DIM}${t}${PLAIN}`
+    /** What the bean says, in a box of its own with a tail towards the bean on row `tail`. */
+    bubble: ({ tail, ambiguous = 2, ...area }) => box(area, ink.bubble, ambiguous, tail),
+    /** An icon has a box of 3 cells: { t, s, ink }. t is the icon and a blank, or '' when this set has none for it: then its words start where it would be. */
+    icon(name) { const own = ICONS[name], tint = ink[own[3]]; return { t: own[set] && own[set] + ' ', s: tint + (set && own[4] ? BOLD : ''), ink: tint } },
+    /** The selected row. Without fills it is in reverse video, which every terminal can show. */
+    row: fills ? { bar: `\x1b[48;5;${fill}m`, name: pair(front, fill) + BOLD, facts: pair(second, fill) } : { bar: REV, name: REV + BOLD, facts: REV },
+    /** The open tab, or the badge of a tool. of: a tool, or 'all'. It takes 2 cells more than its text. */
+    pill: (text, of_) => fills ? { t: ` ${text} `, s: pair(...(of_ === 'all' ? [front, fill] : [TOOL[of_][1], TOOL[of_][0]])) + BOLD } : { t: `[${text}]`, s: BOLD },
+    offTag: text => ({ t: `[${text}]`, s: ink.quiet }),
+    brand: [{ t: 'mame', s: ink.app + BOLD }, { t: 'mop', s: BOLD }],
+    /** share (0 to 1) as beans in at most `room` cells. Never empty, so a small share is still seen. row: it is on the selected row. */
+    bar(share, room, { row = false } = {}) {
+      const [on, off] = utf8 ? ['●', '○'] : ['=', '-'], n = Math.floor(room / (utf8 ? 2 : 1)), full = Math.min(n, Math.max(1, Math.round(share * n)))
+      return { n, on: { t: on.repeat(full), s: row ? this.row.facts : ink.good }, off: { t: off.repeat(n - full), s: row ? this.row.facts : ink.quiet }, full }
+    },
+    /** The bean and its mop, as in the logo. w: cells to keep for it. filled: whether it colours the background, one pixel at a time. */
+    bean(row, x, mood, ambiguous) {
+      const { rows, width } = renderMascot(mood, { color, ascii: !utf8, depth, ambiguous })
+      return { w: width, h: rows.length, filled: color && utf8, pieces: rows.map((t, i) => ({ row: row + i, x, t, s: '' })) }
     },
   }
 }
 
-// ── The bean and its mop ──
-// 18 by 16 pixels, as in assets/logo-dark.svg. '.' is see-through: there the terminal's own background shows.
+// ── The bean ── 18 by 16 pixels, as in assets/logo-dark.svg. '.' is see-through: there the terminal's own background shows. Shape and faces are the ones the app always had.
 const SPRITE = `
 ...........W......
 ...........W......
@@ -160,17 +177,17 @@ const FACES = { // painted over it: [colour, x, y]
   attention: [['E', 4, 6], ['E', 7, 6], ['E', 5, 8], ['E', 6, 8]],
   tidy: [['E', 3, 6], ['E', 4, 6], ['E', 6, 6], ['E', 7, 6], ['E', 5, 8], ['h', 1, 2], ['h', 0, 3], ['h', 2, 3], ['h', 1, 4]],
 }
-const PIXELS = { G: [113, 32], h: [193, 92], E: [22, 30], P: [217, 95], W: [173, 33], F: [215, 93], M: [255, 97], A: [251, 37], C: [87, 96] } // [256 colours, 16 colours]
+// M, the strands of the mop, is 254 and not 255: as far from white as in assets/logo-light.svg (1.28:1 there, 1.27:1 here), so the mop can be seen on a white terminal.
+export const PIXELS = { G: [113, 32], h: [193, 92], E: [22, 30], P: [217, 95], W: [173, 33], F: [215, 93], M: [254, 97], A: [251, 37], C: [87, 96] } // [256 colours, 16 colours]
 const ASCII_FACES = { secret: ['O  O', ' oo '], attention: [' o o', '  ~ '], tidy: ['^  ^', ' \\/ '] } // [eyes, mouth]
 
 /**
- * The bean and its mop, for the first screen: { rows, width, say }. rows are ready to print, and `say` belongs beside them, from cell `width` on.
- * Only here is the background ever coloured, one pixel at a time: a half block shows two pixels, the upper one as text and the lower one behind it.
+ * The bean and its mop: { rows, width }. rows are ready to print.
+ * The background is coloured one pixel at a time: a half block shows two pixels, the upper one as text and the lower one behind it.
  * Where half blocks take two cells (ambiguous: 2, also when that is not known yet), a cell is a blank in one colour instead, as wide as that is in every terminal.
  */
-export function renderMascot(mood, { color = true, ascii = false, depth = 8, n = 1, ambiguous = 1 } = {}) {
-  const say = T.MASCOT[mood](n)
-  if (ascii || !color) { const [eyes, mouth] = ASCII_FACES[mood]; return { width: 15, say, rows: [' .------.  \\', `(  ${eyes}  )  \\`, ` '-${mouth}-'  /|\\`] } }
+export function renderMascot(mood, { color = true, ascii = false, depth = 8, ambiguous = 1 } = {}) {
+  if (ascii || !color) { const [eyes, mouth] = ASCII_FACES[mood]; return { width: 15, rows: [' .------.  \\', `(  ${eyes}  )  \\`, ` '-${mouth}-'  /|\\`] } }
   const grid = SPRITE.map(r => [...r]), of = depth >= 8 ? 0 : 1
   for (const [c, x, y] of FACES[mood]) grid[y][x] = c
   const ink = c => c === '.' ? '39' : of ? `${PIXELS[c][1]}` : `38;5;${PIXELS[c][0]}`, fill = c => c === '.' ? '49' : of ? `${PIXELS[c][1] + 10}` : `48;5;${PIXELS[c][0]}`
@@ -186,5 +203,24 @@ export function renderMascot(mood, { color = true, ascii = false, depth = 8, n =
     for (let x = 0; x < grid[y].length; x++) { const [style, t] = cell(grid[y][x], grid[y + 1][x]); out += (style === last ? '' : style) + t; last = style }
     rows.push(`${out}\x1b[39;49m`)
   }
-  return { width: SPRITE[0].length, say, rows }
+  return { width: SPRITE[0].length, rows }
 }
+
+/** Whether these environment variables ask for something other than UTF-8. Nothing set means UTF-8, as on every Mac. */
+export function isUtf8(env) {
+  const locale = env.LC_ALL || env.LC_CTYPE || env.LANG || ''
+  return !locale || /utf-?8/i.test(locale)
+}
+
+/**
+ * Which icons to draw: 'nerd' or 'plain'. No terminal can be asked whether it has a character, and a Nerd Font that is installed is not always the one in use. So this goes by the name of the terminal:
+ * these four bring the icons with them, whatever font is set. Everyone else gets plain ones until they ask. asked: what --icons says.
+ */
+export function iconSet(env, asked = env.MAMEMOP_ICONS) {
+  if (asked === 'nerd' || asked === 'plain') return asked
+  if (env.TMUX || env.STY || env.ZELLIJ) return 'plain' // the terminal around it can be another one tomorrow
+  return /^(ghostty|wezterm|kitty|orca)$/i.test(env.TERM_PROGRAM || '') || /^xterm-(ghostty|kitty)$/.test(env.TERM || '') ? 'nerd' : 'plain'
+}
+
+/** Bits of colour. Node.js takes xterm-ghostty for a terminal with 16 colours when COLORTERM is missing, as it is over ssh. It has them all. */
+export const colorDepth = (env, depth) => env.TERM === 'xterm-ghostty' ? Math.max(8, depth) : depth
