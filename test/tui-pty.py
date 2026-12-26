@@ -1440,8 +1440,8 @@ def shell(cols, rows):
         t_, ascii_ = name + ': ', name == 'outside UTF-8'
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
             a.ready(); t = a.text(); bean = any(p['kind'] == 'bean' for p in a.st['paint']); snapshot(a, 'shell-' + name.replace(' ', '-')); head = flat(a.P.row_text(0)).strip()
-            ok(t_ + 'the header has the brand, where you are, what stands out and the scope', head == ('mamemop > All ! 4 keys | ^ 4 to check This Mac' if ascii_ else 'mamemop › All ! 4 keys · ▲ 4 to check This Mac'), head)
-            ok(t_ + 'the first screen starts on This Mac, and the bean says what it found', a.st['sel'] == 'mac' and a.st['bubble'] and a.says('Oops!') and a.says('4 keys are sitting'), t)
+            ok(t_ + 'the header has the brand, where you are, what stands out and the scope', head == ('mamemop > All ! 5 keys | ^ 4 to check This Mac' if ascii_ else 'mamemop › All ! 5 keys · ▲ 4 to check This Mac'), head)
+            ok(t_ + 'the first screen starts on This Mac, and the bean says what it found', a.st['sel'] == 'mac' and a.st['bubble'] and a.says('Oops!') and a.says('5 keys are sitting'), t)
             ok(t_ + 'the bean is on the first screen only', not a.key(DOWN).st['bubble'], a.text())
             a.goto('cat:skills').key(ENTER)
             ok(t_ + 'a page has its name in the header and the left frame, the row its name in the right one', a.st['crumb'] == 'Skills' == a.st['frames'][0]['title'] and a.st['frames'][1]['title'] == 'app-skill' and f' 1 of {a.st["items"]} ' in a.P.row_text(rows - 2), a.text())
@@ -1471,13 +1471,13 @@ def list_design(cols, rows):
     before = fingerprint(home)
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), ambiguous=1) as a:
         a.ready(); snapshot(a, 'design-top'); got = a.all_rows(); ids = list(got)
-        ok('the first screen: This Mac, 7 kinds of settings, the projects, then what is worth a look', ids[:9] == ['mac', *('cat:' + c for c in CATEGORIES)] and all(i.startswith('find:') for i in ids[9:]) and len(ids) == 17, ids)
+        ok('the first screen: This Mac, 7 kinds of settings, the projects, then what is worth a look', ids[:9] == ['mac', *('cat:' + c for c in CATEGORIES)] and all(i.startswith('find:') for i in ids[9:]) and len(ids) == 18, ids)
         a.goto_first(); heads = a.heads(); a.key(PGDN); a.key(PGDN); heads += [h for h in a.heads() if h not in heads]; a.goto_first()
         ok('under 3 headings', heads == ['Settings', 'Projects', 'Worth a look'], heads)
-        want = {'mac': ('4 keys, 4 to check', None), 'cat:skills': ('9 1 broken shortcut', 'attention'), 'cat:mcp': ('9', None), 'cat:hooks': ('11 3 leftovers', 'attention'), 'cat:plugins': ('9', None), 'cat:apps': ('3', None), 'cat:files': ('15 4 keys', 'secret'), 'cat:worktrees': ('12 7 only here', 'attention')}
+        want = {'mac': ('5 keys, 4 to check', None), 'cat:skills': ('9 1 broken shortcut', 'attention'), 'cat:mcp': ('9', None), 'cat:hooks': ('11 3 leftovers', 'attention'), 'cat:plugins': ('9', None), 'cat:apps': ('3', None), 'cat:files': ('15 5 keys', 'secret'), 'cat:worktrees': ('12 7 only here', 'attention')}
         for id_, w in want.items():
             ok(f'{id_} reads "{w[0]}"', got[id_][1:] == w, got[id_])
-        ok('findings: keys first, each with its mark', [got[i][2] for i in ids[9:]] == ['secret'] * 4 + ['attention'] * 4, {i: got[i] for i in ids[9:]})
+        ok('findings: keys first, each with its mark', [got[i][2] for i in ids[9:]] == ['secret'] * 5 + ['attention'] * 4, {i: got[i] for i in ids[9:]})
         for id_ in ids[1:9]:  # what is behind a category: names, and only of what is on
             t = a.goto_first().goto(id_).pane()
             ok(f'{id_}: a clean preview, without badges and without what is off', not any(p['kind'] == 'badge' for p in a.st['paint']) and not re.search(r'\[[^\]]*: off\]|○ [a-z]', re.sub('[●○] [●○ ]+', '', t)) and 'offplugin' not in t and 'codexoff' not in t, t)

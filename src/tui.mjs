@@ -300,7 +300,9 @@ export function runTui({ color = true, theme: wanted, icons } = {}) {
     for (const b of brokenFiles()) if (b.path === path) b.tools.forEach(t => found.add(t))
     return tools().filter(t => found.has(t))
   })
-  const secretsIn = path => state.secretKeys.filter(k => k.file === path).map(k => clean(k.key))
+  /** A key by its name, and by its MCP server too when several in one file use the same name. */
+  const keyName = k => clean(k.key) + (state.secretKeys.some(o => o !== k && o.file === k.file && o.key === k.key) ? ` (${clean(k.server)})` : '')
+  const secretsIn = path => state.secretKeys.filter(k => k.file === path).map(keyName)
   function fileRow(path, tab, { id = 'file:' + path, own = false } = {}) {
     const keys = secretsIn(path), broken = brokenFiles().some(b => b.path === path), room = listWidth() - 22, F = T.FACT, dead = path === state.codexConfigFile ? scoped().deadProjects : []
     const bad = keys.length ? { mark: 'secret', note: T.HEAD.keys(keys.length) } : broken ? { mark: 'attention', note: T.TAG.unreadable(1) } : {}
@@ -424,9 +426,10 @@ export function runTui({ color = true, theme: wanted, icons } = {}) {
     const s = scoped(), out = [], W = T.FINDINGS
     const add = (key, id, data, facts, more) => out.push(row('find:' + id, W[key].title(data), facts, { mark: key === 'secret' ? 'secret' : 'attention', tools: [], ...more }))
     const alert = (key, data = {}) => ({ alert: key === 'secret' ? 'secret' : 'attention', say: W[key].say(data), why: W[key].why(data) })
-    for (const { key, file, scope: where } of s.secretKeys) {
-      const own = where === 'repo', data = { key: clean(key), keys: [clean(key)], file: base(file), project: own }
-      add('secret', `secret:${own ? file + ':' : ''}${key}`, data, agentName('claude-code'), { tools: ['claude-code'], read: `file:${file}#env:${key}`, find: file, todo: () => W.secret.todo(data), view: () => [...badges([{ tool: 'claude-code' }]), alert('secret', data), { facts: [...scopeFact(own), [T.FACT.where, file]] }] })
+    for (const k of s.secretKeys) {
+      const { key, file, agent, location } = k, own = k.scope === 'repo', name = keyName(k), data = { key: name, keys: [name], file: base(file), project: own }
+      const part = !location ? 'env' : state.mcp.find(m => m.file === file && m.name === k.server)?.focus // null: the whole file is shown
+      add('secret', `secret:${key}:${file}${location ? '#' + location : ''}`, data, agentName(agent), { tools: [agent], read: `file:${file}${part ? `#${part}:${key}` : ''}`, find: file, todo: () => W.secret.todo(data), view: () => [...badges([{ tool: agent }]), alert('secret', data), { facts: [...scopeFact(own), [T.FACT.where, file], ...(location ? [[T.FACT.listedIn, clean(location)]] : [])] }] })
     }
     const risky = s.worktrees.filter(w => w.onlyHere), projects = new Set(risky.map(w => w.repoPath)).size
     if (projects && !s.loading.worktrees) add('changes', 'changes', { n: projects, here: here() }, T.TAG.git, { go: { tab: 'all', sub: 'worktrees' }, view: () => [alert('changes'), ...names(T.LABEL.folders, risky.map(w => ({ name: worktreeName(w), val: worktreeTag(w) })), 'projects')] })

@@ -20,6 +20,8 @@ const statSafe = p => { try { return fs.statSync(p) } catch { return null } }
 const lstatSafe = p => { try { return fs.lstatSync(p) } catch { return null } }
 const isDir = p => { const st = statSafe(p); return !!st && st.isDirectory() }
 const isFile = p => { const st = statSafe(p); return !!st && st.isFile() }
+const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
+const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store').sort() } catch { return [] } }
 const readText = file => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
 const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
@@ -686,8 +688,41 @@ const RISK_PATTERNS = [
   { label: 'rm -rf on home', re: /\brm\s+-(?=[a-z]*r)(?=[a-z]*f)[a-z]+\s+(?:~|\$HOME|\$\{HOME\})(?:\/|\s|$)/i },
 ]
 
+/**
+ * Every plaintext key that `audit`, `status` and the TUI report: [{ key, file, agent, scope: 'global'|'repo', server, location }].
+ * Names only, never a value. server and location say which MCP server of the file holds the key; null outside of MCP settings.
+ */
+export function plaintextKeys(root) {
+  const found = []
+  const textOf = file => isFile(file) ? readText(file) : ''
+  const jsonOf = file => { try { return JSON.parse(textOf(file)) } catch { return null } }
+  const add = (names, file, agent, scope, server = null, location = null) => {
+    for (const key of names) if (SECRET_KEY.test(key)) found.push({ key, file, agent, scope, server, location })
+  }
+  const namesIn = table => isObject(table) ? Object.keys(table).sort() : []
+
+  const claudeFiles = ['settings.json', 'settings.local.json'].map(name => path.join(claudeDir(), name))
+  for (const file of claudeFiles) add(namesIn(jsonOf(file)?.env), file, 'claude-code', 'global')
+  const codexFile = path.join(codexDir(), 'config.toml')
+  for (const section of parseTomlSections(textOf(codexFile))) {
+    const parsed = mcpSection(section.name)
+    if (parsed?.sub === 'env') add(tomlKeyNames(section.lines), codexFile, 'codex', 'global', parsed.name, `mcp_servers.${parsed.name}.env`)
+  }
+  const mcpFile = path.join(root, '.mcp.json'), mcp = jsonOf(mcpFile)
+  for (const [server, def] of Object.entries((isObject(mcp?.mcpServers) ? mcp.mcpServers : mcp) || {})) {
+    for (const field of ['env', 'environment']) add(namesIn(def?.[field]), mcpFile, 'claude-code', 'repo', server, `${server}.${field}`)
+  }
+  // Started in the home folder, a project file can be the same file as a global one: then it is global.
+  const globalReal = new Set(claudeFiles.map(realOf))
+  for (const name of ['settings.json', 'settings.local.json']) {
+    const file = path.join(root, '.claude', name)
+    if (!globalReal.has(realOf(file))) add(namesIn(jsonOf(file)?.env), file, 'claude-code', 'repo')
+  }
+  return found
+}
+
 function auditSecrets(root, rows) {
-  const add = (key, file, location) => {
+  for (const { key, file, location } of plaintextKeys(root)) {
     const where = tilde(file)
     rows.push({
       severity: 'bad',
@@ -696,32 +731,6 @@ function auditSecrets(root, rows) {
       summary: `plaintext env key ${key} in ${where}${location ? ` (${location})` : ''}`,
       hint: `remove the value from ${where} and export ${key} in your shell`,
     })
-  }
-  for (const file of [path.join(claudeDir(), 'settings.json'), path.join(claudeDir(), 'settings.local.json')]) {
-    const json = readJson(file)
-    const env = json && json.env && typeof json.env === 'object' ? json.env : null
-    if (env) for (const key of Object.keys(env).sort()) if (SECRET_KEY.test(key)) add(key, file)
-  }
-  const codexFile = path.join(codexDir(), 'config.toml')
-  for (const section of parseTomlSections(readText(codexFile))) {
-    const parsed = mcpSection(section.name)
-    if (!parsed || parsed.sub !== 'env') continue
-    for (const key of tomlKeyNames(section.lines)) {
-      if (SECRET_KEY.test(key)) add(key, codexFile, `mcp_servers.${parsed.name}.env`)
-    }
-  }
-  const mcpFile = path.join(root, '.mcp.json')
-  const mcpJson = readJson(mcpFile)
-  if (mcpJson && typeof mcpJson === 'object') {
-    const defs = mcpJson.mcpServers && typeof mcpJson.mcpServers === 'object' ? mcpJson.mcpServers : mcpJson
-    for (const [server, def] of Object.entries(defs)) {
-      if (!def || typeof def !== 'object' || Array.isArray(def)) continue
-      for (const field of ['env', 'environment']) {
-        const obj = def[field]
-        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue
-        for (const key of Object.keys(obj).sort()) if (SECRET_KEY.test(key)) add(key, mcpFile, `${server}.${field}`)
-      }
-    }
   }
 }
 

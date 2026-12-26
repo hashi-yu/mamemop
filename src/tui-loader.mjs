@@ -7,7 +7,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter, usageCacheName } from './collect.mjs'
-import { collectBloat } from './collect-extra.mjs'
+import { collectBloat, plaintextKeys } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
 import { readOverview } from './capabilities.mjs'
 import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool } from './mcp.mjs'
@@ -62,7 +62,6 @@ const REPO_FILES = [
   ['AGENTS.md', 'shared'], ['.codex/AGENTS.md', 'codex'], ['.codex/config.toml', 'codex'], ['GEMINI.md', 'antigravity'],
 ]
 const THROWAWAY = new Set(['test', 'tests', 'playground', 'toy'])
-const SECRET_KEY_RE = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i
 
 function parseFrontmatter(text) {
   const { lines } = skillFrontmatter(text)
@@ -342,8 +341,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const configFiles = configCandidates.filter(f => exists(f.file)).map(f => ({ path: tilde(f.file), agent: f.agent, scope: 'global' }))
   configFiles.push(...REPO_FILES.filter(([rel]) => isRepoFile(rel)).map(([rel, agent]) => ({ path: tilde(repo(rel)), agent, scope: 'repo' })))
 
-  const secretKeys = [{ file: tilde(claudeSettingsFile), doc: claudeSettings, scope: 'global' }, ...repoClaude.map(c => ({ file: tilde(c.file), doc: c.doc, scope: 'repo' }))]
-    .flatMap(({ file, doc, scope }) => entriesOf(doc.env).map(([k]) => k).filter(k => SECRET_KEY_RE.test(k)).map(key => ({ key, file, scope })))
+  const secretKeys = plaintextKeys(project.root).map(k => ({ ...k, file: tilde(k.file) })) // the same ones as `mamemop audit`
 
   const state = {
     loading: { apps: true, worktrees: true, codex: false, memory: true },
