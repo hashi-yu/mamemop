@@ -1,8 +1,8 @@
 <div align="center">
   <br>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" alt="mamemop" width="340">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/logo-light.svg" alt="mamemop" width="340">
   </picture>
   <br><br>
   <p><b>See and tidy every AI coding agent setup on your Mac.</b></p>
@@ -18,7 +18,7 @@ mamemop is a fast, zero-dependency CLI and interactive TUI for macOS. It shows w
 The name combines *mame* (豆, a tiny bean, and *まめ*, taking steady care of small details) with *mop*.
 
 <p align="center">
-  <img src="assets/tui.svg" alt="mamemop tui home screen: a list on the left, and what is behind the selected row on the right" width="100%">
+  <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/tui.svg" alt="mamemop tui home screen: a list on the left, and what is behind the selected row on the right" width="100%">
 </p>
 
 ## Features
@@ -30,7 +30,7 @@ The name combines *mame* (豆, a tiny bean, and *まめ*, taking steady care of 
 - **Fast and tiny:** Plain Node.js. No install step, and secrets are hidden in everything it shows.
 
 <p align="center">
-  <img src="assets/memory.svg" alt="mamemop Chat Memory screen: instructions and skills ranked by size, with bars" width="80%">
+  <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/memory.svg" alt="mamemop Chat Memory screen: instructions and skills ranked by size, with bars" width="80%">
   <br>
   <sub>What fills a chat before you type anything.</sub>
 </p>
@@ -64,6 +64,8 @@ node mamemop/mamemop.mjs
 **Commands:** inspect with `status`, `skills`, `mcp`, or `worktrees`. Diagnose with `audit` or `bloat`. Tidy with `clean` or `fix`, which only preview unless you add `--apply`. See them all with `npx mamemop --help`.
 
 **Repos in other folders:** set `MAMEMOP_REPO_ROOTS="$HOME/clients:/path/to/repos"`.
+
+**Moved config folders:** `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` are respected.
 
 **Tests:** `npm test` and `npm run test:pty`.
 

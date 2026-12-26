@@ -1,64 +1,109 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1084 550" width="1084" height="550" role="img" aria-labelledby="t d">
-<title id="t">mamemop tui</title>
-<desc id="d">The mamemop home screen: findings and categories on the left, a plain-English explanation of the selected finding on the right. Example data.</desc>
-<style>text{font:16px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;white-space:pre}.b{font-weight:700}</style>
-<rect x=".5" y=".5" width="1083" height="549" rx="12" fill="#12171f" stroke="#30363d"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1084 688" width="1084" height="688" role="img" aria-labelledby="t d">
+<title id="t">mamemop tui: All, with a key in plain text selected</title>
+<desc id="d">The two-pane screen of mamemop at 110 by 30. Above are tabs for All and for each of five AI tools. On the left are This Mac, Settings, Projects and Worth a look, with the row of a key in plain text selected. On the right are the tool it belongs to, why it matters, the file it is in and what you can do. The bean mascot sits on the title bar. Example data.</desc>
+<style>text{font:16px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;white-space:pre}.b{font-weight:700}.d{opacity:.6}</style>
+<rect x=".5" y=".5" width="1083" height="687" rx="12" fill="#12171f" stroke="#30363d"/>
 <circle cx="26" cy="24" r="5.5" fill="#3d444d"/>
 <circle cx="46" cy="24" r="5.5" fill="#3d444d"/>
 <circle cx="66" cy="24" r="5.5" fill="#3d444d"/>
-<text x="33.2" y="66" textLength="67.2" fill="#56d4dd">mamemop</text>
-<text x="33.2" y="110" textLength="144" fill="#56d4dd" class="b">Needs attention</text>
-<text x="599.6" y="110" textLength="76.8" fill="#ff7b72" class="b">SECURITY</text>
-<rect x="143.4" y="116" width="389" height="22" rx="3" fill="#e6edf3"/>
-<text x="33.2" y="132" textLength="9.6" fill="#56d4dd" class="b">&gt;</text>
-<text x="52.4" y="132" textLength="76.8" fill="#ff7b72" class="b">SECURITY</text>
-<text x="148.4" y="132" textLength="374.4" fill="#12171f">DEMO_API_KEY is plaintext in settings.…</text>
-<text x="599.6" y="132" textLength="403.2" fill="#e6edf3" class="b">DEMO_API_KEY is plaintext in settings.json</text>
-<text x="52.4" y="176" textLength="48" fill="#e3b341">WASTE</text>
-<text x="148.4" y="176" textLength="307.2" fill="#e6edf3">Codex loads 3 manual-only skills</text>
-<text x="599.6" y="176" textLength="144" fill="#e6edf3" class="b">What this means</text>
-<text x="52.4" y="198" textLength="67.2" fill="#e3b341">CHANGES</text>
-<text x="148.4" y="198" textLength="336" fill="#e6edf3">Work in 2 projects exists only here</text>
-<text x="599.6" y="198" textLength="412.8" fill="#e6edf3">The key DEMO_API_KEY is written as readable</text>
-<text x="52.4" y="220" textLength="67.2" fill="#56d4dd">CLEANUP</text>
-<text x="148.4" y="220" textLength="288" fill="#e6edf3">Claude Code can&#x27;t see 2 skills</text>
-<text x="599.6" y="220" textLength="345.6" fill="#e6edf3">text in Claude Code&#x27;s settings file.</text>
-<text x="52.4" y="242" textLength="67.2" fill="#56d4dd">CLEANUP</text>
-<text x="148.4" y="242" textLength="316.8" fill="#e6edf3">2 deleted folders in Codex config</text>
-<text x="52.4" y="264" textLength="67.2" fill="#56d4dd">CLEANUP</text>
-<text x="148.4" y="264" textLength="288" fill="#e6edf3">1 disabled plugin still listed</text>
-<text x="599.6" y="264" textLength="134.4" fill="#e6edf3" class="b">Why it matters</text>
-<text x="599.6" y="286" textLength="432" fill="#e6edf3">Security risk. Anyone or any program that can</text>
-<text x="33.2" y="308" textLength="57.6" fill="#56d4dd" class="b">Browse</text>
-<text x="599.6" y="308" textLength="297.6" fill="#e6edf3">read this file can use the key.</text>
-<text x="52.4" y="330" textLength="76.8" fill="#e6edf3">AI Tools</text>
-<text x="196.4" y="330" textLength="9.6" fill="#8d96a0">5</text>
-<text x="52.4" y="352" textLength="105.6" fill="#e6edf3">Chat Memory</text>
-<text x="196.4" y="352" textLength="67.2" fill="#8d96a0">10.6 KB</text>
-<text x="599.6" y="352" textLength="144" fill="#e6edf3" class="b">What you can do</text>
-<text x="52.4" y="374" textLength="57.6" fill="#e6edf3">Skills</text>
-<text x="196.4" y="374" textLength="9.6" fill="#8d96a0">8</text>
-<text x="599.6" y="374" textLength="432" fill="#e6edf3">Press Enter to open settings.json with hidden</text>
-<text x="52.4" y="396" textLength="48" fill="#e6edf3">Hooks</text>
-<text x="196.4" y="396" textLength="9.6" fill="#8d96a0">2</text>
-<text x="599.6" y="396" textLength="374.4" fill="#e6edf3">values. Then move the key to a password</text>
-<text x="52.4" y="418" textLength="38.4" fill="#e6edf3">Apps</text>
-<text x="196.4" y="418" textLength="9.6" fill="#8d96a0">0</text>
-<text x="599.6" y="418" textLength="76.8" fill="#e6edf3">manager.</text>
-<text x="52.4" y="440" textLength="67.2" fill="#e6edf3">Plugins</text>
-<text x="196.4" y="440" textLength="9.6" fill="#8d96a0">2</text>
-<text x="599.6" y="440" textLength="134.4" fill="#8d96a0">Terminal check</text>
-<text x="52.4" y="462" textLength="105.6" fill="#e6edf3">MCP Servers</text>
-<text x="196.4" y="462" textLength="9.6" fill="#8d96a0">3</text>
-<text x="599.6" y="462" textLength="124.8" fill="#e6edf3">mamemop audit</text>
-<text x="52.4" y="484" textLength="86.4" fill="#e6edf3">Worktrees</text>
-<text x="196.4" y="484" textLength="9.6" fill="#8d96a0">3</text>
-<text x="33.2" y="528" textLength="67.2" fill="#8d96a0">↑↓ move</text>
-<text x="138.8" y="528" textLength="144" fill="#8d96a0">Enter or → open</text>
-<text x="321.2" y="528" textLength="172.8" fill="#8d96a0">Space or Esc close</text>
-<text x="532.4" y="528" textLength="76.8" fill="#8d96a0">/ search</text>
-<text x="647.6" y="528" textLength="153.6" fill="#8d96a0">Tab this project</text>
-<text x="839.6" y="528" textLength="86.4" fill="#8d96a0">r refresh</text>
-<text x="964.4" y="528" textLength="57.6" fill="#8d96a0">q quit</text>
-<path d="M566 94V490" stroke="#30363d"/>
+<g id="bean" transform="translate(988 9) scale(4)" shape-rendering="crispEdges">
+<path fill="#d7875f" d="M11 0h1v1h-1zM11 1h1v1h-1zM11 2h1v1h-1zM12 3h1v1h-1zM12 4h1v1h-1zM12 5h1v1h-1zM13 6h1v1h-1zM13 7h1v1h-1z"/>
+<path fill="#5fffff" d="M1 4h1v1h-1zM1 5h1v1h-1z"/>
+<path fill="#87d75f" d="M3 4h5v1h-5zM2 5h1v1h-1zM4 5h5v1h-5zM1 6h1v1h-1zM4 6h3v1h-3zM8 6h2v1h-2zM1 7h1v1h-1zM4 7h3v1h-3zM9 7h1v1h-1zM0 8h5v1h-5zM6 8h8v1h-8zM0 9h10v1h-10zM0 10h10v1h-10zM0 11h10v1h-10zM0 12h10v1h-10zM1 13h8v1h-8zM2 14h2v1h-2zM6 14h2v1h-2z"/>
+<path fill="#d7ffaf" d="M3 5h1v1h-1zM2 6h1v1h-1z"/>
+<path fill="#005f00" d="M3 6h1v1h-1zM7 6h1v1h-1zM3 7h1v1h-1zM7 7h1v1h-1zM5 8h1v1h-1z"/>
+<path fill="#ffafaf" d="M2 7h1v1h-1zM8 7h1v1h-1z"/>
+<path fill="#ffaf5f" d="M12 9h3v1h-3zM11 10h5v1h-5z"/>
+<path fill="#e4e4e4" d="M11 11h1v1h-1zM13 11h1v1h-1zM15 11h1v1h-1zM11 12h1v1h-1zM13 12h1v1h-1zM15 12h1v1h-1zM10 13h7v1h-7zM10 14h1v1h-1zM12 14h3v1h-3zM16 14h1v1h-1z"/>
+<path fill="#c6c6c6" d="M12 11h1v1h-1zM14 11h1v1h-1zM12 12h1v1h-1zM14 12h1v1h-1zM11 14h1v1h-1zM15 14h1v1h-1z"/>
+</g>
+<rect x="23.6" y="96" width="48" height="20" fill="#87d75f"/>
+<rect x="590" y="136" width="124.8" height="20" fill="#d75f00"/>
+<rect x="90.8" y="436" width="432" height="20" fill="#87d75f"/>
+<path fill="#af8700" d="M810.1 90.5L815.6 81L821.1 90.5zM61.3 390.5L66.8 381L72.3 390.5zM61.3 470.5L66.8 461L72.3 470.5z"/>
+<path fill="none" stroke-width="1.5" stroke="#5faf00" d="M18.8 136V130.8Q18.8 126 23.6 126M23.6 126H33.2M33.2 126H42.8M42.8 126H52.4M100.4 126H110M110 126H119.6M119.6 126H129.2M129.2 126H138.8M138.8 126H148.4M148.4 126H158M158 126H167.6M167.6 126H177.2M177.2 126H186.8M186.8 126H196.4M196.4 126H206M206 126H215.6M215.6 126H225.2M225.2 126H234.8M234.8 126H244.4M244.4 126H254M254 126H263.6M263.6 126H273.2M273.2 126H282.8M282.8 126H292.4M292.4 126H302M302 126H311.6M311.6 126H321.2M321.2 126H330.8M330.8 126H340.4M340.4 126H350M350 126H359.6M359.6 126H369.2M369.2 126H378.8M378.8 126H388.4M388.4 126H398M398 126H407.6M407.6 126H417.2M417.2 126H426.8M426.8 126H436.4M436.4 126H446M446 126H455.6M455.6 126H465.2M465.2 126H474.8M474.8 126H484.4M484.4 126H494M494 126H503.6M503.6 126H513.2M513.2 126H522.8M522.8 126H532.4M532.4 126H542M542 126Q546.8 126 546.8 130.8V136M18.8 136V156M546.8 136V156M18.8 156V176M546.8 156V176M18.8 176V196M546.8 176V196M18.8 196V216M546.8 196V216M18.8 216V236M546.8 216V236M18.8 236V256M546.8 236V256M18.8 256V276M546.8 256V276M18.8 276V296M546.8 276V296M18.8 296V316M546.8 296V316M18.8 316V336M546.8 316V336M18.8 336V356M546.8 336V356M18.8 356V376M546.8 356V376M18.8 376V396M546.8 376V396M18.8 396V416M546.8 396V416M18.8 416V436M546.8 416V436M18.8 436V456M546.8 436V456M18.8 456V476M546.8 456V476M18.8 476V496M546.8 476V496M18.8 496V516M546.8 496V516M18.8 516V536M546.8 516V536M18.8 536V556M546.8 536V556M18.8 556V576M546.8 556V576M18.8 576V596M546.8 576V596M18.8 596V616M546.8 596V616M18.8 616V636M546.8 616V636M18.8 636V641.2Q18.8 646 23.6 646M23.6 646H33.2M33.2 646H42.8M42.8 646H52.4M52.4 646H62M62 646H71.6M71.6 646H81.2M81.2 646H90.8M90.8 646H100.4M100.4 646H110M110 646H119.6M119.6 646H129.2M129.2 646H138.8M138.8 646H148.4M148.4 646H158M158 646H167.6M167.6 646H177.2M177.2 646H186.8M186.8 646H196.4M196.4 646H206M206 646H215.6M215.6 646H225.2M225.2 646H234.8M234.8 646H244.4M244.4 646H254M254 646H263.6M263.6 646H273.2M273.2 646H282.8M282.8 646H292.4M292.4 646H302M302 646H311.6M311.6 646H321.2M321.2 646H330.8M330.8 646H340.4M340.4 646H350M350 646H359.6M359.6 646H369.2M369.2 646H378.8M378.8 646H388.4M388.4 646H398M398 646H407.6M407.6 646H417.2M417.2 646H426.8M522.8 646H532.4M532.4 646H542M542 646Q546.8 646 546.8 641.2V636"/>
+<path fill="none" stroke-width="1.5" stroke="#af875f" class="d" d="M566 136V130.8Q566 126 570.8 126M570.8 126H580.4M1002.8 126H1012.4M1012.4 126H1022M1022 126H1031.6M1031.6 126H1041.2M1041.2 126H1050.8M1050.8 126H1060.4M1060.4 126Q1065.2 126 1065.2 130.8V136M566 136V156M1065.2 136V156M566 156V176M1065.2 156V176M148.4 186H158M158 186H167.6M167.6 186H177.2M177.2 186H186.8M186.8 186H196.4M196.4 186H206M206 186H215.6M215.6 186H225.2M225.2 186H234.8M234.8 186H244.4M244.4 186H254M254 186H263.6M263.6 186H273.2M273.2 186H282.8M282.8 186H292.4M292.4 186H302M302 186H311.6M311.6 186H321.2M321.2 186H330.8M330.8 186H340.4M340.4 186H350M350 186H359.6M359.6 186H369.2M369.2 186H378.8M378.8 186H388.4M388.4 186H398M398 186H407.6M407.6 186H417.2M417.2 186H426.8M426.8 186H436.4M436.4 186H446M446 186H455.6M455.6 186H465.2M465.2 186H474.8M474.8 186H484.4M484.4 186H494M494 186H503.6M503.6 186H513.2M513.2 186H522.8M566 176V196M1065.2 176V196M566 196V216M1065.2 196V216M566 216V236M1065.2 216V236M566 236V256M1065.2 236V256M566 256V276M1065.2 256V276M566 276V296M1065.2 276V296M566 296V316M1065.2 296V316M566 316V336M1065.2 316V336M566 336V356M1065.2 336V356M148.4 366H158M158 366H167.6M167.6 366H177.2M177.2 366H186.8M186.8 366H196.4M196.4 366H206M206 366H215.6M215.6 366H225.2M225.2 366H234.8M234.8 366H244.4M244.4 366H254M254 366H263.6M263.6 366H273.2M273.2 366H282.8M282.8 366H292.4M292.4 366H302M302 366H311.6M311.6 366H321.2M321.2 366H330.8M330.8 366H340.4M340.4 366H350M350 366H359.6M359.6 366H369.2M369.2 366H378.8M378.8 366H388.4M388.4 366H398M398 366H407.6M407.6 366H417.2M417.2 366H426.8M426.8 366H436.4M436.4 366H446M446 366H455.6M455.6 366H465.2M465.2 366H474.8M474.8 366H484.4M484.4 366H494M494 366H503.6M503.6 366H513.2M513.2 366H522.8M566 356V376M1065.2 356V376M566 376V396M1065.2 376V396M566 396V416M1065.2 396V416M186.8 426H196.4M196.4 426H206M206 426H215.6M215.6 426H225.2M225.2 426H234.8M234.8 426H244.4M244.4 426H254M254 426H263.6M263.6 426H273.2M273.2 426H282.8M282.8 426H292.4M292.4 426H302M302 426H311.6M311.6 426H321.2M321.2 426H330.8M330.8 426H340.4M340.4 426H350M350 426H359.6M359.6 426H369.2M369.2 426H378.8M378.8 426H388.4M388.4 426H398M398 426H407.6M407.6 426H417.2M417.2 426H426.8M426.8 426H436.4M436.4 426H446M446 426H455.6M455.6 426H465.2M465.2 426H474.8M474.8 426H484.4M484.4 426H494M494 426H503.6M503.6 426H513.2M513.2 426H522.8M566 416V436M1065.2 416V436M566 436V456M1065.2 436V456M566 456V476M1065.2 456V476M566 476V496M1065.2 476V496M566 496V516M1065.2 496V516M566 516V536M1065.2 516V536M566 536V556M1065.2 536V556M566 556V576M743.6 566H753.2M753.2 566H762.8M762.8 566H772.4M772.4 566H782M782 566H791.6M791.6 566H801.2M801.2 566H810.8M810.8 566H820.4M820.4 566H830M830 566H839.6M839.6 566H849.2M849.2 566H858.8M858.8 566H868.4M868.4 566H878M878 566H887.6M887.6 566H897.2M897.2 566H906.8M906.8 566H916.4M916.4 566H926M926 566H935.6M935.6 566H945.2M945.2 566H954.8M954.8 566H964.4M964.4 566H974M974 566H983.6M983.6 566H993.2M993.2 566H1002.8M1002.8 566H1012.4M1012.4 566H1022M1022 566H1031.6M1031.6 566H1041.2M1041.2 566H1050.8M1065.2 556V576M566 576V596M1065.2 576V596M566 596V616M1065.2 596V616M566 616V636M1065.2 616V636M566 636V641.2Q566 646 570.8 646M570.8 646H580.4M580.4 646H590M590 646H599.6M599.6 646H609.2M609.2 646H618.8M618.8 646H628.4M628.4 646H638M638 646H647.6M647.6 646H657.2M657.2 646H666.8M666.8 646H676.4M676.4 646H686M686 646H695.6M695.6 646H705.2M705.2 646H714.8M714.8 646H724.4M724.4 646H734M734 646H743.6M743.6 646H753.2M753.2 646H762.8M762.8 646H772.4M772.4 646H782M782 646H791.6M791.6 646H801.2M801.2 646H810.8M810.8 646H820.4M820.4 646H830M830 646H839.6M839.6 646H849.2M849.2 646H858.8M858.8 646H868.4M868.4 646H878M878 646H887.6M887.6 646H897.2M897.2 646H906.8M906.8 646H916.4M916.4 646H926M926 646H935.6M935.6 646H945.2M945.2 646H954.8M954.8 646H964.4M964.4 646H974M974 646H983.6M983.6 646H993.2M993.2 646H1002.8M1002.8 646H1012.4M1012.4 646H1022M1022 646H1031.6M1031.6 646H1041.2M1041.2 646H1050.8M1050.8 646H1060.4M1060.4 646Q1065.2 646 1065.2 641.2V636"/>
+<path fill="#d7af00" d="M34.5 441L42 446L34.5 451z"/>
+<text x="33.2" y="91.5" textLength="38.4" fill="#5faf00" class="b">mame</text>
+<text x="71.6" y="91.5" textLength="28.8" fill="#e6edf3" class="b">mop</text>
+<text x="110" y="91.5" textLength="9.6" fill="#af875f">›</text>
+<text x="129.2" y="91.5" textLength="28.8" fill="#e6edf3">All</text>
+<text x="686" y="91.5" textLength="9.6" fill="#ff005f" class="b">!</text>
+<text x="714.8" y="91.5" textLength="48" fill="#ff005f" class="b">1 key</text>
+<text x="782" y="91.5" textLength="9.6" fill="#808080">·</text>
+<text x="839.6" y="91.5" textLength="96" fill="#af8700" class="b">1 to check</text>
+<text x="974" y="91.5" textLength="76.8" fill="#808080">This Mac</text>
+<text x="33.2" y="111.5" textLength="28.8" fill="#000000" class="b">All</text>
+<text x="81.2" y="111.5" textLength="9.6" fill="#808080">·</text>
+<text x="110" y="111.5" textLength="9.6" fill="#ff005f" class="b">!</text>
+<text x="148.4" y="111.5" textLength="105.6" fill="#e6edf3">Claude Code</text>
+<text x="282.8" y="111.5" textLength="48" fill="#e6edf3">Codex</text>
+<text x="359.6" y="111.5" textLength="19.2" fill="#e6edf3">pi</text>
+<text x="407.6" y="111.5" textLength="76.8" fill="#e6edf3">opencode</text>
+<text x="513.2" y="111.5" textLength="105.6" fill="#e6edf3">Antigravity</text>
+<text x="62" y="131.5" textLength="28.8" fill="#e6edf3" class="b">All</text>
+<text x="590" y="131.5" textLength="403.2" fill="#e6edf3" class="b">DEMO_API_KEY is plaintext in settings.json</text>
+<text x="100.4" y="151.5" textLength="76.8" fill="#e6edf3">This Mac</text>
+<text x="196.4" y="151.5" textLength="163.2" fill="#808080">1 key, 1 to check</text>
+<text x="599.6" y="151.5" textLength="105.6" fill="#000000" class="b">Claude Code</text>
+<text x="62" y="191.5" textLength="76.8" fill="#af875f" class="b">Settings</text>
+<text x="590" y="191.5" textLength="9.6" fill="#ff005f" class="b">!</text>
+<text x="618.8" y="191.5" textLength="249.6" fill="#ff005f" class="b">DEMO_API_KEY in plain text</text>
+<text x="100.4" y="211.5" textLength="57.6" fill="#e6edf3">Skills</text>
+<text x="234.8" y="211.5" textLength="9.6" fill="#808080">8</text>
+<text x="618.8" y="211.5" textLength="422.4" fill="#e6edf3">Any program that reads this file can use it.</text>
+<text x="100.4" y="231.5" textLength="105.6" fill="#e6edf3">MCP Servers</text>
+<text x="234.8" y="231.5" textLength="9.6" fill="#808080">6</text>
+<text x="100.4" y="251.5" textLength="48" fill="#e6edf3">Hooks</text>
+<text x="234.8" y="251.5" textLength="9.6" fill="#808080">2</text>
+<text x="590" y="251.5" textLength="48" fill="#808080">Where</text>
+<text x="666.8" y="251.5" textLength="220.8" fill="#e6edf3">~/.claude/settings.json</text>
+<text x="100.4" y="271.5" textLength="67.2" fill="#e6edf3">Plugins</text>
+<text x="234.8" y="271.5" textLength="9.6" fill="#808080">2</text>
+<text x="100.4" y="291.5" textLength="38.4" fill="#e6edf3">Apps</text>
+<text x="234.8" y="291.5" textLength="9.6" fill="#808080">0</text>
+<text x="100.4" y="311.5" textLength="105.6" fill="#e6edf3">Chat Memory</text>
+<text x="234.8" y="311.5" textLength="115.2" fill="#808080">up to 8.1 KB</text>
+<text x="62" y="331.5" textLength="9.6" fill="#ff005f" class="b">!</text>
+<text x="100.4" y="331.5" textLength="115.2" fill="#e6edf3">Config Files</text>
+<text x="234.8" y="331.5" textLength="19.2" fill="#808080">10</text>
+<text x="273.2" y="331.5" textLength="48" fill="#ff005f">1 key</text>
+<text x="62" y="371.5" textLength="76.8" fill="#af875f" class="b">Projects</text>
+<text x="100.4" y="391.5" textLength="86.4" fill="#e6edf3">Worktrees</text>
+<text x="206" y="391.5" textLength="9.6" fill="#808080">2</text>
+<text x="234.8" y="391.5" textLength="105.6" fill="#af8700">1 only here</text>
+<text x="62" y="431.5" textLength="115.2" fill="#af875f" class="b">Worth a look</text>
+<text x="62" y="451.5" textLength="9.6" fill="#ff005f" class="b">!</text>
+<text x="100.4" y="451.5" textLength="278.4" fill="#000000" class="b">DEMO_API_KEY is plaintext in…</text>
+<text x="407.6" y="451.5" textLength="105.6" fill="#005f00">Claude Code</text>
+<text x="100.4" y="471.5" textLength="326.4" fill="#e6edf3">Work in 1 project exists only here</text>
+<text x="446" y="471.5" textLength="28.8" fill="#808080">Git</text>
+<text x="590" y="571.5" textLength="144" fill="#af875f" class="b">What you can do</text>
+<text x="590" y="591.5" textLength="384" fill="#e6edf3">Move DEMO_API_KEY to a password manager.</text>
+<text x="590" y="611.5" textLength="384" fill="#e6edf3">Then replace it here with an environment</text>
+<text x="590" y="631.5" textLength="86.4" fill="#e6edf3">variable.</text>
+<text x="436.4" y="651.5" textLength="76.8" fill="#808080">10 of 11</text>
+<text x="33.2" y="671.5" textLength="19.2" fill="#af875f" class="b">↑↓</text>
+<text x="62" y="671.5" textLength="38.4" fill="#808080">move</text>
+<text x="110" y="671.5" textLength="9.6" fill="#808080">·</text>
+<text x="129.2" y="671.5" textLength="48" fill="#af875f" class="b">Enter</text>
+<text x="186.8" y="671.5" textLength="38.4" fill="#808080">read</text>
+<text x="234.8" y="671.5" textLength="9.6" fill="#808080">·</text>
+<text x="254" y="671.5" textLength="28.8" fill="#af875f" class="b">Tab</text>
+<text x="292.4" y="671.5" textLength="38.4" fill="#808080">tool</text>
+<text x="340.4" y="671.5" textLength="9.6" fill="#808080">·</text>
+<text x="359.6" y="671.5" textLength="9.6" fill="#af875f" class="b">/</text>
+<text x="378.8" y="671.5" textLength="96" fill="#808080">search all</text>
+<text x="484.4" y="671.5" textLength="9.6" fill="#808080">·</text>
+<text x="503.6" y="671.5" textLength="9.6" fill="#af875f" class="b">p</text>
+<text x="522.8" y="671.5" textLength="67.2" fill="#808080">project</text>
+<text x="599.6" y="671.5" textLength="9.6" fill="#808080">·</text>
+<text x="618.8" y="671.5" textLength="9.6" fill="#af875f" class="b">t</text>
+<text x="638" y="671.5" textLength="48" fill="#808080">theme</text>
+<text x="695.6" y="671.5" textLength="9.6" fill="#808080">·</text>
+<text x="714.8" y="671.5" textLength="9.6" fill="#af875f" class="b">?</text>
+<text x="734" y="671.5" textLength="38.4" fill="#808080">keys</text>
+<text x="782" y="671.5" textLength="9.6" fill="#808080">·</text>
+<text x="801.2" y="671.5" textLength="9.6" fill="#af875f" class="b">q</text>
+<text x="820.4" y="671.5" textLength="38.4" fill="#808080">quit</text>
 </svg>

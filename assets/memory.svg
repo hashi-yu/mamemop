@@ -1,51 +1,98 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 872.8 440" width="872.8" height="440" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1084 656" width="1084" height="656" role="img" aria-labelledby="t d">
 <title id="t">mamemop tui: Chat Memory</title>
-<desc id="d">Instructions, skills and MCP servers ranked by how much they add to a chat when it starts. Example data.</desc>
-<style>text{font:16px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;white-space:pre}.b{font-weight:700}</style>
-<rect x=".5" y=".5" width="871.8" height="439" rx="12" fill="#12171f" stroke="#30363d"/>
+<desc id="d">The Chat Memory screen of mamemop. On the left each AI tool, with a bar for how much it reads before you type anything. On the right what that is made of for the selected tool: its instructions and skills, ranked by size. Example data.</desc>
+<style>text{font:16px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;white-space:pre}.b{font-weight:700}.d{opacity:.6}</style>
+<rect x=".5" y=".5" width="1083" height="655" rx="12" fill="#12171f" stroke="#30363d"/>
 <circle cx="26" cy="24" r="5.5" fill="#3d444d"/>
 <circle cx="46" cy="24" r="5.5" fill="#3d444d"/>
 <circle cx="66" cy="24" r="5.5" fill="#3d444d"/>
-<text x="33.2" y="66" textLength="201.6" fill="#56d4dd">mamemop &gt; Chat Memory</text>
-<text x="772.4" y="66" textLength="67.2" fill="#8d96a0">1 of 16</text>
-<text x="33.2" y="110" textLength="67.2" fill="#56d4dd" class="b">By kind</text>
-<rect x="47.4" y="116" width="792.2" height="22" rx="3" fill="#e6edf3"/>
-<text x="33.2" y="132" textLength="9.6" fill="#56d4dd" class="b">&gt;</text>
-<text x="52.4" y="132" textLength="115.2" fill="#12171f">Instructions</text>
-<text x="254" y="132" textLength="57.6" fill="#12171f">8.0 KB</text>
-<rect x="359.6" y="124" width="240" height="6" rx="3" fill="#12171f"/>
-<text x="52.4" y="154" textLength="57.6" fill="#e6edf3">Skills</text>
-<text x="254" y="154" textLength="57.6" fill="#8d96a0">2.6 KB</text>
-<rect x="359.6" y="146" width="76.8" height="6" rx="3" fill="#e6edf3"/>
-<text x="52.4" y="176" textLength="105.6" fill="#e6edf3">MCP servers</text>
-<text x="254" y="176" textLength="115.2" fill="#8d96a0">not measured</text>
-<text x="33.2" y="220" textLength="124.8" fill="#56d4dd" class="b">Biggest first</text>
-<text x="52.4" y="242" textLength="172.8" fill="#e6edf3">~/.codex/AGENTS.md</text>
-<text x="254" y="242" textLength="57.6" fill="#8d96a0">6.2 KB</text>
-<rect x="359.6" y="234" width="240" height="6" rx="3" fill="#e6edf3"/>
-<text x="52.4" y="264" textLength="182.4" fill="#e6edf3">~/.gemini/GEMINI.md</text>
-<text x="254" y="264" textLength="57.6" fill="#8d96a0">1.8 KB</text>
-<rect x="359.6" y="256" width="67.2" height="6" rx="3" fill="#e6edf3"/>
-<text x="52.4" y="286" textLength="124.8" fill="#e6edf3">design-system</text>
-<text x="254" y="286" textLength="86.4" fill="#8d96a0">538 bytes</text>
-<rect x="359.6" y="278" width="19.2" height="6" rx="3" fill="#e6edf3"/>
-<text x="52.4" y="308" textLength="124.8" fill="#e6edf3">accessibility</text>
-<text x="254" y="308" textLength="86.4" fill="#8d96a0">458 bytes</text>
-<rect x="359.6" y="300" width="19.2" height="6" rx="3" fill="#e6edf3"/>
-<text x="52.4" y="330" textLength="105.6" fill="#e6edf3">code-review</text>
-<text x="254" y="330" textLength="86.4" fill="#8d96a0">398 bytes</text>
-<rect x="359.6" y="322" width="19.2" height="6" rx="3" fill="#e6edf3"/>
-<text x="52.4" y="352" textLength="96" fill="#e6edf3">db-migrate</text>
-<text x="254" y="352" textLength="86.4" fill="#8d96a0">328 bytes</text>
-<rect x="359.6" y="344" width="9.6" height="6" rx="3" fill="#e6edf3"/>
-<text x="52.4" y="374" textLength="105.6" fill="#e6edf3">write-tests</text>
-<text x="254" y="374" textLength="86.4" fill="#8d96a0">288 bytes</text>
-<rect x="359.6" y="366" width="9.6" height="6" rx="3" fill="#e6edf3"/>
-<text x="33.2" y="418" textLength="67.2" fill="#8d96a0">↑↓ move</text>
-<text x="119.6" y="418" textLength="96" fill="#8d96a0">Enter open</text>
-<text x="234.8" y="418" textLength="57.6" fill="#8d96a0">← back</text>
-<text x="311.6" y="418" textLength="124.8" fill="#8d96a0">Space explain</text>
-<text x="455.6" y="418" textLength="76.8" fill="#8d96a0">/ search</text>
-<text x="551.6" y="418" textLength="86.4" fill="#8d96a0">r refresh</text>
-<text x="657.2" y="418" textLength="57.6" fill="#8d96a0">q quit</text>
+<rect x="23.6" y="64" width="48" height="20" fill="#87d75f"/>
+<rect x="62" y="104" width="460.8" height="20" fill="#87d75f"/>
+<rect x="590" y="104" width="67.2" height="20" fill="#005fd7"/>
+<path fill="#af8700" d="M810.1 58.5L815.6 49L821.1 58.5z"/>
+<path fill="none" stroke-width="1.5" stroke="#5faf00" d="M18.8 104V98.8Q18.8 94 23.6 94M23.6 94H33.2M33.2 94H42.8M42.8 94H52.4M177.2 94H186.8M186.8 94H196.4M196.4 94H206M206 94H215.6M215.6 94H225.2M225.2 94H234.8M234.8 94H244.4M244.4 94H254M254 94H263.6M263.6 94H273.2M273.2 94H282.8M282.8 94H292.4M292.4 94H302M302 94H311.6M311.6 94H321.2M321.2 94H330.8M330.8 94H340.4M340.4 94H350M350 94H359.6M359.6 94H369.2M369.2 94H378.8M378.8 94H388.4M388.4 94H398M398 94H407.6M407.6 94H417.2M417.2 94H426.8M426.8 94H436.4M436.4 94H446M446 94H455.6M455.6 94H465.2M465.2 94H474.8M474.8 94H484.4M484.4 94H494M494 94H503.6M503.6 94H513.2M513.2 94H522.8M522.8 94H532.4M532.4 94H542M542 94Q546.8 94 546.8 98.8V104M18.8 104V124M546.8 104V124M18.8 124V144M546.8 124V144M18.8 144V164M546.8 144V164M18.8 164V184M546.8 164V184M18.8 184V204M546.8 184V204M18.8 204V224M546.8 204V224M18.8 224V244M546.8 224V244M18.8 244V264M546.8 244V264M18.8 264V284M546.8 264V284M18.8 284V304M546.8 284V304M18.8 304V324M546.8 304V324M18.8 324V344M546.8 324V344M18.8 344V364M546.8 344V364M18.8 364V384M546.8 364V384M18.8 384V404M546.8 384V404M18.8 404V424M546.8 404V424M18.8 424V444M546.8 424V444M18.8 444V464M546.8 444V464M18.8 464V484M546.8 464V484M18.8 484V504M546.8 484V504M18.8 504V524M546.8 504V524M18.8 524V544M546.8 524V544M18.8 544V564M546.8 544V564M18.8 564V584M546.8 564V584M18.8 584V604M546.8 584V604M18.8 604V609.2Q18.8 614 23.6 614M23.6 614H33.2M33.2 614H42.8M42.8 614H52.4M52.4 614H62M62 614H71.6M71.6 614H81.2M81.2 614H90.8M90.8 614H100.4M100.4 614H110M110 614H119.6M119.6 614H129.2M129.2 614H138.8M138.8 614H148.4M148.4 614H158M158 614H167.6M167.6 614H177.2M177.2 614H186.8M186.8 614H196.4M196.4 614H206M206 614H215.6M215.6 614H225.2M225.2 614H234.8M234.8 614H244.4M244.4 614H254M254 614H263.6M263.6 614H273.2M273.2 614H282.8M282.8 614H292.4M292.4 614H302M302 614H311.6M311.6 614H321.2M321.2 614H330.8M330.8 614H340.4M340.4 614H350M350 614H359.6M359.6 614H369.2M369.2 614H378.8M378.8 614H388.4M388.4 614H398M398 614H407.6M407.6 614H417.2M417.2 614H426.8M426.8 614H436.4M436.4 614H446M522.8 614H532.4M532.4 614H542M542 614Q546.8 614 546.8 609.2V604"/>
+<path fill="none" stroke-width="1.5" stroke="#af875f" class="d" d="M566 104V98.8Q566 94 570.8 94M570.8 94H580.4M647.6 94H657.2M657.2 94H666.8M666.8 94H676.4M676.4 94H686M686 94H695.6M695.6 94H705.2M705.2 94H714.8M714.8 94H724.4M724.4 94H734M734 94H743.6M743.6 94H753.2M753.2 94H762.8M762.8 94H772.4M772.4 94H782M782 94H791.6M791.6 94H801.2M801.2 94H810.8M810.8 94H820.4M820.4 94H830M830 94H839.6M839.6 94H849.2M849.2 94H858.8M858.8 94H868.4M868.4 94H878M878 94H887.6M887.6 94H897.2M897.2 94H906.8M906.8 94H916.4M916.4 94H926M926 94H935.6M935.6 94H945.2M945.2 94H954.8M954.8 94H964.4M964.4 94H974M974 94H983.6M983.6 94H993.2M993.2 94H1002.8M1002.8 94H1012.4M1012.4 94H1022M1022 94H1031.6M1031.6 94H1041.2M1041.2 94H1050.8M1050.8 94H1060.4M1060.4 94Q1065.2 94 1065.2 98.8V104M566 104V124M1065.2 104V124M566 124V144M1065.2 124V144M566 144V164M1065.2 144V164M566 164V184M1065.2 164V184M566 184V204M1065.2 184V204M566 204V224M1065.2 204V224M566 224V244M1065.2 224V244M566 244V264M1065.2 244V264M566 264V284M1065.2 264V284M566 284V304M1065.2 284V304M566 304V324M1065.2 304V324M566 324V344M1065.2 324V344M566 344V364M1065.2 344V364M566 364V384M1065.2 364V384M566 384V404M1065.2 384V404M566 404V424M1065.2 404V424M566 424V444M1065.2 424V444M566 444V464M1065.2 444V464M566 464V484M1065.2 464V484M566 484V504M1065.2 484V504M566 504V524M1065.2 504V524M566 524V544M1065.2 524V544M566 544V564M1065.2 544V564M566 564V584M1065.2 564V584M566 584V604M1065.2 584V604M566 604V609.2Q566 614 570.8 614M570.8 614H580.4M580.4 614H590M590 614H599.6M599.6 614H609.2M609.2 614H618.8M618.8 614H628.4M628.4 614H638M638 614H647.6M647.6 614H657.2M657.2 614H666.8M666.8 614H676.4M676.4 614H686M686 614H695.6M695.6 614H705.2M705.2 614H714.8M714.8 614H724.4M724.4 614H734M734 614H743.6M743.6 614H753.2M753.2 614H762.8M762.8 614H772.4M772.4 614H782M782 614H791.6M791.6 614H801.2M801.2 614H810.8M810.8 614H820.4M820.4 614H830M830 614H839.6M839.6 614H849.2M849.2 614H858.8M858.8 614H868.4M868.4 614H878M878 614H887.6M887.6 614H897.2M897.2 614H906.8M906.8 614H916.4M916.4 614H926M926 614H935.6M935.6 614H945.2M945.2 614H954.8M954.8 614H964.4M964.4 614H974M974 614H983.6M983.6 614H993.2M993.2 614H1002.8M1002.8 614H1012.4M1012.4 614H1022M1022 614H1031.6M1031.6 614H1041.2M1041.2 614H1050.8M1050.8 614H1060.4M1060.4 614Q1065.2 614 1065.2 609.2V604"/>
+<path fill="#d7af00" d="M34.5 109L42 114L34.5 119z"/>
+<path fill="#005f00" d="M197.2 114a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM216.4 114a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM235.6 114a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM254.8 114a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM274 114a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM293.2 114a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM312.4 114a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM331.6 114a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM350.8 114a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM370 114a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z"/>
+<path fill="#5f8700" d="M197.2 134a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM216.4 134a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM235.6 134a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM254.8 134a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM274 134a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM293.2 134a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM312.4 134a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM331.6 134a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM350.8 134a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM197.2 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM216.4 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM235.6 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM254.8 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM274 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM293.2 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM312.4 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM744.4 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM763.6 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM782.8 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM802 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM821.2 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM840.4 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM859.6 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM878.8 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM898 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM917.2 154a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM197.2 174a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM216.4 174a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM235.6 174a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM254.8 174a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM274 174a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM744.4 174a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM197.2 194a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM216.4 194a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM235.6 194a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM254.8 194a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM274 194a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM744.4 194a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM744.4 214a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM744.4 234a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM744.4 254a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM744.4 274a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM744.4 294a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM744.4 314a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z"/>
+<path fill="none" stroke-width="1.5" stroke="#808080" d="M370.5 134a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM332.1 154a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM351.3 154a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM370.5 154a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM293.7 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM312.9 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM332.1 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM351.3 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM370.5 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM764.1 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM783.3 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM802.5 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM821.7 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM840.9 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM860.1 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM879.3 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM898.5 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM917.7 174a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM293.7 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM312.9 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM332.1 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM351.3 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM370.5 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM764.1 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM783.3 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM802.5 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM821.7 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM840.9 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM860.1 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM879.3 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM898.5 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM917.7 194a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM764.1 214a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM783.3 214a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM802.5 214a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM821.7 214a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM840.9 214a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM860.1 214a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM879.3 214a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM898.5 214a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM917.7 214a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM764.1 234a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM783.3 234a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM802.5 234a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM821.7 234a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM840.9 234a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM860.1 234a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM879.3 234a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM898.5 234a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM917.7 234a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM764.1 254a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM783.3 254a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM802.5 254a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM821.7 254a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM840.9 254a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM860.1 254a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM879.3 254a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM898.5 254a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM917.7 254a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM764.1 274a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM783.3 274a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM802.5 274a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM821.7 274a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM840.9 274a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM860.1 274a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM879.3 274a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM898.5 274a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM917.7 274a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM764.1 294a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM783.3 294a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM802.5 294a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM821.7 294a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM840.9 294a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM860.1 294a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM879.3 294a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM898.5 294a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM917.7 294a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM764.1 314a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM783.3 314a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM802.5 314a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM821.7 314a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM840.9 314a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM860.1 314a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM879.3 314a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM898.5 314a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0zM917.7 314a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0z"/>
+<text x="33.2" y="59.5" textLength="38.4" fill="#5faf00" class="b">mame</text>
+<text x="71.6" y="59.5" textLength="28.8" fill="#e6edf3" class="b">mop</text>
+<text x="110" y="59.5" textLength="9.6" fill="#af875f">›</text>
+<text x="129.2" y="59.5" textLength="28.8" fill="#e6edf3">All</text>
+<text x="167.6" y="59.5" textLength="9.6" fill="#af875f">›</text>
+<text x="186.8" y="59.5" textLength="105.6" fill="#e6edf3">Chat Memory</text>
+<text x="686" y="59.5" textLength="9.6" fill="#ff005f" class="b">!</text>
+<text x="714.8" y="59.5" textLength="48" fill="#ff005f" class="b">1 key</text>
+<text x="782" y="59.5" textLength="9.6" fill="#808080">·</text>
+<text x="839.6" y="59.5" textLength="96" fill="#af8700" class="b">1 to check</text>
+<text x="974" y="59.5" textLength="76.8" fill="#808080">This Mac</text>
+<text x="33.2" y="79.5" textLength="28.8" fill="#000000" class="b">All</text>
+<text x="81.2" y="79.5" textLength="9.6" fill="#808080">·</text>
+<text x="110" y="79.5" textLength="9.6" fill="#ff005f" class="b">!</text>
+<text x="148.4" y="79.5" textLength="105.6" fill="#e6edf3">Claude Code</text>
+<text x="282.8" y="79.5" textLength="48" fill="#e6edf3">Codex</text>
+<text x="359.6" y="79.5" textLength="19.2" fill="#e6edf3">pi</text>
+<text x="407.6" y="79.5" textLength="76.8" fill="#e6edf3">opencode</text>
+<text x="513.2" y="79.5" textLength="105.6" fill="#e6edf3">Antigravity</text>
+<text x="62" y="99.5" textLength="105.6" fill="#e6edf3" class="b">Chat Memory</text>
+<text x="590" y="99.5" textLength="48" fill="#e6edf3" class="b">Codex</text>
+<text x="71.6" y="119.5" textLength="48" fill="#000000" class="b">Codex</text>
+<text x="398" y="119.5" textLength="57.6" fill="#005f00">8.1 KB</text>
+<text x="599.6" y="119.5" textLength="48" fill="#ffffff" class="b">Codex</text>
+<text x="71.6" y="139.5" textLength="105.6" fill="#e6edf3">Claude Code</text>
+<text x="398" y="139.5" textLength="57.6" fill="#808080">6.9 KB</text>
+<text x="71.6" y="159.5" textLength="105.6" fill="#e6edf3">Antigravity</text>
+<text x="398" y="159.5" textLength="57.6" fill="#808080">5.4 KB</text>
+<text x="590" y="159.5" textLength="86.4" fill="#e6edf3">AGENTS.md</text>
+<text x="945.2" y="159.5" textLength="57.6" fill="#808080">5.2 KB</text>
+<text x="71.6" y="179.5" textLength="76.8" fill="#e6edf3">opencode</text>
+<text x="398" y="179.5" textLength="57.6" fill="#808080">4.3 KB</text>
+<text x="590" y="179.5" textLength="124.8" fill="#e6edf3">design-system</text>
+<text x="945.2" y="179.5" textLength="86.4" fill="#808080">773 bytes</text>
+<text x="71.6" y="199.5" textLength="19.2" fill="#e6edf3">pi</text>
+<text x="398" y="199.5" textLength="57.6" fill="#808080">4.0 KB</text>
+<text x="590" y="199.5" textLength="124.8" fill="#e6edf3">accessibility</text>
+<text x="945.2" y="199.5" textLength="86.4" fill="#808080">457 bytes</text>
+<text x="590" y="219.5" textLength="105.6" fill="#e6edf3">test-writer</text>
+<text x="945.2" y="219.5" textLength="86.4" fill="#808080">399 bytes</text>
+<text x="590" y="239.5" textLength="96" fill="#e6edf3">api-design</text>
+<text x="945.2" y="239.5" textLength="86.4" fill="#808080">340 bytes</text>
+<text x="590" y="259.5" textLength="124.8" fill="#e6edf3">release-check</text>
+<text x="945.2" y="259.5" textLength="86.4" fill="#808080">298 bytes</text>
+<text x="590" y="279.5" textLength="96" fill="#e6edf3">write-docs</text>
+<text x="945.2" y="279.5" textLength="86.4" fill="#808080">250 bytes</text>
+<text x="590" y="299.5" textLength="86.4" fill="#e6edf3">changelog</text>
+<text x="945.2" y="299.5" textLength="86.4" fill="#808080">195 bytes</text>
+<text x="590" y="319.5" textLength="134.4" fill="#e6edf3">commit-message</text>
+<text x="945.2" y="319.5" textLength="86.4" fill="#808080">154 bytes</text>
+<text x="590" y="359.5" textLength="105.6" fill="#808080">MCP servers</text>
+<text x="724.4" y="359.5" textLength="144" fill="#e6edf3">2, not measured</text>
+<text x="455.6" y="619.5" textLength="57.6" fill="#808080">1 of 5</text>
+<text x="33.2" y="639.5" textLength="19.2" fill="#af875f" class="b">↑↓</text>
+<text x="62" y="639.5" textLength="38.4" fill="#808080">move</text>
+<text x="110" y="639.5" textLength="9.6" fill="#808080">·</text>
+<text x="129.2" y="639.5" textLength="48" fill="#af875f" class="b">Enter</text>
+<text x="186.8" y="639.5" textLength="38.4" fill="#808080">open</text>
+<text x="234.8" y="639.5" textLength="9.6" fill="#808080">·</text>
+<text x="254" y="639.5" textLength="9.6" fill="#af875f" class="b">←</text>
+<text x="273.2" y="639.5" textLength="38.4" fill="#808080">back</text>
+<text x="321.2" y="639.5" textLength="9.6" fill="#808080">·</text>
+<text x="340.4" y="639.5" textLength="28.8" fill="#af875f" class="b">Tab</text>
+<text x="378.8" y="639.5" textLength="38.4" fill="#808080">tool</text>
+<text x="426.8" y="639.5" textLength="9.6" fill="#808080">·</text>
+<text x="446" y="639.5" textLength="9.6" fill="#af875f" class="b">/</text>
+<text x="465.2" y="639.5" textLength="57.6" fill="#808080">search</text>
+<text x="532.4" y="639.5" textLength="9.6" fill="#808080">·</text>
+<text x="551.6" y="639.5" textLength="9.6" fill="#af875f" class="b">p</text>
+<text x="570.8" y="639.5" textLength="67.2" fill="#808080">project</text>
+<text x="647.6" y="639.5" textLength="9.6" fill="#808080">·</text>
+<text x="666.8" y="639.5" textLength="9.6" fill="#af875f" class="b">t</text>
+<text x="686" y="639.5" textLength="48" fill="#808080">theme</text>
+<text x="743.6" y="639.5" textLength="9.6" fill="#808080">·</text>
+<text x="762.8" y="639.5" textLength="9.6" fill="#af875f" class="b">?</text>
+<text x="782" y="639.5" textLength="38.4" fill="#808080">keys</text>
+<text x="830" y="639.5" textLength="9.6" fill="#808080">·</text>
+<text x="849.2" y="639.5" textLength="9.6" fill="#af875f" class="b">q</text>
+<text x="868.4" y="639.5" textLength="38.4" fill="#808080">quit</text>
 </svg>
