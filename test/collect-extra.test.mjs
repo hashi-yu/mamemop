@@ -123,9 +123,9 @@ function configFixture(t, name) {
     const phase1 = loadPhase1({ cwd })
     console.log(JSON.stringify({ skills, hooks, unused, here, plugins, mcp, bloat, audit, phase1 }))
   `
-  const run = env => {
+  const run = (env, cwd = repo) => {
     const baseEnv = { HOME: home, TMPDIR: tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1', ...env }
-    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: repo, env: baseEnv, encoding: 'utf8', timeout: 20000 })
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd, env: baseEnv, encoding: 'utf8', timeout: 20000 })
     assert.equal(r.error, undefined, String(r.error))
     assert.equal(r.status, 0, r.stderr)
     return JSON.parse(r.stdout)
@@ -221,7 +221,7 @@ test('CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR redirect collectors 
     assert.ok(p1.configFiles.some(f => f.scope === 'global' && f.path === file), file)
   }
   assert.ok(!p1.configFiles.some(f => ['~/.claude/settings.json', '~/.codex/config.toml', '~/.pi/agent/AGENTS.md'].includes(f.path)))
-  assert.deepEqual(p1.secretKeys, [{ key: 'MY_API_KEY', file: '~/alt-claude/settings.json', scope: 'global' }])
+  assert.deepEqual(p1.secretKeys.map(k => [k.key, k.file, k.agent, k.scope]), [['MY_API_KEY', '~/alt-claude/settings.json', 'claude-code', 'global']])
   assert.ok(p1.skills.some(s => s.name === 'alt-cc' && s.linked['claude-code'] === true))
   assert.ok(p1.skills.some(s => s.name === 'alt-cx' && s.linked.codex === true))
   assert.ok(p1.skills.some(s => s.name === 'alt-pi-skill' && s.linked.pi === true))
@@ -272,7 +272,7 @@ test('blank config root overrides fall back to home paths across collectors and 
   for (const file of ['~/.claude/settings.json', '~/.codex/config.toml', '~/.pi/agent/AGENTS.md', '~/.claude/CLAUDE.md', '~/.codex/AGENTS.md']) {
     assert.ok(p1.configFiles.some(f => f.scope === 'global' && f.path === file), file)
   }
-  assert.deepEqual(p1.secretKeys, [{ key: 'HOME_API_KEY', file: '~/.claude/settings.json', scope: 'global' }])
+  assert.deepEqual(p1.secretKeys.map(k => [k.key, k.file, k.agent, k.scope]), [['HOME_API_KEY', '~/.claude/settings.json', 'claude-code', 'global']])
   assert.ok(p1.skills.some(s => s.name === 'home-cc' && s.linked['claude-code'] === true))
   assert.ok(p1.skills.some(s => s.name === 'home-cx' && s.linked.codex === true))
   assert.ok(p1.skills.some(s => s.name === 'home-pi' && s.linked.pi === true))
@@ -364,4 +364,67 @@ test('diff initializes a snapshot and diff --save replaces it in a regular cache
   assert.equal(saved.status, 0, saved.stderr)
   assert.match(saved.stdout, /saved as the new baseline/)
   assert.notEqual(fs.readFileSync(file, 'utf8'), original)
+})
+
+// ---- plaintext keys: the TUI and the CLI must name the same ones ----
+const CLI = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+const value = label => `placeholder-${label}-value`
+/** The keys of the TUI loader, checked against audit and status, and without any value. */
+function sameKeys(fx, env = {}) {
+  const out = fx.run(env), rows = out.audit.rows.filter(r => r.category === 'secret'), keys = out.phase1.secretKeys
+  const told = keys.map(k => `plaintext env key ${k.key} in ${k.file}${k.location ? ` (${k.location})` : ''}`)
+  assert.deepEqual(told.sort(), rows.map(r => r.summary).sort())
+  const status = spawnSync(process.execPath, [CLI, 'status', '--json'], { cwd: fx.repo, env: { HOME: fx.home, TMPDIR: fx.tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1', ...env }, encoding: 'utf8', timeout: 20000 })
+  assert.equal(status.status, 0, status.stderr)
+  assert.equal(JSON.parse(status.stdout).summary.secrets, keys.length)
+  for (const text of [JSON.stringify(out.phase1), JSON.stringify(out.audit), status.stdout]) assert.ok(!text.includes('placeholder-'), 'a value came out')
+  return keys.map(k => [k.key, k.file, k.agent, k.scope, k.server])
+}
+const codexConfig = `model = "gpt"\n[mcp_servers.docs]\ncommand = "npx"\n[mcp_servers.docs.env]\nDOCS_API_KEY = "${value('docs')}"\nREGION = "east"\n[mcp_servers."my.search".env]\nDOCS_API_KEY = "${value('search')}"\n`
+
+test('a plaintext key that only Codex has reaches the TUI, also with CODEX_HOME', t => {
+  const fx = configFixture(t, 'codex-key')
+  fx.write('.codex/config.toml', codexConfig)
+  const want = file => [['DOCS_API_KEY', file, 'codex', 'global', 'docs'], ['DOCS_API_KEY', file, 'codex', 'global', 'my.search']]
+  assert.deepEqual(sameKeys(fx), want('~/.codex/config.toml'))
+  fx.write('moved/config.toml', codexConfig)
+  fx.write('.codex/config.toml', '[mcp_servers.old.env]\nOLD_API_KEY = "x"\n')
+  assert.deepEqual(sameKeys(fx, { CODEX_HOME: '~/moved' }), want('~/moved/config.toml'))
+})
+
+test('plaintext keys in settings.local.json and .mcp.json reach the TUI', t => {
+  const fx = configFixture(t, 'other-keys')
+  fx.write('.claude/settings.local.json', { env: { LOCAL_TOKEN: value('local'), REGION: 'east' } })
+  fx.write('projects/app/.mcp.json', { mcpServers: { web: { command: 'npx', env: { WEB_API_KEY: value('web') }, environment: { WEB_SECRET: value('environment') } } } })
+  const local = ['LOCAL_TOKEN', '~/.claude/settings.local.json', 'claude-code', 'global', null], mcp = '~/projects/app/.mcp.json'
+  assert.deepEqual(sameKeys(fx), [local, ['WEB_API_KEY', mcp, 'claude-code', 'repo', 'web'], ['WEB_SECRET', mcp, 'claude-code', 'repo', 'web']])
+  fx.write('projects/app/.mcp.json', { bare: { command: 'npx', env: { BARE_API_KEY: value('bare') } } })
+  assert.deepEqual(sameKeys(fx), [local, ['BARE_API_KEY', mcp, 'claude-code', 'repo', 'bare']])
+})
+
+test('plaintext keys in Claude Code settings are still found, on this Mac and in the project', t => {
+  const fx = configFixture(t, 'claude-keys')
+  fx.write('.claude/settings.json', { env: { HOME_API_KEY: value('home') } })
+  fx.write('projects/app/.claude/settings.json', { env: { TEAM_API_KEY: value('team') } })
+  fx.write('projects/app/.claude/settings.local.json', { env: { MY_PASSWORD: value('mine') } })
+  assert.deepEqual(sameKeys(fx), [
+    ['HOME_API_KEY', '~/.claude/settings.json', 'claude-code', 'global', null],
+    ['TEAM_API_KEY', '~/projects/app/.claude/settings.json', 'claude-code', 'repo', null],
+    ['MY_PASSWORD', '~/projects/app/.claude/settings.local.json', 'claude-code', 'repo', null],
+  ])
+  assert.deepEqual(sameKeys({ ...fx, repo: fx.home, run: env => fx.run(env, fx.home) }), [['HOME_API_KEY', '~/.claude/settings.json', 'claude-code', 'global', null]])
+})
+
+test('settings of an unexpected shape hold no plaintext keys and break nothing', t => {
+  const fx = configFixture(t, 'odd-keys')
+  fx.write('.claude/settings.json', { env: ['API_KEY'] })
+  fx.write('.claude/settings.local.json', '{ "env": ')
+  fx.write('.codex/config.toml', '[mcp_servers.docs.env\nAPI_KEY')
+  for (const doc of ['null', '[]', '"API_KEY"', { mcpServers: null }, { mcpServers: { a: null, b: ['x'], c: { env: 'API_KEY' } } }]) {
+    fx.write('projects/app/.mcp.json', doc)
+    assert.deepEqual(sameKeys(fx), [])
+  }
+  fs.rmSync(path.join(fx.repo, '.mcp.json'))
+  fs.symlinkSync('/dev/zero', path.join(fx.repo, '.mcp.json')) // a repository can hold such a link
+  assert.deepEqual(sameKeys(fx), [])
 })

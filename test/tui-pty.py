@@ -2281,6 +2281,46 @@ def finding_titles(cols, rows):
     return out, {}, {}
 
 
+def codex_key(cols, rows):
+    """The only plaintext key is in the MCP settings of Codex: never "All tidy!", and never its value."""
+    tag = f'codex key {cols}x{rows}'; out, ok = checks(tag)
+    root = os.path.join(TMP, f'codex-key-{cols}'); home, tmp = os.path.join(root, 'home'), os.path.join(root, 'tmp')
+    app, rng = os.path.join(home, 'projects/app'), random.Random(98)
+    secrets = {k: ''.join(rng.choice(string.ascii_letters + string.digits) for _ in range(32)) for k in ('docs', 'search', 'project')}
+    server = lambda name, value: f'[mcp_servers.{name}]\ncommand = "npx"\n[mcp_servers.{name}.env]\nDOCS_API_KEY = "{value}"\n'
+    config = write(os.path.join(home, '.codex/config.toml'), 'model = "gpt"\n' + server('docs', secrets['docs']))
+    os.makedirs(tmp); os.makedirs(app)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', app], check=True, capture_output=True, env=dict(CLEAN_ENV, HOME=home, GIT_CONFIG_GLOBAL='/dev/null'))
+    before, found = fingerprint(home), 'find:secret:DOCS_API_KEY'
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, ambiguous=1) as a:
+        a.ready(); t = a.text(); snapshot(a, 'codex-key')
+        ok(f'first frame in {a.first_ms:.0f} ms (under 500)', a.first_ms < 500)
+        ok('the first screen does not say all is tidy', not a.says('All tidy!') and not a.says('Everything looks sparkly.') and 'all tidy' not in t and '1 key' in a.P.row_text(0), t)
+        got = {i: r for i, r in a.all_rows().items() if i.startswith('find:')}
+        ok('All lists the key, and only that', len(got) == 1 and next(iter(got)).startswith(found) and next(iter(got.values())) == ('DOCS_API_KEY is plaintext in config.toml', 'Codex', 'secret'), got)
+        if not got:
+            a.finish(); return out, {}, {}
+        t = a.goto(found).pane(); snapshot(a, 'codex-key-finding')
+        ok('beside it: the tool, the file, the server and what to do', t.lstrip().startswith('Codex') and all(a.says(x) for x in ('DOCS_API_KEY in plain text', '~/.codex/config.toml', 'mcp_servers.docs.env', 'environment variable')), t)
+        a.key(ENTER); ok('Enter opens the file, with the value hidden', a.st['mode'] == 'reader' and 'DOCS_API_KEY = "<REDACTED>"' in a.text(), a.text())
+        a.home().tab('codex'); row = a.all_rows()['cap:codex/files']; ok('the Codex tab is marked, and so are its files', '! Codex' in re.sub(r'\s+', ' ', a.P.row_text(1)) and row[1:] == ('1 1 key', 'secret'), (a.P.row_text(1), row))
+        t = a.goto('cap:codex/files').pane(); snapshot(a, 'codex-key-tab'); ok('the Codex tab names the key', 'DOCS_API_KEY in plain text' in t, t)
+        a.key(ENTER).goto('file:~/.codex/config.toml'); ok('and so does the file in its list', a.says('DOCS_API_KEY in plain text'), a.text())
+        a.home().key(b'p'); ok('it is not a key of the project', not any(i.startswith('find:') for i in a.all_rows()), a.text())
+        ok('q exits 0', a.finish() == 0); out.update(a.verdicts(tag))
+    ok('0 changes under HOME', fingerprint(home) == before)
+    write(config, read(config) + server('search', secrets['search']))
+    write(os.path.join(app, '.mcp.json'), json.dumps({'mcpServers': {'web': {'command': 'npx', 'env': {'PROJECT_TOKEN': secrets['project']}}}}))
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, ambiguous=1) as a:
+        a.ready(); got = [r[0] for i, r in a.all_rows().items() if i.startswith('find:secret:')]
+        ok('the same key of two servers is told apart', got == ['DOCS_API_KEY (docs) is plaintext in config.toml', 'DOCS_API_KEY (search) is plaintext in config.toml', 'PROJECT_TOKEN is plaintext in .mcp.json'], got)
+        a.key(b'p'); got = [i for i in a.all_rows() if i.startswith('find:secret:')]; ok('in the project only its own', len(got) == 1 and got[0].startswith('find:secret:PROJECT_TOKEN'), got)
+        a.goto('find:secret:PROJECT_TOKEN'); ok('which can be shared', a.says('people you share the project with') and a.says('~/projects/app/.mcp.json'), a.pane())
+        a.key(ENTER); ok('Enter opens the servers of the project at the key', a.st['page'].endswith('.mcp.json#mcpServers:PROJECT_TOKEN') and '"PROJECT_TOKEN": "<REDACTED>"' in a.text(), a.text())
+        a.finish(); out.update(a.verdicts(tag + ', more servers'))
+    return out, {}, {}
+
+
 def redaction_smoke(cols, rows):
     """Fast smoke check: secrets in an isolated HOME stay off the terminal while moving around."""
     tag = f'redaction smoke {cols}x{rows}'; out, ok = checks(tag)
@@ -2526,7 +2566,7 @@ def codex_only_on_r(check):
 OTHER_SIZES = [MIN_SIZE, (200, 60)]
 SMALL_SIZES = [(109, 24), (110, 23), (109, 60), (200, 23), (80, 24), (60, 16), (40, 12), (20, 6)]
 SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in SIZES}
-SMOKE_KEYS = ('startup', 'real_scenario', 'redaction_smoke', 'config_roots', 'restore')
+SMOKE_KEYS = ('startup', 'real_scenario', 'codex_key', 'redaction_smoke', 'config_roots', 'restore')
 SCENARIO_DOCS = {
     'tool_overview_edges': '110x30 and 160x45 (--size picks one): settings files with keys and values nobody expects, and files that cannot be read',
     'tool_overview': '110x30 and 160x45 (--size picks one): key settings, Set up and Not set up yet of all 5 tools, with 0 leaks',
@@ -2551,6 +2591,7 @@ SCENARIO_DOCS = {
     'key_help': '110x30 and 160x45 (--size picks one): ? opens every key, ? Esc and Left close it, and searching can type it',
     'themes': '110x30 and 160x45 (--size picks one): t, --theme and MAMEMOP_THEME, one layout for all 10 themes, and nothing saved but on t',
     'finding_titles': '110x30 and 160x45 (--size picks one): plaintext keys and broken shortcuts are told apart by name',
+    'codex_key': '110x30 and 160x45 (--size picks one): a plaintext key that only Codex has is never "All tidy!" (used by --smoke)',
     'real_sizes': '110x24 and 200x60 (--size runs only that size): layout checks',
     'real_resize': 'fixed 160x45 -> 80x24 -> 160x45 (ignores --size): live resize shows the notice, and keeps the item',
     'too_small': 'fixed 8 sizes below 110x24 (ignores --size): only the notice, no key but q and Ctrl+C, NO_COLOR, ASCII, themes and 0 leaks',
@@ -2686,6 +2727,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         group('finding_titles', 'repeated findings name their key or skill', [
             task('finding_titles', finding_titles, c, r, size=(c, r)) for c, r in sizes
         ]),
+        group('codex_key', 'a plaintext key that only Codex has', [
+            task('codex_key', codex_key, c, r, size=(c, r)) for c, r in sizes
+        ]),
         group('other_sizes', 'other sizes and live resize', [
             task('real_sizes', real_sizes, c, r, size=(c, r)) for c, r in other_sizes
         ] + [task('real_resize', real_resize)]),
@@ -2791,6 +2835,7 @@ TASK_WEIGHTS = {
     'tool_overview': {(110, 30): 22.0, (160, 45): 28.0},
     'tool_overview_edges': {(110, 30): 26.0, (160, 45): 38.0},
     'finding_titles': {(110, 30): 1.5, (160, 45): 1.5},
+    'codex_key': {(110, 30): 2.0, (160, 45): 2.0},
     'real_sizes': {(110, 24): 1.0, (200, 60): 1.2},
     'real_resize': 1.2,
     'too_small': 5.0,
