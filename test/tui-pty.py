@@ -27,7 +27,8 @@ TMP = os.path.realpath(tempfile.mkdtemp(prefix='mamemop-pty-'))
 OWNER = os.getpid()
 atexit.register(lambda: os.getpid() == OWNER and shutil.rmtree(TMP, ignore_errors=True))
 SHIM, CODEX_LOG, GREP_LOG = os.path.join(TMP, 'bin'), os.path.join(TMP, 'codex-calls.log'), os.path.join(TMP, 'grep-calls.log')
-CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR', 'COLORTERM', 'TERM_PROGRAM', 'TMUX', 'STY', 'ZELLIJ', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR') and not k.startswith(('MAMEMOP_', 'GIT_'))}
+# CI, TF_BUILD and TEAMCITY_VERSION: with these Node takes every terminal for one with many colours, also TERM=xterm
+CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR', 'COLORTERM', 'CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'TERM_PROGRAM', 'TMUX', 'STY', 'ZELLIJ', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR') and not k.startswith(('MAMEMOP_', 'GIT_'))}
 DARWIN = sys.platform == 'darwin'
 REAL_HOME_BEFORE = None
 EXPECTED_CODEX_CALLS = 0
