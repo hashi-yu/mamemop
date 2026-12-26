@@ -428,3 +428,56 @@ test('settings of an unexpected shape hold no plaintext keys and break nothing',
   fs.symlinkSync('/dev/zero', path.join(fx.repo, '.mcp.json')) // a repository can hold such a link
   assert.deepEqual(sameKeys(fx), [])
 })
+
+function inventoryCommand(fx, command) {
+  const args = command === 'json' ? [command] : [command, '--json']
+  const env = { HOME: fx.home, TMPDIR: fx.tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd: fx.repo, env, encoding: 'utf8', timeout: 20000 })
+  assert.equal(r.status, 0, r.stderr)
+  assert.doesNotMatch(r.stderr, /TypeError|file:\/\//)
+  assert.ok(!(r.stdout + r.stderr).includes(fx.base))
+  return JSON.parse(r.stdout)
+}
+
+for (const file of ['.agents/.skill-lock.json', '.claude/settings.json', '.codex/hooks.json', 'usage.json', 'ask.json']) {
+  test(`inventory tolerates null in ${file}`, t => {
+    const fx = configFixture(t, 'null')
+    fx.write('.agents/skills/sample/SKILL.md', skillFile('sample'))
+    fx.write(file.startsWith('.') ? file : path.join(fx.tmp, 'mamemop-cache', file), null)
+    assert.deepEqual(inventoryCommand(fx, 'json').hooks, [])
+  })
+}
+
+test('inventory ignores non-object usage caches', t => {
+  const fx = configFixture(t, 'usage')
+  for (const value of [[1], '"abc"', 42, true]) {
+    fx.write(path.join(fx.tmp, 'mamemop-cache/usage.json'), value)
+    assert.deepEqual(inventoryCommand(fx, 'json').usage, {})
+  }
+})
+
+test('inventory skips malformed hooks and keeps valid siblings for both agents', t => {
+  const fx = configFixture(t, 'hooks')
+  const hooks = {
+    PreToolUse: null, PostToolUse: { command: 'bad' },
+    Stop: [null, 1, 'bad', [], { hooks: { command: 'bad' } }, { hooks: [
+      null, false, 'bad', [], {}, { command: { toString: 1 } }, { type: { toString: 1 } },
+      { command: 1, type: 'command' }, { command: 'bad', type: [] }, { command: 'echo ok' },
+    ] }],
+  }
+  fx.write('.claude/settings.json', { hooks })
+  fx.write('.claude/settings.local.json', { hooks: { Start: [{ hooks: [{ type: 'prompt' }] }] } })
+  fx.write('.codex/hooks.json', { hooks })
+  for (const command of ['status', 'hooks', 'skills', 'audit', 'unused', 'json']) {
+    const result = inventoryCommand(fx, command)
+    if (command === 'hooks' || command === 'json') {
+      const rows = command === 'hooks' ? result : result.hooks
+      assert.deepEqual(rows.map(r => [r.agent, r.what]), [
+        ['claude-code', 'Stop: echo ok'], ['claude-code', 'Start: prompt'], ['codex', 'Stop: echo ok'],
+      ])
+    }
+  }
+  fx.write('.claude/settings.json', { hooks: [hooks.Stop] })
+  fx.write('.codex/hooks.json', hooks)
+  assert.deepEqual(inventoryCommand(fx, 'hooks').map(r => r.what), ['Start: prompt', 'Stop: echo ok'])
+})
