@@ -481,3 +481,48 @@ test('inventory skips malformed hooks and keeps valid siblings for both agents',
   fx.write('.codex/hooks.json', hooks)
   assert.deepEqual(inventoryCommand(fx, 'hooks').map(r => r.what), ['Start: prompt', 'Stop: echo ok'])
 })
+
+for (const command of ['status', 'skills']) {
+  test(`${command} leaves a symlinked cache directory untouched`, t => {
+    const fx = configFixture(t, 'cache-dir-link')
+    const target = path.join(fx.tmp, 'target')
+    const usage = fx.write(path.join(target, 'usage.json'), 'sentinel')
+    fs.symlinkSync(target, path.join(fx.tmp, 'mamemop-cache'))
+    inventoryCommand(fx, command)
+    assert.equal(fs.readFileSync(usage, 'utf8'), 'sentinel')
+    assert.deepEqual(fs.readdirSync(target), ['usage.json'])
+  })
+}
+
+test('status leaves a symlinked usage cache and its target untouched', t => {
+  const fx = configFixture(t, 'cache-file-link')
+  const cache = path.join(fx.tmp, 'mamemop-cache')
+  fs.mkdirSync(cache)
+  const target = fx.write('external', 'sentinel')
+  const link = path.join(cache, 'usage.json')
+  fs.symlinkSync(target, link)
+  inventoryCommand(fx, 'status')
+  assert.equal(fs.readFileSync(target, 'utf8'), 'sentinel')
+  assert.equal(fs.readlinkSync(link), target)
+})
+
+for (const kind of ['directory', 'file']) {
+  test(`inventory ignores valid cache data behind a ${kind} symlink`, t => {
+    const fx = configFixture(t, 'cache-read-link')
+    const cache = path.join(fx.tmp, 'mamemop-cache')
+    const target = path.join(fx.tmp, 'target')
+    for (const [name, data] of Object.entries({
+      'usage.json': { 'linked-skill': 12 },
+      'ask.json': { 'Claude Code': { skills: ['linked-skill'] } },
+      'codex-native.json': { skills: ['linked-skill'] },
+    })) fx.write(path.join(target, name), data)
+    if (kind === 'directory') fs.symlinkSync(target, cache)
+    else {
+      fs.mkdirSync(cache)
+      for (const name of fs.readdirSync(target)) fs.symlinkSync(path.join(target, name), path.join(cache, name))
+    }
+    const { usage, agents } = inventoryCommand(fx, 'json')
+    assert.deepEqual(usage, {})
+    assert.ok(agents.every(agent => !agent.skills?.includes('linked-skill')))
+  })
+}
