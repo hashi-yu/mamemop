@@ -57,7 +57,13 @@ export function repoRoots() {
   return [...new Set([...fromEnv, ...STANDARD_REPO_ROOTS.map(d => home(d))].flatMap(p => { try { return fs.statSync(p).isDirectory() ? [fs.realpathSync.native(p)] : [] } catch { return [] } }))]
 }
 const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store') } catch { return [] } }
-const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return {} } }
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+function readJson(file) {
+  try {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'))
+    return isRecord(value) ? value : {}
+  } catch { return {} }
+}
 const run = (cmd, args, opt = {}) => {
   try { return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28, ...opt }) } catch (e) { return e.stdout || '' }
 }
@@ -468,13 +474,30 @@ function hookRows() {
     const what = redactInline(raw)
     rows.push({ agent, by: ownerOf(what), what: what.slice(0, 60), file: tilde(file) })
   }
+  function addHooks(agent, file, hooks) {
+    if (!isRecord(hooks)) return
+    for (const [event, groups] of Object.entries(hooks)) {
+      if (!Array.isArray(groups)) continue
+      for (const group of groups) {
+        if (!Array.isArray(group?.hooks)) continue
+        for (const hook of group.hooks) {
+          if (!isRecord(hook)) continue
+          const { command, type } = hook
+          if (command !== undefined && typeof command !== 'string') continue
+          if (type !== undefined && typeof type !== 'string') continue
+          const text = command || type
+          if (text) add(agent, file, `${event}: ${text}`)
+        }
+      }
+    }
+  }
   const claudeDir = claudeConfigDir(HOME)
   for (const file of [path.join(claudeDir, 'settings.json'), path.join(claudeDir, 'settings.local.json')]) {
-    for (const [event, groups] of Object.entries(readJson(file).hooks || {})) for (const g of groups) for (const h of g.hooks || []) add('claude-code', file, `${event}: ${h.command || h.type}`)
+    addHooks('claude-code', file, readJson(file).hooks)
   }
   const codexDir = codexHome(HOME)
   const codexFile = path.join(codexDir, 'hooks.json'), codex = readJson(codexFile)
-  for (const [event, groups] of Object.entries(codex.hooks || codex)) if (Array.isArray(groups)) for (const g of groups) for (const h of g.hooks || []) add('codex', codexFile, `${event}: ${h.command || ''}`)
+  addHooks('codex', codexFile, Object.hasOwn(codex, 'hooks') ? codex.hooks : codex)
   for (const name of list(codexDir).filter(n => n.endsWith('.sh'))) add('codex', path.join(codexDir, name), name)
   const piExt = path.join(piAgentDir(HOME), 'extensions')
   for (const name of list(piExt)) add('pi', path.join(piExt, name), name)
