@@ -1083,6 +1083,7 @@ export const COMMANDS = {
       'If yours has 24-bit color and mamemop does not see it, start it with COLORTERM=truecolor mamemop.',
       '↑ ↓ move, → or Enter goes to the next column or opens, ← goes back, Tab and Shift+Tab switch agents, p shows this project or all of this Mac, / searches, q quits.',
       'Read-only until you confirm a change. f previews a fix, Enter or y applies it (Esc cancels), u undoes the last change.',
+      'o turns the selected skill on or off in Claude Code, in Codex or in both: Tab in its preview switches between them, and only y applies it.',
       'After the first screen, Codex is asked once in the background which skills are on, on a temporary copy of its settings, so nothing of yours changes.',
       'r refreshes, asks that again, and also asks Codex what it loads. Only r runs Codex on its own folder.',
       't switches the theme and saves its name in ~/.config/mamemop/theme, or in $XDG_CONFIG_HOME/mamemop/theme when XDG_CONFIG_HOME is an absolute path.',

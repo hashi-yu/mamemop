@@ -46,6 +46,7 @@ export const SPEECH = {
   help: ['Need a hand?', 'These are all the keys.'],
   preview: ['Just a preview.', 'Nothing has changed yet.'],
   undoPreview: ['Just a preview.', 'Nothing has been undone yet.'],
+  cannot: ['Not this way.', 'The reason is on this page.'],
   fixed: ['All done!', 'You can still undo it.'],
   undone: ['All done!', 'It is back as it was.'],
   failed: ['That did not work.', 'The reason is on this page.'],
@@ -153,6 +154,38 @@ export const PREVIEW_CHANGE = {
   editedSince: file => `${file} was edited after this change. Only what this app changed goes back. Your later edits stay.`,
   copyIn: path => `The files as they were are still in ${path}.`,
 }
+// ── Turning a skill on or off. A note is what skill-plan.mjs found out about a change, by its kind. ──
+const AGENT = { 'claude-code': 'Claude Code', codex: 'Codex' }
+export const TOGGLE = {
+  title: (action, name) => `Turn ${action} ${name}`,
+  done: (action, name) => `Turned ${action} ${name}`,
+  checking: 'Checking with Codex. Nothing has changed yet.',
+  applying: 'Codex is preparing the change…',
+  cannot: 'This cannot be done here. Nothing has changed.',
+  pickTab: 'Press Tab to choose only one of the two tools.',
+  pickScope: 'Press Esc, and then p to switch between this project and all of this Mac.',
+  target: 'For', who: { both: 'Claude Code and Codex', 'claude-code': 'only Claude Code', codex: 'only Codex' },
+  inFile: 'File in the way',
+  value: (name, from, to) => `${name}: ${from ?? 'not set'} → ${to ?? 'not set'}`,
+  rule: (file, on) => `${file}: ${on ? 'off → on' : 'on → off'}`,
+  newChats: 'A Codex chat that is open now keeps its skills. New chats use the change.',
+  note: {
+    'not-there': d => `${AGENT[d.agent]} does not have this skill, so nothing changes there.`,
+    already: d => `It is ${d.action} in ${AGENT[d.agent]} already, so nothing changes there.`,
+    'value-lost': d => `It is set to "${d.value}" now. Turning it on again later does not bring that back. Only undo does.`,
+    'same-name': d => `Claude Code goes by the name, so this counts for this one too: ${d.paths.join(', ')}.`,
+    command: d => `It counts for the command with the same name too: ${d.paths.join(', ')}.`,
+    'other-name': d => `Claude Code has the same skill under another name too, and that stays as it is: ${d.names.join(', ')}.`,
+    'all-worktrees': () => 'In Claude Code this counts in every worktree of this project.',
+    'this-worktree': () => 'In Claude Code this counts only when it starts in the main folder of this worktree, not in a subfolder.',
+    'one-folder': () => 'In Codex this counts only in this folder, not in other worktrees.',
+    untracked: d => `${d.file} is a new file. Git will show it as untracked.`,
+    linked: d => `This skill is a link. Codex goes by where it leads, so this counts wherever it is used: ${d.paths.join(', ')}.`,
+    'comment-lost': d => `Codex will remove ${d.n === 1 ? 'a comment' : `${d.n} comments`} at this rule from ${d.file}. Undo brings ${d.n === 1 ? 'it' : 'them'} back.`,
+    profile: d => `Codex started with --profile can have settings of its own for skills: ${d.files.join(', ')}.`,
+  },
+  userFile: file => `Codex keeps this in your own settings, not in the project: ${file}`,
+}
 export const RESULT = {
   undoHint: 'Press u to undo this, now or any time until you quit. After that, the command "mamemop backup" can still do it.',
   undone: 'Undone. Everything is back as it was.',
@@ -173,12 +206,12 @@ export const RESULT = {
 
 // ── Footer: what each key does right now ──
 export const FOOTER = {
-  move: 'move', scroll: 'scroll', open: 'open', read: 'read', back: 'back', column: 'column', clear: 'clear', fix: 'fix', undo: 'undo', agent: 'agent', search: 'search', searchAll: 'search all',
+  move: 'move', scroll: 'scroll', open: 'open', read: 'read', back: 'back', column: 'column', clear: 'clear', fix: 'fix', undo: 'undo', turnOn: 'turn on', turnOff: 'turn off', tools: 'tools', agent: 'agent', search: 'search', searchAll: 'search all',
   project: 'project', folder: 'folder', mac: 'all Mac', theme: 'theme', keys: 'keys', quit: 'quit', apply: 'apply', cancel: 'cancel', close: 'close', toSearch: 'to search', done: 'done',
 }
 
 // ── The page that ? opens: every key, and what the marks mean. ──
-export const DIALOG = { help: 'Keys', fix: 'Fix', undo: 'Undo' }
+export const DIALOG = { help: 'Keys', fix: 'Fix', undo: 'Undo', toggle: 'On or off' }
 export const KEYS = [
   ['↑ ↓', 'Move, or scroll a file. PageUp and PageDown go further'],
   ['→ Enter', 'Next column, open a list, or read a file'],
@@ -188,7 +221,8 @@ export const KEYS = [
   ['p', 'Only this project, or all of this Mac'],
   ['/', 'Search the list you are in, or everything from the first column'],
   ['f', 'Preview a fix. Nothing changes until you confirm'],
-  ['u', 'Undo the last fix'],
+  ['o', 'Turn a skill on or off in Claude Code and Codex, after a preview'],
+  ['u', 'Undo the last change'],
   ['t', 'Next theme, saved for next time'],
   ['r', 'Refresh, and ask Codex what it loads'],
   ['?', 'Close this'],

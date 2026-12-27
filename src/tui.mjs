@@ -8,7 +8,8 @@ import { loadPhase1, startPhase2, TOOL_SKILL_DIRS } from './tui-loader.mjs'
 import { tilde } from './collect.mjs'
 import { ORDER } from './capabilities.mjs'
 import { FIX_KINDS, planClean, planFix, planImpact, executePlan, restoreBackup } from './mutate.mjs'
-import { recoverUnfinished } from './changes.mjs'
+import { applyChanges, recoverUnfinished } from './changes.mjs'
+import { asksCodex, planLater, planSkill } from './skill-plan.mjs'
 import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
 import { findScript, isMarkdown, outline } from './tui-preview.mjs'
 import { surfaces, nextTheme, saveTheme, startTheme, themeTitle, THEMES, iconSet, isUtf8, startBackground, modeOf, symbol, meter, SLOT, beanImage, DELETE_IMAGES } from './tui-theme.mjs'
@@ -160,6 +161,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (!memo.has(key)) memo.set(key, make())
     return memo.get(key)
   }
+  const attempt = fn => { try { return fn() } catch { return null } }
   const count = (list, f) => list.filter(f).length
   const base = p => p.split('/').pop()
   const join = (...facts) => facts.filter(Boolean).join(DOT)
@@ -202,7 +204,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   /**
    * One row of a list: { id, name, title, facts, mark, note, state, dim, size, tool, find, go, read, fix, view, todo }.
    * mark: 'secret' or 'attention' (note says what for). state: 'on' or 'off', for what can be either. title: its name where there is more room. size: [text, share of the biggest]. tool: what its heading says, for the search. find: more words the search may match.
-   * keep: its facts tell it from the next one, so its name gives way. apart: only what does that, for the search. go: { tab, sub, sel } or read: a file is where Enter leads. fix: what f would fix.
+   * keep: its facts tell it from the next one, so its name gives way. apart: only what does that, for the search. go: { tab, sub, sel } or read: a file is where Enter leads. fix: what f would fix. toggle: the skill that o would turn on or off.
    * view() gives the blocks beside it, todo() what can only be done by hand.
    */
   const row = (id, name, facts = '', more = {}) => ({ id, name: clean(name).trim() || T.LABEL.noName, facts: clean(facts), mark: null, note: '', state: null, dim: false, find: '', view: () => [], ...more })
@@ -247,11 +249,16 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     }
     return out.map(text => ({ text, quiet: true }))
   }
+  const WHO = ['both', 'claude-code', 'codex'] // whom o is about: the tools whose rules for on and off are known
+  const homeIsProject = attempt(() => fs.realpathSync(state.project.root) === fs.realpathSync(os.homedir())) // then there is no project apart from the user's own settings
+  const toolsOf = who => who === 'both' ? WHO.slice(1) : [who]
+  const placesOf = (k, who) => k.places.all.filter(p => p.scope === (here() ? 'repo' : 'user') && toolsOf(who).includes(p.agent))
+  const togglable = (k, tab) => (tab === 'all' || WHO.includes(tab)) && !(here() && homeIsProject) && k.places.all.some(p => toolsOf(tab === 'all' ? 'both' : tab).includes(p.agent))
   const skillBadges = k => tools().flatMap(t => isOn(k, t) ? [{ tool: t }] : isOff(k, t) ? [{ tool: t, off: true }] : [])
   function skillRow(k, tab, facts, more = {}) {
     const V = T.VALUE, F = T.FACT, id = 'skill:' + k.path, size = measuredItem('skill', k.path), own = here() ? false : k.scope === 'repo'
     const from = V.origin[k.source.kind]?.(k.source.ref), at = tab === 'all' ? tools() : [tab], state = at.some(t => isOn(k, t)) ? 'on' : at.some(t => isOff(k, t)) ? 'off' : null, unsure = !state && at.some(t => isUnsure(k, t))
-    return row(id, k.name, facts, { state, dim: state !== 'on', read: `file:${k.skillFile}`, find: k.description, ...more, view: () => [
+    return row(id, k.name, facts, { state, dim: state !== 'on', read: `file:${k.skillFile}`, find: k.description, toggle: togglable(k, tab) ? k.path : undefined, ...more, view: () => [
       ...badges(skillBadges(k).sort((a, b) => (b.tool === tab) - (a.tool === tab))),
       ...(k.description ? [{ text: k.description, most: 4, description: true }] : []),
       { facts: [[F.status, state ? T.TAG[state] : unsure ? T.SETTING.unchecked : tab === 'all' ? T.TAG.notInAny : T.LABEL.notIn(agentName(tab))], [F.starts, k.mode !== 'user' ? V.auto : k.loaded.codex && isOn(k, 'codex') ? V.manualInCodex : V.manual], ...(k.uses ? [[F.used, V.times(k.uses, k.lastUsedAt)]] : []),
@@ -594,7 +601,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     return grouped([['', all.filter(k => !k.list).map(k => ({ ...k.item, id: 'kind:' + k.key, find: `${k.item.find} ${k.item.facts}`, go: k.item.read ? undefined : { tab, sub: k.key } }))], ...all.filter(k => k.list && k.key !== 'memory').map(k => [k.name, items(k.key)])].map(([title, rows]) => [title, rows.filter(fresh)]))
   })
 
-  // ---- changes: what f can fix, planned and carried out by mutate.mjs ----
+  // ---- changes: what f can fix, planned and carried out by mutate.mjs, and what o turns on or off, planned by skill-plan.mjs ----
   /** What f would fix for one id: { kind, wanted: the targets by name, total: how many items the id stands for }, or null. */
   function fixFor(id) {
     const i = id.indexOf(':'), group = i < 0 ? id : id.slice(0, i), key = id.slice(i + 1), s = state
@@ -622,13 +629,12 @@ export function runTui({ theme: wanted, icons, background } = {}) {
 
   // What covers the page: the key help, or one change at a time: idle -> preview -> result -> idle. Only a confirmed preview, or u on a result, writes anything.
   //   help:    {}
-  //   preview: { fix, actions, impact } to apply, or { undo, rows } to undo; seen = it has been on screen, so keys typed blind cannot confirm it
+  //   preview: { fix, actions, impact } or { toggle, request, plan } to apply, or { undo, rows } to undo; seen = it has been on screen, so keys typed blind cannot confirm it
   //   result:  { lines, undo? }
   // undo outlives them: the changes made in this session, latest last.
   let change = { phase: 'idle' }
   const undo = []
   const canStart = () => change.phase === 'idle' && !state.loading.codex // a reload would throw Codex's answer away
-  const attempt = fn => { try { return fn() } catch { return null } }
   function proposal(id) { // everything the preview tells the user, so that it can be compared with the truth when they answer
     const fix = fixFor(id), actions = (fix && attempt(() => plan(fix))) || []
     return { id, fix, actions, impact: planImpact(actions) }
@@ -685,6 +691,58 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const edited = back.rows.some(r => r.state === 'spot')
     finish(true, edited ? T.RESULT.undoneOnly : T.RESULT.undone, [`${T.PREVIEW_CHANGE.undoes}: ${last.title}.`, back.discarded ? T.RESULT.copyDeleted : T.RESULT.copyKept(last.path)], { undoing: true })
   }
+
+  // ── o: a skill on or off ── { toggle: { path, name, who }, request, plan: what skill-plan.mjs says, null while Codex is asked }
+  const where = () => ({ home: os.homedir(), cwd: state.cwd })
+  let stopPlanning = () => {}
+  /** What o would ask for: on when it is off in all of these tools, else off. */
+  function toggleOf(path, who = tab === 'all' ? 'both' : tab) {
+    const k = scoped().skills.find(k => k.path === path), places = placesOf(k, who), agents = [...new Set(places.map(p => p.agent))]
+    const names = agents.map(a => places.filter(p => p.agent === a).map(p => p.folder)), shared = [k.name, ...names.flat()].find(n => names.length && names.every(l => l.includes(n)))
+    return { action: agents.some(t => isOn(k, t)) || !agents.length && toolsOf(who).some(t => isOn(k, t)) ? 'off' : 'on', scope: here() ? 'repo' : 'user', who, folder: shared ?? names.flat()[0] ?? k.name }
+  }
+  function previewToggle(toggle, note = '') {
+    const request = toggleOf(toggle.path, toggle.who), c = change = { phase: 'preview', toggle, request, plan: null, note, scroll: 0, seen: false }
+    stopPlanning(); stopPlanning = () => {}
+    if (!asksCodex(request, where())) { c.plan = planSkill(request, where()); return }
+    stopPlanning = planLater(request, where(), plan => { if (change === c) { Object.assign(c, { plan, seen: false }); render() } })
+  }
+  const startToggle = path => previewToggle({ path, name: clean(scoped().skills.find(k => k.path === path).name), who: tab === 'all' ? 'both' : tab })
+  /** y was pressed. Codex is asked once more for the change itself, so that is said on the screen first. */
+  function confirmToggle() {
+    const c = change
+    if (!c.plan.codex) return applyToggle()
+    c.applying = true
+    setImmediate(() => { if (change === c && !leaving) { applyToggle(); render() } })
+  }
+  function applyToggle() {
+    const c = change, { toggle, request } = c
+    let now = null
+    const run = applyChanges(() => (now = planSkill(request, { ...where(), known: c.plan.codex })).ok ? now : null, { expect: c.plan.seen })
+    if (run.moved) { change = { phase: 'preview', toggle, request, plan: now, note: T.PREVIEW_CHANGE.moved, scroll: 0, seen: false }; return }
+    if (!run.ok) { reload(); return finish(false, T.RESULT.failed, [sentence(run.why), run.kept && T.PREVIEW_CHANGE.copyIn(tilde(run.kept))], { toggle }) }
+    const last = { id: run.id, path: tilde(run.dir), from: { ...place(), id: current()?.id }, to: place(), title: T.TOGGLE.done(request.action, toggle.name) }
+    undo.push(last)
+    reload(last.from.id)
+    finish(true, `${last.title} (${T.TOGGLE.who[request.who]})`, [now.changes.some(x => x.via === 'codex-skill') && T.TOGGLE.newChats, T.RESULT.undoHint, now.notes.some(n => n.kind === 'private') && T.RESULT.privateKept], { undo: last, toggle })
+  }
+  function toggleLines(c, { say, facts, warn, gap }) {
+    const P = T.PREVIEW_CHANGE, W = T.TOGGLE, { request, plan } = c
+    const about = [[W.target, [W.who[request.who]]], [T.FACT.scope, [scopeName()]]]
+    say(W.title(request.action, c.toggle.name), 'body', true)
+    if (!plan || c.applying) { facts(about); gap(); say(plan ? W.applying : W.checking); return }
+    if (!plan.ok) {
+      gap(); say(W.cannot, 'body', true); say(sentence(plan.why))
+      facts([...about, ...(plan.file ? [[W.inFile, [tilde(plan.file)]]] : [])])
+      gap(); say(plan.elsewhere ? W.pickScope : W.pickTab, 'muted')
+      return
+    }
+    const mine = agent => plan.changes.filter(x => (x.via === 'json') === (agent === 'claude-code'))
+    facts([...about, ...WHO.slice(1).filter(a => mine(a).length).map(a => [agentName(a), [tilde(mine(a)[0].file), ...mine(a).map(x => x.via === 'json' ? W.value(x.path.join('.'), x.before, x.after) : W.rule(tilde(x.skill), x.after))]]), [P.savedTo, ['~/.mamemop-backups']]])
+    const far = plan.notes.find(n => n.kind === 'user-file')
+    if (far) { gap(); say(W.userFile(far.file), 'good', true) }
+    warn(plan.notes.flatMap(n => n.kind === 'private' ? [P.privateFile(n.file)] : W.note[n.kind] ? [W.note[n.kind](n)] : []))
+  }
   /** Once, right after the first screen: a mamemop that was stopped in the middle of a change left a record of it. */
   function putBackUnfinished() {
     const found = attempt(recoverUnfinished) || []
@@ -709,6 +767,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     say(c.undo ? P.undoHeading : P.heading, 'good', true)
     gap()
     if (c.note) { say(c.note, 'body', true); gap() }
+    if (c.toggle) { toggleLines(c, { say, facts, warn, gap }); return out }
     if (c.undo) {
       if (!c.rows) { say(P.undoGone(c.undo.path), 'body', true); return out }
       if (c.blocked.length) {
@@ -736,7 +795,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     ])
     return out
   }
-  const confirmable = () => change.phase === 'preview' && !!(change.undo ? change.rows && !change.blocked.length : change.actions.length)
+  const confirmable = () => change.phase === 'preview' && !!(change.toggle ? change.plan?.ok && !change.applying : change.undo ? change.rows && !change.blocked.length : change.actions.length)
 
   // ---- files ----
   const previews = new Map() // what was read from files, and what was made of it, until the next refresh
@@ -802,6 +861,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   const current = () => { const { row: r } = view(), k = kindNow(); return find || k.list ? r : k.item }
   const fixable = r => !!(r?.fix && canStart() && fixFor(r.fix))
   const canFix = () => { const r = current(); return (focus === 1 || !kindNow().list) && fixable(r) }
+  const canToggle = () => focus === 1 && canStart() && !!current()?.toggle
 
   // ---- rendering ----
   let theme = startTheme(wanted)
@@ -828,6 +888,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (refreshing) return say(S.waiting(pending() || T.LABEL.checkingFolders))
     if (said === 'theme') return say(S.theme(themeTitle(theme), THEMES.indexOf(theme) + 1, THEMES.length))
     if (phase === 'help') return say(S.help)
+    if (phase === 'preview' && change.toggle) return !change.plan || change.applying ? say(S.waiting(T.LABEL.checkingCodex)) : change.plan.ok ? say(S.preview) : say(S.cannot, null, 'attention')
     if (phase === 'preview') return change.undo ? say(S.undoPreview) : say(S.preview)
     if (phase === 'result') return !change.ok ? say(S.failed, null, 'attention') : say(change.undo ? S.fixed : S.undone)
     if (reader) return say(preview(reader.id).redactedCount ? S.hiddenFile : S.file)
@@ -854,7 +915,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const { cols, rows } = size(), C = surfaces(tab, theme, mode), W = widths(), small = tooSmall({ cols, rows }), phase = change.phase, ascii = !utf8
     const v = view(), k = kindNow(), split = !!(find || k.list) // split: there is a second column
     const back = Array.from({ length: rows }, () => Array(cols).fill(C.bg)), pieces = []
-    const info = { theme, set, ascii, cols, rows, ambiguous, measured, background: mode, images, cell, scope, small, mode: 'columns', phase, widths: W, tab, kind, focus, split, page: focus || find ? listKey() : `${tab}:`, sel: focus || find ? v.row?.id || null : k.id, item: v.row?.id || null, index: 0, items: 0, filter: find ? find.q : null, typing, icons: [], tabs: [], kinds: [], list: [], heads: [], facts: [], foot: [], area: null, speech: null, detail: null, density: 0, position: '', summary: null, title: '', ready: !refreshing && !Object.values(state.loading).some(Boolean) }
+    const info = { theme, set, ascii, cols, rows, ambiguous, measured, background: mode, images, cell, scope, small, mode: 'columns', phase, widths: W, tab, kind, focus, split, page: focus || find ? listKey() : `${tab}:`, sel: focus || find ? v.row?.id || null : k.id, item: v.row?.id || null, index: 0, items: 0, filter: find ? find.q : null, typing, icons: [], tabs: [], kinds: [], list: [], heads: [], facts: [], foot: [], area: null, speech: null, detail: null, density: 0, position: '', summary: null, title: '', ready: !refreshing && !Object.values(state.loading).some(Boolean) && !(phase === 'preview' && change.toggle && (!change.plan || change.applying)) }
     const fill = (x, y, w, h, c) => { for (let r = Math.max(0, y); r < Math.min(rows, y + h); r++) back[r].fill(c, Math.max(0, x), Math.min(cols, x + w)) }
     const put = (row, x, t, ink = 'body', bold = false) => { if (row >= 0 && row < rows && x < cols && t) pieces.push({ row, x, t, ink: C[ink] || ink, bold }) }
     /** Words, cut to w cells. Gives the cell after them. raw: lines of a file, which the gate has already cleaned. */
@@ -939,7 +1000,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         ...(find ? [['Esc', 'clear']] : focus ? [['←', drill ? 'back' : 'column']] : k.list ? [['→', 'column']] : k.item.read ? [['Enter', 'read']] : []),
         ...(!focus || v.items.length > 1 ? [['↑↓', 'move']] : []),
         ...(focus && r?.go ? [['Enter', 'open']] : focus && r?.read ? [['Enter', 'read']] : []),
-        ...(canFix() ? [['f', 'fix']] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
+        ...(canFix() ? [['f', 'fix']] : []), ...(canToggle() ? [['o', toggleOf(current().toggle).action === 'on' ? 'turnOn' : 'turnOff']] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
         ...(tools().length ? [['Tab', 'agent']] : []), ['/', find ? find.all ? 'searchAll' : 'search' : focus || tab !== 'all' ? 'search' : 'searchAll'], ['p', F], ['t', 'theme'], ['?', 'keys'], ['q', 'quit'],
       ])
     }
@@ -1134,11 +1195,11 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     function dialog() {
       const done = phase === 'result', x = PAD, from = done ? SLOT : 0, w = cols - PAD * 2 - from, all = changeLines(w)
       info.mode = 'dialog'; info.page = 'change:' + phase; info.sel = null
-      words(2, x, w, info.title = T.DIALOG[(done ? change.undoing : change.undo) ? 'undo' : 'fix'], 'muted')
+      words(2, x, w, info.title = T.DIALOG[(done ? change.undoing : change.undo) ? 'undo' : change.toggle ? 'toggle' : 'fix'], 'muted')
       change.more = Math.max(0, all.length - floor); change.scroll = clamp(0, change.scroll, change.more); lastPage = Math.max(1, floor - 1)
       all.slice(change.scroll, change.scroll + floor).forEach((parts, i) => parts.forEach(([dx, t, ink, bold]) => words(TOP + i, x + from + dx, w - dx, t, ink, bold)))
       if (done && !change.scroll) icon(TOP, x, change.ok ? 'on' : 'attention')
-      footer([...(done ? [['Enter', 'close'], ...(change.undo ? [['u', 'undo']] : [])] : [...(confirmable() ? [['Enter', 'apply']] : []), ['Esc', 'cancel']]), ...(change.more ? [['↑↓', 'scroll']] : []), ['q', 'quit']])
+      footer([...(done ? [['Enter', 'close'], ...(change.undo ? [['u', 'undo']] : [])] : [...(confirmable() ? [[change.toggle ? 'y' : 'Enter', 'apply']] : []), ...(change.toggle && !change.applying ? [['Tab', 'tools']] : []), ['Esc', 'cancel']]), ...(change.more ? [['↑↓', 'scroll']] : []), ['q', 'quit']])
     }
     function notice() { // all there is until the window is large enough. What was open stays as it is
       const N = T.SMALL, now = N.size(cols, rows), least = N.least(MIN_COLS, MIN_ROWS), M = 2
@@ -1292,12 +1353,13 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   const LETTERS = { j: 'down', k: 'up' } // for hands that know them from elsewhere. In a search they are letters
   const STEP = { up: () => -1, down: () => 1, pageUp: () => -lastPage, pageDown: () => lastPage }
   function handleChange(k, nav) { // while the help, a preview or a result is open, no other key does anything
-    const c = change, yes = k === '\r' || k === 'y'
+    const c = change, yes = k === 'y' || k === '\r' && !c.toggle // what o changes takes the y
     if (STEP[nav]) c.scroll = (c.scroll || 0) + STEP[nav]()
     else if (k === 'q') quit(0)
-    else if (k === '\x1b' || k === '\x7f' || nav === 'left' || c.phase === 'result' && k === '\r' || c.phase === 'help' && k === '?') change = { phase: 'idle' }
+    else if (k === '\x1b' || k === '\x7f' || nav === 'left' || c.phase === 'result' && k === '\r' || c.phase === 'help' && k === '?') { stopPlanning(); change = { phase: 'idle' } }
     else if (c.phase === 'help' && k === 't') switchTheme()
-    else if (c.phase === 'preview' && yes && c.seen && confirmable()) c.undo ? applyUndo(c.undo, c.expect) : applyFix()
+    else if (c.phase === 'preview' && yes && c.seen && confirmable()) c.toggle ? confirmToggle() : c.undo ? applyUndo(c.undo, c.expect) : applyFix()
+    else if (c.phase === 'preview' && c.toggle && k === '\t' && !c.applying) previewToggle({ ...c.toggle, who: WHO[(WHO.indexOf(c.toggle.who) + 1) % WHO.length] })
     else if (c.phase === 'result' && k === 'u' && c.undo && c.seen) startUndo(c.undo, true)
   }
   function handle(k) {
@@ -1332,6 +1394,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (k === 'p') switchScope()
     else if (k === '/') startSearch()
     else if (k === 'f') { if (canFix()) previewFix(proposal(current().fix)) }
+    else if (k === 'o') { if (canToggle()) startToggle(current().toggle) }
     else if (k === 'u' && canStart() && undo.length) startUndo(undo.at(-1))
   }
 
@@ -1378,11 +1441,11 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     restored = true
     try { process.stdout.write((sent ? DELETE_IMAGES : '') + '\x1b[?1004l\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l') } catch {} // images belong to the alternate screen, so they go first
   }
-  function cleanup() { stopLoading(); leaveScreen(); try { process.stdin.setRawMode(false) } catch {} }
+  function cleanup() { stopLoading(); stopPlanning(); leaveScreen(); try { process.stdin.setRawMode(false) } catch {} }
   function quit(code) {
     if (leaving) process.exit(code)
     leaving = true
-    stopLoading() // Codex may still be thinking
+    stopLoading(); stopPlanning() // Codex may still be thinking
     leaveScreen()
     const until = Date.now() + LATE_MS
     ;(function wait() { due(PIECE_MS) && Date.now() < until ? setTimeout(wait, 5) : process.exit(code) })() // in raw mode, where nobody reads them
