@@ -1,8 +1,9 @@
 // Compares mamemop with the real Claude Code and the real Codex. Not part of `npm test`: it needs both on PATH, and macOS.
 //   node test/live/skills.mjs --case state [--only <shape>]    what is on and off, against the lists of the agents
 //   node test/live/skills.mjs --case toggle [--only <shape>]   turning a skill on or off, against the lists of the agents before, after and once undone
+//   node test/live/skills.mjs --case delete [--only <shape>]   deleting a skill, against the same lists; also from another volume (a disk image that is made and detached again) and one that Git tracks
 //   node test/live/skills.mjs --case write [--only <shape>]    Codex edits config.toml for a change, and the undo gives every byte and attribute back
-//   node test/live/skills.mjs --case fuzz                      random orders: 2000 with Claude Code, 400 with both
+//   node test/live/skills.mjs --case fuzz                      random orders of changes, deletes and installs: 2000 with Claude Code, 400 with both
 //   node test/live/skills.mjs --case full                      a full disk, on a disk image that is made and detached again
 //   node test/live/skills.mjs --case race                      something else that never stops saving the same file
 // Every shape gets a HOME, a repository and a TMPDIR of its own in a temporary folder. Everything runs in a sandbox that cannot write
@@ -22,7 +23,7 @@ const REAL_HOME = os.homedir()
 const arg = name => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1] }
 if (process.platform !== 'darwin') { console.log('skipped: this needs the macOS sandbox'); process.exit(0) }
 const CASE = arg('--case')
-if (!['state', 'toggle', 'write', 'fuzz', 'full', 'race'].includes(CASE)) { console.error('usage: node test/live/skills.mjs --case state|toggle|write|fuzz|full|race [--only <shape>]'); process.exit(2) }
+if (!['state', 'toggle', 'delete', 'write', 'fuzz', 'full', 'race'].includes(CASE)) { console.error('usage: node test/live/skills.mjs --case state|toggle|delete|write|fuzz|full|race [--only <shape>]'); process.exit(2) }
 
 const LAB = fs.realpathSync(fs.mkdtempSync('/private/tmp/mm-live.'))
 const PROFILE = path.join(LAB, 'sandbox.sb')
@@ -220,7 +221,9 @@ async function check(l, cwd, bad, { env = {}, codex = true, unknown: mayBeUnknow
     if (!k) { bad(`TUI: ${row.name} is missing`); continue }
     inTui++
     const want = cx?.value === 'unknown' && cx.checked === 'agent' ? null : cx?.value ?? null
-    if (codex && k.codex !== want) bad(`TUI, Codex, ${row.name}: ${k.codex}, not ${want}`)
+    // A project's page only tells what its own folders do. Of a skill of the user that is also linked from the project, the page of the whole Mac has the rest.
+    const said = k.codex ?? (row.path.startsWith('~/') ? loader.mac.find(x => x.path === row.path)?.codex ?? null : null)
+    if (codex && said !== want) bad(`TUI, Codex, ${row.name}: ${said}, not ${want}`)
     if (listed.has(row.path) && cc && k.claude !== (cc.value === 'off' ? 'off' : 'on')) bad(`TUI, Claude Code, ${row.name}: ${k.claude}, not ${cc.value}`)
   }
   for (const n of claude) if (fs.existsSync(path.join(l.home, '.claude/skills', n)) && !env.CLAUDE_CONFIG_DIR && !seen.has(n)) bad(`Claude Code lists ${n}, mamemop does not`)
@@ -382,6 +385,141 @@ async function toggles(l, bad, name) {
   return `${plan.changes.length} change${plan.changes.length > 1 ? 's' : ''}${later ? ', undone around later edits' : ''}`
 }
 
+// ---- deleting: the same, and everything that was moved has to come back as the very same files ----
+const CC = { who: 'claude-code' }, CX = { who: 'codex' }, IN_REPO = { scope: 'repo' }, homeSkill = (l, at) => skill(path.join(l.home, at)), homeLink = (l, target, at) => link(target.startsWith('.') ? target : path.join(l.home, target), path.join(l.home, at))
+/** What a skill folder can hold that a copy would lose: modes, times, attributes, access rules, a read-only folder, two names of one file, a pipe, a link. */
+function rich(dir) {
+  write(path.join(dir, 'scripts/run.sh'), '#!/bin/sh\n'); write(path.join(dir, 'fixed/note.txt'), 'x'); fs.linkSync(path.join(dir, 'fixed/note.txt'), path.join(dir, 'second-name.txt')); fs.symlinkSync('scripts/run.sh', path.join(dir, 'go')); sh('/usr/bin/mkfifo', path.join(dir, 'pipe'))
+  sh('/usr/bin/xattr', '-w', 'com.example.tag', 'red', path.join(dir, 'SKILL.md')); sh('/usr/bin/xattr', '-w', 'com.example.tag', 'blue', dir); sh('/bin/chmod', '+a', 'everyone allow read', path.join(dir, 'scripts/run.sh'))
+  fs.chmodSync(path.join(dir, 'scripts/run.sh'), 0o751); fs.chmodSync(path.join(dir, 'fixed/note.txt'), 0o400); fs.chmodSync(path.join(dir, 'fixed'), 0o555)
+  for (const f of ['scripts/run.sh', 'scripts', '.']) fs.utimesSync(path.join(dir, f), 1e9, 1e9)
+}
+const TREE_ONLY = f => !/(^|\/)(\.git|\.system|\.mamemop-backups)(\/|$)/.test(f)
+/** path to everything about it, for all skills, links and commands. The times of the folders that something was taken out of are not the user's. */
+function whole(l) {
+  const roots = ['.agents', '.claude/skills', '.claude/commands', '.codex/skills', 'dot', '.pi', '.cursor', '.config/opencode', '.gemini'].map(d => path.join(l.home, d)).concat(l.repo, path.join(l.root, 'wt')).filter(fs.existsSync), all = {}
+  for (const root of roots) {
+    const inside = ['.', ...fs.readdirSync(root, { recursive: true })].filter(TREE_ONLY).sort()
+    for (const f of inside) {
+      const at = path.join(root, f), s = fs.lstatSync(at, { bigint: true })
+      all[at] = [s.ino, s.mode, s.nlink, s.isDirectory() ? '' : s.size, s.mtimeNs, s.isSymbolicLink() ? fs.readlinkSync(at) : s.isFile() ? crypto.createHash('sha1').update(fs.readFileSync(at)).digest('hex') : ''].join(' ')
+    }
+    all[`${root}: attributes and access rules`] = sh('/usr/bin/xattr', '-slx', ...inside.map(f => path.join(root, f)).filter(f => !fs.lstatSync(f).isFIFO())) + sh('/bin/ls', '-leR', root).split('\n').map(line => line.replace(/^(\S{10}\S*)\s.*\s(\S+)$/, '$1 $2')).filter(line => /^ \d+: |^\S{10}\S* /.test(line)).join('\n')
+  }
+  return all
+}
+const NO = /this would stop working: .*You can turn it off instead/
+// As in TOGGLED, and: keeps: agents that still have a skill with this name afterwards; note: one or more; command: a command takes over the name;
+// meddle: what somebody does before the undo, gives what puts it right again; set may give free, which is called at the end
+const DELETED = {}
+for (const scope of ['user', 'repo']) for (const who of ['both', 'claude-code', 'codex']) DELETED[`${scope}-${who}`] = { folder: scope === 'user' ? 'cp' : 'rskill', scope, who, set(l) {
+  const base = scope === 'user' ? l.home : l.repo, dirs = ['.claude', '.agents'].map(d => path.join(base, d, 'skills', this.folder))
+  for (const dir of dirs) { if (scope === 'user') skill(dir); rich(dir) }
+  settings(scope === 'user' ? l.user : l.local, { [this.folder]: 'off', beta: 'name-only' }); l.rule(`path = "${path.join(dirs[1], 'SKILL.md')}"`); l.rule(`path = "${l.md('beta')}"`)
+} }
+const chain = l => { homeSkill(l, 'dot/x-ch'); homeLink(l, 'dot/x-ch', '.agents/skills/x-ch'); homeLink(l, '../../.agents/skills/x-ch', '.claude/skills/x-ch') }, parentlink = l => { fs.rmSync(path.join(l.home, '.claude/skills'), { recursive: true }); homeLink(l, '../.agents/skills', '.claude/skills') }
+const aside = (from, then = () => () => {}) => { fs.renameSync(from, `${from}.aside`); const undo = then(); return () => { undo(); fs.renameSync(`${from}.aside`, from) } }
+Object.assign(DELETED, {
+  linked: { set: l => rich(path.dirname(l.md('alpha'))) },
+  'linked-claude-code': { ...CC, note: ['link-only', 'stays'], set: () => {} },
+  'linked-codex': { ...CX, no: NO, set: () => {} },
+  chain: { folder: 'x-ch', note: 'link-only', set: chain },
+  'chain-codex': { folder: 'x-ch', ...CX, no: NO, set: chain },
+  difname: { folder: 'x-bar', no: NO, set: l => { homeSkill(l, '.agents/skills/x-bar'); homeLink(l, '../../.agents/skills/x-bar', '.claude/skills/x-foo') } },
+  repo2user: { folder: 'x-u', ...CX, no: NO, set: l => { homeSkill(l, '.agents/skills/x-u'); link(path.join(l.home, '.agents/skills/x-u'), path.join(l.repo, '.claude/skills/x-u')) } },
+  user2repo: { folder: 'x-r', ...CC, ...IN_REPO, no: NO, set: l => { skill(path.join(l.repo, '.claude/skills/x-r')); link(path.join(l.repo, '.claude/skills/x-r'), path.join(l.home, '.claude/skills/x-r')) } },
+  repodir: { folder: 'solo', ...CC, ...IN_REPO, no: /is there for all projects/, set: l => { fs.rmSync(path.join(l.repo, '.claude/skills'), { recursive: true }); link(path.join(l.home, '.claude/skills'), path.join(l.repo, '.claude/skills')) } },
+  homerepo: { ...IN_REPO, no: /is your home folder/, set: l => { git(l.home, 'init', '-q'); return { cwd: l.home } } },
+  gstack: { folder: 'x-pack', ...CC, no: NO, set: l => { homeSkill(l, '.claude/skills/x-pack'); homeSkill(l, '.claude/skills/x-pack/x-inner'); link(path.join(l.home, '.claude/skills/x-pack/x-inner/SKILL.md'), path.join(l.home, '.claude/skills/x-inner/SKILL.md')) } },
+  nested: { folder: 'x-pack', ...CC, note: 'inside', set: l => { homeSkill(l, '.claude/skills/x-pack'); homeSkill(l, '.claude/skills/x-pack/deep/x-inner') } },
+  parentlink: { set: parentlink },
+  'parentlink-codex': { ...CX, no: NO, set: parentlink },
+  'codexcopy-delete': { set: l => homeSkill(l, '.codex/skills/alpha') },
+  codexlink: { folder: 'cxonly', set: SHAPES.codexlink },
+  'codexlink-codex': { folder: 'cxonly', ...CX, no: NO, set: SHAPES.codexlink },
+  otheragents: { folder: 'beta', note: 'breaks', set: l => ['.pi/agent', '.cursor', '.config/opencode', '.gemini/config'].forEach(d => link(path.join(l.home, '.agents/skills/beta'), path.join(l.home, d, 'skills/beta'))) },
+  case: { folder: 'x-gamma', note: 'not-there', set: TOGGLED.case.set },
+  twin: { folder: 'solo', ...CC, note: ['stays', 'setting-kept'], set: l => { skill(path.join(l.repo, '.claude/skills/solo')); settings(l.user, { solo: 'off' }) } },
+  'del-user-twin': { folder: 'solo', ...CC, keeps: true, note: 'stays', set: l => skill(path.join(l.repo, '.claude/skills/solo')) },
+  'del-repo-twin': { folder: 'solo', ...CC, ...IN_REPO, keeps: true, note: 'stays', set: l => skill(path.join(l.repo, '.claude/skills/solo')) },
+  cwd: { folder: 'rskill', ...CC, ...IN_REPO, no: /mamemop was started in/, set: l => { const cwd = path.join(l.repo, '.claude/skills/rskill/scripts'); fs.mkdirSync(cwd); return { cwd } } },
+  uchg: { folder: 'solo', ...CC, no: /locked|cannot be opened or changed/, set: l => { const dir = path.join(l.home, '.claude/skills/solo'); sh('/usr/bin/chflags', 'uchg', dir); return { free: () => sh('/usr/bin/chflags', 'nouchg', dir) } } },
+  'uchg-settings': { folder: 'solo', ...CC, no: /locked/, set: l => { settings(l.user, { solo: 'off' }); sh('/usr/bin/chflags', 'uchg', l.user); return { free: () => sh('/usr/bin/chflags', 'nouchg', l.user) } } },
+  backupgone: { folder: 'solo', ...CC, set: () => {}, meddle: (l, record) => aside(path.join(record, 'data', fs.readdirSync(path.join(record, 'data')).find(n => n.startsWith('tree-')))) },
+  parentswap: { folder: 'solo', ...CC, set: () => {}, meddle: l => aside(path.join(l.home, '.claude/skills'), () => { const at = path.join(l.home, '.claude/skills'); fs.mkdirSync(path.join(l.root, 'else')); fs.symlinkSync(path.join(l.root, 'else'), at); return () => { assert.deepEqual(fs.readdirSync(at), []); fs.unlinkSync(at) } }) },
+  parentro: { folder: 'solo', ...CC, set: () => {}, meddle: l => { const at = path.join(l.home, '.claude/skills'), { mode } = fs.statSync(at); fs.chmodSync(at, 0o555); return () => fs.chmodSync(at, mode) } },
+  parentmoved: { folder: 'solo', ...CC, set: () => {}, meddle: l => aside(path.join(l.home, '.claude/skills'), () => { const at = path.join(l.home, '.claude/skills'); fs.symlinkSync('skills.aside', at); return () => fs.unlinkSync(at) }) },
+  reinstalled: { folder: 'solo', ...CC, set: () => {}, meddle: l => { const at = path.join(l.home, '.claude/skills/solo'); skill(at); return () => fs.rmSync(at, { recursive: true }) } },
+  'link-delete': { folder: 'skill-l', set: SHAPES['link-on'] },
+  'command-twin': { folder: 'solo', ...CC, note: 'command-runs', command: true, set: l => write(path.join(l.home, '.claude/commands/solo.md'), 'FROM-COMMAND\n') },
+  'quote-delete': { folder: 'x-q"u', ...CX, set: l => { const dir = path.join(l.home, '.agents/skills/x-q"u'); skill(dir); l.rule(`path = '${dir}/SKILL.md'`) } },
+  'tilde-delete': { folder: 'beta', note: 'rule-stays', set: l => l.rule('path = "~/.agents/skills/beta/SKILL.md"') },
+  'empty-delete': { set: SHAPES.empty },
+  ctor: { folder: 'constructor', ...CC, set: SHAPES['ctor-off'] },
+  'no-codex': { set: SHAPES['no-codex'] },
+  'codex-home': { folder: 'moved', ...CX, set: SHAPES['codex-home'] },
+  'claude-config-dir': { folder: 'quiet', ...CC, set: SHAPES['claude-config-dir'] },
+  worktree: { folder: 'rskill', ...IN_REPO, note: ['one-worktree', 'stays'], set: l => { l.worktree() } },
+  // Git has nothing to say about it once it is undone
+  tracked: { folder: 'rskill', ...IN_REPO, tracked: true, set: l => { for (const d of ['.claude', '.agents']) write(path.join(l.repo, d, 'skills/rskill/scripts/run.sh'), '#!/bin/sh\n'); fs.chmodSync(path.join(l.repo, '.claude/skills/rskill/scripts/run.sh'), 0o755); git(l.repo, 'add', '-A'); git(l.repo, 'commit', '-qm', 'x') } },
+  // The project is on another volume than HOME, where the undo copy is. A move is not possible, and a copy would lose things.
+  'other-volume': { folder: 'rskill', ...IN_REPO, no: /another disk|other disk|another volume/, set(l) {
+    const image = path.join(LAB, 'other.dmg'), disk = path.join(LAB, 'other-disk'); fs.mkdirSync(disk)
+    sh('/usr/bin/hdiutil', 'create', '-size', '8m', '-fs', 'HFS+', '-volname', 'mmother', '-quiet', image); sh('/usr/bin/hdiutil', 'attach', image, '-mountpoint', disk, '-nobrowse', '-quiet')
+    const free = () => {
+      try { sh('/usr/bin/hdiutil', 'detach', disk, '-quiet') } catch { sh('/usr/bin/hdiutil', 'detach', disk, '-force', '-quiet') }
+      assert.ok(!sh('/usr/bin/hdiutil', 'info').includes(image) && !sh('/sbin/mount').includes(disk), 'the disk image is still attached'); fs.rmSync(image)
+    }
+    try { fs.cpSync(l.repo, path.join(disk, 'repo'), { recursive: true }); assert.notEqual(fs.statSync(disk).dev, fs.statSync(l.home).dev); l.repo = path.join(disk, 'repo'); l.local = path.join(l.repo, '.claude/settings.local.json'); l.shared = path.join(l.repo, '.claude/settings.json') } catch (err) { free(); throw err }
+    return { free }
+  } },
+})
+async function deletes(l, bad, name) {
+  const shape = DELETED[name], { folder = 'alpha', scope = 'user', who = 'both', no, note = [], keeps, command, meddle, tracked } = shape, more = shape.set(l) || {}
+  try {
+    const cwd = more.cwd || l.repo, env = more.env || {}, hasCodex = more.codex !== false, wt = path.join(l.root, 'wt')
+    const files = [path.join(env.CLAUDE_CONFIG_DIR || path.join(l.home, '.claude'), 'settings.json'), path.join(env.CODEX_HOME || path.join(l.home, '.codex'), 'config.toml'), l.shared, l.local]
+    for (const f of tracked || no ? [] : files.filter(fs.existsSync)) { fs.chmodSync(f, 0o640); sh('/usr/bin/xattr', '-w', 'com.example.tag', 'red', f); sh('/bin/chmod', '+a', 'everyone allow read', f) }
+    const set = () => files.map(f => fs.existsSync(f) ? everything(f) : null), status = () => tracked ? sh('git', '-C', l.repo, 'status', '--porcelain') : '', every = () => fingerprint(l.home, l.repo, wt)
+    const look = when => check(l, cwd, text => bad(`${when}: ${text}`), { env, codex: hasCodex }), before = await look('before'), gitBefore = status()
+    if (gitBefore) bad(`the setup is wrong: ${gitBefore}`)
+    const was = [whole(l), set(), every()], real = f => { try { return fs.realpathSync(f) } catch { return null } }
+    const mds = [path.join(l.home, '.agents/skills'), path.join(l.home, '.codex/skills'), path.join(env.CODEX_HOME || l.home, 'skills'), path.join(l.repo, '.agents/skills')].filter(dir => dir.startsWith(l.repo) === (scope === 'repo')).map(dir => real(path.join(dir, folder, 'SKILL.md')))
+    const { out, err } = await run(l, cwd, env, 'node', '--input-type=module', '-e', TOGGLE, JSON.stringify({ action: 'delete', scope, who, folder }), JSON.stringify(cwd))
+    if (!out) return bad(`crashed: ${err.slice(0, 500)}`)
+    const { plan, r } = JSON.parse(out), clean = () => { const left = leftovers(l.home, l.tmp, l.repo); if (left.length) bad(`left behind: ${left}`) }
+    if (no) {
+      if (plan.ok || !no.test(plan.why)) bad(plan.ok ? 'was not refused' : `refused for another reason: ${plan.why}`)
+      assert.deepEqual([whole(l), set(), every()], was); clean(); await look('refused')
+      return `refused: ${plan.why?.replaceAll(l.root, '').replaceAll(LAB, '')}`
+    }
+    if (!r?.ok) return bad(`${plan.why || r?.why || 'moved'}`)
+    for (const kind of [note].flat()) if (!plan.notes.some(n => n.kind === kind)) bad(`no word about ${kind}: ${plan.notes.map(n => n.kind)}`)
+    // Only what was meant is gone, in the lists of the agents themselves
+    const moved = plan.changes.filter(c => c.via === 'tree').map(c => c.from), after = await look('after'), sorted = x => [...x].sort()
+    if (!moved.length || moved.some(p => fs.lstatSync(p, { throwIfNoEntry: false }))) bad(`still there: ${moved}`)
+    if (!command) assert.deepEqual(sorted(after.claude), sorted(before.claude).filter(n => who === 'codex' || keeps || n !== folder))
+    assert.deepEqual(sorted(after.codex), sorted(before.codex).filter(([md]) => who === 'claude-code' || !mds.includes(md)))
+    if (tracked && !status()) bad('Git did not see the delete')
+    if (meddle) {
+      const record = path.join(l.home, '.mamemop-backups', path.basename(r.id)), right = meddle(l, record), now = every(), no = await engine(l, 'undo', r.id)
+      if (no.ok || !no.why) bad('the undo was not refused')
+      if (every() !== now) bad('the refused undo changed something')
+      right()
+    }
+    const undo = await run(l, cwd, env, 'node', '--input-type=module', '-e', DRIVER, 'undo', r.id), back = JSON.parse(undo.out || '{}')
+    if (!back.ok) return bad(`undo: ${back.why || undo.err.slice(0, 300)}`)
+    clean()
+    // Settings are saved as new files, as every change does it: everything() has compared them. A folder that something was taken out of has another time.
+    const parents = [...moved, ...files].flatMap(p => [path.dirname(p), real(path.dirname(p))]), strip = (all, list) => Object.fromEntries(Object.entries(all).filter(([p]) => !files.includes(p)).map(([p, v]) => [p, list.includes(p) ? v.split(' ').filter((_, i) => i !== 4).join(' ') : v]))
+    assert.deepEqual([strip(whole(l), parents), set()], [strip(was[0], parents), was[1]])
+    if (status() !== gitBefore) bad(`Git: ${status()}`)
+    const end = await look('undone')
+    assert.deepEqual([sorted(end.claude), sorted(end.codex)], [sorted(before.claude), sorted(before.codex)])
+    return `${moved.length} moved${plan.changes.length > moved.length ? `, ${plan.changes.length - moved.length} settings` : ''}${meddle ? ', undone once it was possible again' : ''}${tracked ? ', git status is empty again' : ''}`
+  } finally { more.free?.(); for (const f of fs.existsSync(l.root) ? fs.readdirSync(l.root, { recursive: true }) : []) if (path.basename(f) === 'fixed') fs.chmodSync(path.join(l.root, f), 0o755) }
+}
+
 async function fuzz() {
   const parts = [['claude', 1, 1000], ['claude', 1001, 2000], ...Array.from({ length: 6 }, (_, i) => ['both', Math.floor(i * 400 / 6) + 1, Math.floor((i + 1) * 400 / 6)])], l = lab('fuzz')
   let seen = 0
@@ -473,7 +611,7 @@ async function race() {
 const started = Date.now(), only = arg('--only')
 let summary = ''
 try {
-  const shapes = { state: SHAPES, toggle: TOGGLED, write: WRITES }[CASE]
+  const shapes = { state: SHAPES, toggle: TOGGLED, delete: DELETED, write: WRITES }[CASE]
   if (shapes) {
     const queue = Object.keys(shapes).filter(name => !only || only.split(',').includes(name)), count = queue.length
     const work = async () => {
@@ -481,13 +619,13 @@ try {
         const l = lab(name), found = []
         let note
         if (CASE === 'state') { const more = SHAPES[name](l) || {}; for (const cwd of [more.cwd || l.repo].flat()) await check(l, cwd, text => found.push(`${name} in ${path.relative(l.root, cwd)}: ${text}`), more) }
-        else try { note = await (CASE === 'toggle' ? toggles : writes)(l, text => { found.push(`${name}: ${text}`) }, name) } catch (err) { found.push(`${name}: ${err.stack}`) }
+        else try { note = await ({ toggle: toggles, delete: deletes, write: writes }[CASE])(l, text => { found.push(`${name}: ${text}`) }, name) } catch (err) { found.push(`${name}: ${err.stack}`) }
         problems.push(...found)
         console.log(`${found.length ? 'FAIL' : 'ok  '} ${name}${note ? `, ${note}` : ''}${found.map(p => '\n     ' + p).join('')}`)
       }
     }
     await Promise.all(Array.from({ length: 4 }, work)) // the shapes share nothing
-    summary = CASE === 'state' ? `${compared} answers compared with the agents, ${inTui} in the TUI, ${unknown} unknown because of a relative rule` : CASE === 'toggle' ? `${count} shapes turned on or off and undone, ${compared} answers compared with the agents` : `${count} shapes changed by Codex itself and undone`
+    summary = CASE === 'state' ? `${compared} answers compared with the agents, ${inTui} in the TUI, ${unknown} unknown because of a relative rule` : CASE === 'toggle' ? `${count} shapes turned on or off and undone, ${compared} answers compared with the agents` : CASE === 'delete' ? `${count} shapes deleted and undone, or refused, ${compared} answers compared with the agents` : `${count} shapes changed by Codex itself and undone`
   } else summary = await { fuzz, full, race }[CASE]()
   let running = ''
   try { running = execFileSync('pgrep', ['-fl', `codex-app-child|app-server.*${path.basename(LAB)}`], { encoding: 'utf8' }) } catch {}
@@ -496,6 +634,6 @@ try {
   server.close()
   fs.rmSync(LAB, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }
-if (!['state', 'toggle', 'write'].includes(CASE)) for (const p of problems) console.log(`FAIL ${p}`)
+if (!['state', 'toggle', 'delete', 'write'].includes(CASE)) for (const p of problems) console.log(`FAIL ${p}`)
 console.log(`${summary}, ${problems.length} ${CASE === 'state' ? 'mismatches' : 'problems'}, ${Math.round((Date.now() - started) / 1000)} s`)
 process.exit(problems.length ? 1 : 0)
