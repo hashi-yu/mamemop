@@ -1074,7 +1074,7 @@ export function collectStatus({ cwd = process.cwd() } = {}) {
   const here = collectHere({ cwd })
 
   const userOnlySkills = skills.rows.filter(r => r.mode === 'user').length
-  const unusedSkills = skills.rows.filter(r => !r.uses).length
+  const unusedSkills = skills.rows.filter(r => r.uses === 0).length
   const leakedNames = new Set()
   for (const agent of skills.agents) {
     if (!Array.isArray(agent.skills)) continue
@@ -1120,7 +1120,7 @@ export function collectStatus({ cwd = process.cwd() } = {}) {
   }
 
   const rows = [
-    { area: 'skills', count: skills.rows.length, issues: leakedSkills, detail: `${userOnlySkills} user-only, ${unusedSkills} unused, ${leakedSkills} leaked` },
+    { area: 'skills', count: skills.rows.length, issues: leakedSkills, detail: `${userOnlySkills} user-only, ${skills.usageKnown ? `${unusedSkills} unused` : 'usage unknown'}, ${leakedSkills} leaked` },
     { area: 'hooks', count: hooks.rows.length, issues: orphanHooks, detail: `${appRows.length} apps, ${orphanHooks} orphan hooks` },
     { area: 'apps', count: appRows.length, issues: appsNonInstalled, detail: `${installedApps} installed, ${appsNonInstalled} without app` },
     { area: 'unused', count: unusedCount, issues: deadProjects + claudeDisabledPlugins, detail: `${unusedSkills} unused skills, ${deadProjects} dead projects, ${claudeDisabledPlugins} disabled Claude plugins${secretDetail}` },
@@ -1144,7 +1144,7 @@ export function collectStatus({ cwd = process.cwd() } = {}) {
   if (deadProjects) push('warn', 'projects', `codex remembers ${deadProjects} project${deadProjects === 1 ? '' : 's'} that no longer exist`, 'mamemop unused --kind project')
   if (disabledPlugins) push('warn', 'plugins', `${disabledPlugins} disabled plugin${disabledPlugins === 1 ? '' : 's'} still on disk`, 'mamemop plugins --disabled')
   if (appsNonInstalled) push('warn', 'apps', `${appsNonInstalled} app${appsNonInstalled === 1 ? '' : 's'} have folders or hooks but no app`, 'mamemop apps --state missing')
-  if (unusedSkills) push('warn', 'skills', `${unusedSkills} of ${skills.rows.length} skills never invoked`, 'mamemop skills --unused')
+  if (unusedSkills) push('warn', 'skills', `${unusedSkills} of ${skills.rows.length} skills not used in Claude Code`, 'mamemop skills --unused')
 
   if (!findings.length) {
     push('ok', 'all', 'nothing to flag', '')

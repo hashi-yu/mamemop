@@ -1373,6 +1373,7 @@ test('skill lock URLs hide credentials in skill listings, details, unused skills
     }
     for (const name of Object.keys(skills)) h.put(`.agents/skills/${name}/SKILL.md`, 'Body.\n')
     h.put('.agents/.skill-lock.json', JSON.stringify({ skills }))
+    h.put('.claude/projects/p/session.jsonl', '') // with a transcript, unused lists skills too
     const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
     const env = { HOME: h.homeDir, TMPDIR: h.homeDir, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
     const run = (...args) => {
@@ -1559,6 +1560,7 @@ test('CLI and JSON mask names before clipping and keep real paths for apply and 
   put(path.join(project, 'skills', 'local-' + secret('ghp_') + controls, 'SKILL.md'))
   put(path.join(root, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { ['demo@market-' + secret('ghp_')]: true } }))
   put(path.join(root, '.codex', 'config.toml'), `[projects."${root}/dead-${secret('ghp_')}"]\n`)
+  put(path.join(root, '.claude', 'projects', 'p', 'session.jsonl'))
   put(path.join(root, 'mamemop-cache', 'usage.json'), JSON.stringify({ [secret('ghp_')]: 1, [secret('ghp_')]: 2 }))
   execFileSync('git', ['init', '-q', '-b', 'topic/' + secret('ghp_')], { cwd, env })
   run('diff', '--save')

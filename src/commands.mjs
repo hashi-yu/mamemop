@@ -34,6 +34,9 @@ const count = (rows, key) => { const counts = {}; for (const r of rows) counts[k
 const findings = list => { heading('FINDINGS'); if (!list.length) finding('ok', 'nothing to flag'); for (const f of list) finding(...f) }
 
 // ---- skills ----
+// Only Claude Code transcripts are counted, so the wording never speaks for other tools.
+const NOT_USED = 'not used in Claude Code'
+const usageUnknown = () => stat('usage unknown', '-', dim('no Claude Code transcripts found'))
 const SOURCE_LABEL = { 'skills-cli': ref => 'gh:' + ref, package: ref => 'pkg:' + ref, git: ref => 'git:' + ref.replace(/^[a-z+]+:\/\/|\.git$/g, ''), 'app-bundle': ref => 'app:' + ref, 'plugin-copy': () => 'plugin-copy', local: () => 'local' }
 const sourceLabel = s => SOURCE_LABEL[s.kind]?.(s.ref) ?? '-'
 const loadedGlyph = (row, id) => {
@@ -54,7 +57,7 @@ const skills = {
     { head: 'SOURCE', get: r => sourceLabel(r.source) },
     { head: 'MODE', get: r => r.mode },
     { head: 'LINKS', get: linkAgents },
-    { head: 'USES', get: r => r.uses, right: true },
+    { head: 'USES', get: r => r.uses ?? dim('-'), right: true },
     ...AGENTS.map(a => ({ head: a.abbr, get: r => loadedGlyph(r, a.id) })),
     { head: 'CREATED', get: r => r.created },
   ],
@@ -65,8 +68,8 @@ const skills = {
     mode: { arg: '<user|auto>', parse: oneOf(['user', 'auto']), test: (r, v) => r.mode === v, help: 'user-only or model-invocable' },
     seen: { arg: '<agent>', parse: agentId, test: (r, v) => r.loaded[v] === true, help: 'loaded by agent (cc, cx, pi, oc, ag)' },
     unseen: { arg: '<agent>', parse: agentId, test: (r, v) => r.loaded[v] === false, help: 'not loaded by agent' },
-    unused: { test: r => !r.uses, help: 'never invoked' },
-    used: { test: r => r.uses > 0, help: 'invoked at least once' },
+    unused: { test: r => r.uses === 0, help: NOT_USED },
+    used: { test: r => r.uses > 0, help: 'used at least once in Claude Code' },
     leak: { test: leaks, help: 'user-only but loaded into a model' },
   },
   sorts: {
@@ -77,8 +80,8 @@ const skills = {
     links: (a, b) => b.links.length - a.links.length,
   },
   defaultSort: 'name',
-  dashboard({ rows, agents }) {
-    const total = rows.length, unused = rows.filter(r => !r.uses).length
+  dashboard({ rows, agents, usageKnown }) {
+    const total = rows.length, unused = rows.filter(r => r.uses === 0).length
     title('skills', `${total} total`)
     heading('STORES')
     const stores = {}
@@ -90,8 +93,10 @@ const skills = {
     heading('SOURCES')
     for (const [label, n] of count(rows, r => sourceLabel(r.source))) stat(label, n, bar(n / total))
     heading('USAGE', 'claude-code transcripts')
-    stat('used', total - unused, `${bar((total - unused) / total)} ${Math.round((total - unused) / total * 100)}%`)
-    stat('never used', unused)
+    if (usageKnown) {
+      stat('used', total - unused, `${bar((total - unused) / total)} ${Math.round((total - unused) / total * 100)}%`)
+      stat('not used', unused)
+    } else usageUnknown()
     heading('VISIBILITY', 'what each agent actually loads')
     const num = (n, paint) => n ? paint(n) : dim(0), answered = a => a.skills !== null
     grid([
@@ -107,7 +112,7 @@ const skills = {
       ...seen.filter(a => a.leaked).map(a => ['bad', `${a.id} loads ${a.leaked} user-only skills into the model`, 'mamemop skills --leak']),
       ...seen.filter(a => a.missing.length).map(a => ['warn', `${a.id} cannot see ${a.missing.length}: ${a.missing.join(', ')}`]),
       ...agents.filter(a => a.how === 'failed').map(a => ['warn', `${a.id} gave no skill list: ${a.reason}`]),
-      ...(unused ? [['warn', `${unused} skills never invoked`, 'mamemop skills --unused']] : []),
+      ...(unused ? [['warn', `${unused} of ${total} skills ${NOT_USED}`, 'mamemop skills --unused']] : []),
     ])
     const top = rows.filter(r => r.uses).sort((a, b) => b.uses - a.uses).slice(0, 5)
     heading('TOP')
@@ -117,7 +122,7 @@ const skills = {
 
 // ---- skill <name> ----
 function skillView(row) {
-  const head = `${bold(row.name)}  ${dim(`${row.mode === 'user' ? 'user-only' : 'auto'} · ${sourceLabel(row.source)} · ${row.uses} uses · ${human(row.size)}`)}`
+  const head = `${bold(row.name)}  ${dim(`${row.mode === 'user' ? 'user-only' : 'auto'} · ${sourceLabel(row.source)} · ${row.uses === null ? 'usage unknown' : `${plural(row.uses, 'use')} in Claude Code`} · ${human(row.size)}`)}`
   const leakedTo = AGENTS.filter(a => row.mode === 'user' && row.loaded[a.id]).map(a => a.id)
   tree(head, [
     ['real', `${row.path}  ${dim(row.created)}`],
@@ -224,7 +229,7 @@ const apps = {
 // ---- unused ----
 const UNUSED_KINDS = ['skill', 'app', 'plugin', 'project', 'secret']
 const unusedDetail = r => ({
-  skill: () => `never invoked · ${sourceLabel(r.source)}`,
+  skill: () => `${NOT_USED} · ${sourceLabel(r.source)}`,
   app: () => `${r.state} · ${[r.dirs.join(' '), r.hooks ? plural(r.hooks, 'hook') : ''].filter(Boolean).join(' · ')}`,
   plugin: () => `disabled in ${r.agent}, still on disk`,
   project: () => `remembered by ${r.agent}, path gone`,
@@ -252,8 +257,9 @@ const unused = {
     const of = kind => rows.filter(r => r.kind === kind)
     const skillRows = of('skill'), appRows = of('app'), plugins = of('plugin'), projects = of('project'), secrets = of('secret')
     title('unused', `${rows.length} items`)
-    heading('SKILLS', 'never invoked in claude-code transcripts')
-    stat('never used', skillRows.length, `${bar(skillRows.length / totals.skills)} of ${totals.skills}`)
+    heading('SKILLS', 'claude-code transcripts')
+    if (!totals.usageKnown) usageUnknown()
+    else stat('not used', skillRows.length, `${bar(skillRows.length / totals.skills)} of ${totals.skills}`)
     for (const [label, n] of count(skillRows, r => sourceLabel(r.source))) stat(dim('  ' + label), n)
     heading('APPS', 'folders or hooks left without an app')
     if (!appRows.length) console.log(dim('  none'))
@@ -271,7 +277,7 @@ const unused = {
     stat('path gone', projects.length, bar(projects.length / totals.projects))
     findings([
       ...(secrets.length ? [['bad', `plaintext secret in ${secrets[0].file} env: ${secrets.map(s => s.name).join(', ')}`]] : []),
-      ...(skillRows.length ? [['warn', `${skillRows.length} of ${totals.skills} skills never invoked`, 'mamemop unused --kind skill']] : []),
+      ...(skillRows.length ? [['warn', `${skillRows.length} of ${totals.skills} skills ${NOT_USED}`, 'mamemop unused --kind skill']] : []),
       ...appRows.map(r => ['warn', `${r.name}: ${r.state === 'running-no-app' ? 'running without an app' : 'no app found'}, ${[r.dirs.length ? human(r.size) + ' left' : '', r.hooks ? plural(r.hooks, 'hook') + ' left' : ''].filter(Boolean).join(', ')}`]),
       ...(plugins.length ? [['warn', `${plural(plugins.length, 'disabled plugin')} still on disk`, 'mamemop unused --kind plugin']] : []),
       ...(projects.length ? [['warn', `codex remembers ${plural(projects.length, 'project')} that no longer exist`, 'mamemop unused --kind project']] : []),
