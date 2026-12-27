@@ -17,11 +17,13 @@ HOME = os.path.expanduser('~')
 SIZES = [(110, 30), (160, 45)]
 MIN_SIZE = (110, 24)  # below this there is only a notice that asks for more room
 UP, DOWN, RIGHT, LEFT, ENTER, ESC, SPACE, BKSP, TAB, BACKTAB, PGUP, PGDN = b'\x1b[A', b'\x1b[B', b'\x1b[C', b'\x1b[D', b'\r', b'\x1b', b' ', b'\x7f', b'\t', b'\x1b[Z', b'\x1b[5~', b'\x1b[6~'
+ASK_CELL, ASK_BACKGROUND, ASK_IMAGES = b'\x1b[16t', b'\x1b]11;?\x1b\\', b'\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\'
+DARK_REPLY, LIGHT_REPLY = b'\x1b]11;rgb:1212/1818/1212\x1b\\', b'\x1b]11;rgb:fafa/fafa/fafa\x1b\\'
+IMAGES_REPLY, NO_IMAGES_REPLY, CURSOR_REPLY, CELL_REPLY = b'\x1b_Gi=31;OK\x1b\\', b'\x1b_Gi=31;ENOTSUP:query for quiet jars\x1b\\', b'\x1b[1;2R', b'\x1b[6;34;17t'
 JP = re.compile(r'[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]')
 JP_RUN = re.compile(JP.pattern + '+')
 BANNED = [re.compile(p, re.I) for p in [r'\bleak', r'orphan', r'prunable', r'\bdirty\b', r'user-only', r'visibility source', r'mode: user', r'mode: auto', r'\bd[0-9]\b',
-          r'adaptive:', r'j/k', r'Enter/l', r'Esc/h', r'1/2/3', r'items:', r'links \(', r'-> ', r'\[(bad|warn|info)\]', r'PgUp|PgDn', r'drawer|inline', r'symlink', r'\boverrides?\b', r'no backup']]
-COLOR_SGR = re.compile(rb'\x1b\[(?:[0-9;]*;)?(?:[34][0-9]|9[0-7]|10[0-7])(?:;[0-9;]*)?m')
+          r'adaptive:', r'Enter/l', r'Esc/h', r'1/2/3', r'items:', r'links \(', r'-> ', r'\[(bad|warn|info)\]', r'PgUp|PgDn', r'drawer|inline', r'symlink', r'\boverrides?\b', r'no backup']]
 
 TMP = os.path.realpath(tempfile.mkdtemp(prefix='mamemop-pty-'))
 OWNER = os.getpid()
@@ -71,12 +73,14 @@ def cp_width(ch, amb):
 
 
 class Screen:
-    """Cell-accurate VT100 subset: CUP, EL, ED, SGR, DEC private modes. A cell is [text, width 2|1|0, frame, background, foreground, bold, dim, reversed]. Of the 16 colours the background is 40 to 107 and the foreground -30 to -97."""
+    """Cell-accurate VT100 subset: CUP, EL, ED, SGR, DEC private modes. A cell is [text, width 2|1|0, frame, background, foreground, bold, dim, reversed]. A colour is '#rrggbb', or 'other' when it is not 24-bit.
+    picture: the kitty image on the screen as {row, col, frame, keys}, or None."""
 
     def __init__(self, rows, cols, amb, modern):
         self.amb, self.modern = amb, modern
         self.overflow = self.split = self.frames = self.fid = self.st = 0
         self.par, self.zwj, self.pen = '', False, [None, None, False, False, False]
+        self.picture, self.sent, self.deleted = None, 0, 0
         self.resize(rows, cols)
 
     def resize(self, rows, cols):
@@ -163,12 +167,10 @@ class Screen:
             while ps:
                 p = ps.pop(0)
                 if p in (38, 48):
-                    n = ps[:5 if ps[:1] == [2] else 2][1:]; del ps[:len(n) + 1]
-                    self.pen[p == 38] = n[-1]
-                elif 40 <= p <= 47 or 100 <= p <= 107:
-                    self.pen[0] = p
-                elif 30 <= p <= 37 or 90 <= p <= 97:
-                    self.pen[1] = -p
+                    n = ps[:4 if ps[:1] == [2] else 2]; del ps[:len(n)]
+                    self.pen[p == 38] = '#%02x%02x%02x' % tuple(n[1:]) if len(n) == 4 else 'other'
+                elif 30 <= p <= 37 or 90 <= p <= 97 or 40 <= p <= 47 or 100 <= p <= 107:
+                    self.pen[p % 100 < 40 or 90 <= p <= 97] = 'other'
                 elif p in (39, 49):
                     self.pen[p == 39] = None
                 elif p in (1, 2, 7):
@@ -184,6 +186,15 @@ class Screen:
         elif fin == 'J' and ps[0] == 2:
             self.clear()
 
+    apc = ''
+
+    def kitty(self, text):
+        keys = dict(k.partition('=')[::2] for k in text[1:].split(';')[0].split(','))
+        if keys.get('a') == 'T':
+            self.picture = {'row': self.r, 'col': self.c, 'frame': self.fid, 'keys': keys}; self.sent += 1
+        elif keys.get('a') == 'd':
+            self.picture = None; self.deleted += 1
+
     def feed(self, text):
         for ch in text:
             if self.st == 0:
@@ -196,9 +207,12 @@ class Screen:
                 elif ch >= ' ':
                     self.put(ch)
             elif self.st == 1:
-                self.st, self.par = {'[': 2, ']': 3, '_': 3}.get(ch, 0), ''
+                if ch == '\\' and self.apc.startswith('G'):
+                    self.kitty(self.apc)
+                self.st, self.par, self.apc = {'[': 2, ']': 3, '_': 3}.get(ch, 0), '', ''
             elif self.st == 3:  # a question to the terminal: nothing of it is drawn, up to BEL or ESC and a backslash
                 self.st = 0 if ch == '\x07' else 1 if ch == '\x1b' else 3
+                self.apc += ch if ch >= ' ' and len(self.apc) < 200 else ''
             elif '@' <= ch <= '~':
                 self.st = 0
                 self.csi(self.par, ch)
@@ -212,177 +226,224 @@ class Screen:
         return '\n'.join(self.row_text(r) for r in range(self.rows))
 
 
-# ───────────────────────── how every screen looks: one design in ten themes ─────────────────────────
-TOOL_FILLS = {166, 26, 97, 30, 62, 240}                                    # Claude Code, Codex, pi, opencode, Antigravity, Cursor
-ROLES = 'here line brand app cursor mark head bubble keys good secret attention'.split()
-PALETTES = {n: ([int(c) for c in pill.split()], dict(zip(ROLES, map(int, many.split()))), dict(zip(ROLES, map(int, few.split())))) for n, pill, many, few in [
-    # typed in from the design, not read from the app. pill: fill, name, facts     then the 12 roles with 256 colours, and with 16. 0: the text colour of the terminal
-    ('bean', '113 16 22', '70 137 137 70 178 137 137 137 137 64 197 136', '32 0 32 32 32 0 0 0 32 32 31 33'),
-    ('berry', '113 16 22', '70 244 70 70 205 205 0 205 199 64 197 136', '32 0 32 32 35 35 0 35 35 32 31 33'),
-    ('citrus', '113 16 22', '106 101 142 70 142 106 0 142 64 64 197 136', '32 0 32 32 32 32 0 32 32 32 31 33'),
-    ('peach', '113 16 22', '107 138 210 70 210 210 0 180 138 65 197 136', '32 0 35 32 35 35 0 0 0 32 31 33'),
-    ('matcha', '114 16 22', '108 101 108 71 137 108 137 108 137 65 197 136', '32 0 32 32 32 0 0 0 32 32 31 33'),
-    ('playdate', '113 16 22', '0 244 70 70 70 244 0 244 0 64 197 136', '0 0 32 32 32 0 0 0 0 32 31 33'),
-    ('honey', '113 16 22', '178 136 178 70 178 178 136 178 64 64 196 169', '33 0 33 32 33 33 33 33 32 32 31 35'),
-    ('strawberry', '218 16 89', '211 139 211 71 71 71 169 71 169 65 197 136', '35 0 35 32 32 32 35 32 35 32 31 33'),
-    ('arcade', '119 16 22', '34 244 200 34 200 34 0 34 200 64 197 136', '32 0 35 32 35 32 0 32 35 32 31 33'),
-    ('sand', '113 16 22', '144 101 70 70 70 144 101 144 101 64 197 136', '32 0 32 32 32 0 0 0 0 32 31 33')]}
-QUIET = 244                                                                # words of second rank, in every theme
-ICON_INK = {'brand': 'brand', 'cursor': 'cursor', 'settings': 'mark', 'projects': 'mark', 'look': 'mark', 'on': 'good', 'tidy': 'good', 'secret': 'secret', 'attention': 'attention'}
-SPRITE = {113, 193, 22, 217, 173, 215, 254, 251, 87}                       # the bean, its mop and its spark: the colours of PIXELS in src/tui-theme.mjs
-ICONS = {                                                                  # [Nerd Font v3, any other font, ASCII], typed in from the design, not read from the app
-    'brand': ('\U000f00e2', '', ''), 'cursor': ('\U000f0e62', '▸', '>'), 'settings': ('\U000f062e', '', ''), 'projects': ('\U000f062c', '', ''), 'look': ('\U000f06d0', '', ''),
-    'on': ('\uf111', '●', '*'), 'off': ('\uf10c', '○', 'o'), 'secret': ('\uf084', '!', '!'), 'attention': ('\uf421', '▲', '^'), 'tidy': ('\U000f0674', '✦', '*')}
-GONE = set('♥✿♪') | {chr(c) for c in range(0xe0a0, 0xe0d8)}                # never drawn: hearts, flowers, notes and every Powerline shape
-SIGNS = {'›', '·', '◂', '●', '○'}                                          # each has a box of 2 cells to itself. "●" and "○" are also the beans of the bar in Chat Memory
+# ───────────────────────── how every screen looks: three columns told apart by their background. All typed in from the design, not read from the app ─────────────────────────
+SURFACES = {
+    ('green', 'dark'): '#121812 #1b261b #28392a #39513b #87d75f', ('green', 'light'): '#d3e4cc #dfecd9 #ebf4e7 #f8fcf6 #2f7d1e',
+    ('gray', 'dark'): '#151515 #202020 #303030 #454545 #b1b1b1', ('gray', 'light'): '#d9d9d9 #e4e4e4 #efefef #fafafa #383838'}      # bg, kinds, items, detail, and the mark of the tab All
+WORDS = {'dark': dict(body='#ececec', muted='#c2c2c2', secret='#ffa899', attention='#f2cf5b', good='#9ae072'), 'light': dict(body='#1f2321', muted='#50565a', secret='#a8211a', attention='#6f4e00', good='#2a621a')}
+AGENTS = {                                                                 # mark in a dark terminal, mark in a light one, the tab, the band and the badge, and the words on them
+    'claude-code': ('#f0883e', '#b84f00', '#d75f00', '#000000'), 'codex': ('#6db0ff', '#005fd7', '#005fd7', '#ffffff'), 'antigravity': ('#aaa6ff', '#5450c8', '#5f5fd7', '#ffffff'),
+    'pi': ('#c59bf3', '#704797', '#875faf', '#ffffff'), 'opencode': ('#00caca', '#007274', '#008787', '#ffffff'), 'cursor': ('#b1b1b1', '#5d5d5d', '#585858', '#ffffff')}
+SYMBOLS = {                                                                # Nerd Font v3, any other font, ASCII, and whose colour
+    'brand': ('\U000f00e2', '', '', 'good'), 'on': ('\U000f0e66', '●', '*', 'good'), 'off': ('\U000f0e63', '○', 'o', 'muted'), 'bean': ('\U000f0e62', '●', '=', 'good'),
+    'secret': ('\U000f0fc6', '!', '!', 'secret'), 'attention': ('\U000f0208', '▲', '^', 'attention'), 'tidy': ('\U000f024a', '✦', '*', 'good')}
+OLD_THEMES = 'bean berry citrus peach matcha playdate honey strawberry arcade sand retro pastel toy'.split()
+STATEFUL = ('skills', 'mcp', 'hooks', 'plugins')                           # the kinds of things that are on or off
+SPOKEN = {                                                                 # what the bean says about an item that needs a look, and about one that is off
+    'secret': ('Oops!', 'This key is sitting out in the open.'), 'attention': ('Psst!', 'This one is worth a quick look.')}
 private = lambda t: any(0xe000 <= ord(c) <= 0xf8ff or ord(c) >= 0xf0000 for c in t)
-FRAMES = {'two': 2, 'reader': 1, 'dialog': 1, 'notice': 0}
+GONE = set('♥✿♪│─╭╮╰╯╌█▀▄') | {chr(c) for c in range(0xe0a0, 0xe0d8)}      # never drawn: lines, blocks, hearts, flowers, notes and every Powerline shape
 
 
-def check_candy_bean(st, sc, flag, colors=256):
-    """The look, on one screen: flag(rule, detail) for everything that is wrong. st: what the app says about the frame. sc: the terminal that drew it. colors: 256, 16 or 0 (NO_COLOR)."""
+@functools.lru_cache(maxsize=None)
+def contrast(a, b):
+    """WCAG 2."""
+    def light(h):
+        return sum(k * (v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4) for k, v in zip((.2126, .7152, .0722), (int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))))
+    x, y = sorted((light(a), light(b)), reverse=True)
+    return (x + .05) / (y + .05)
+
+
+def check_columns(st, sc, flag):
+    """The look, on one screen: flag(rule, detail) for everything that is wrong. st: what the app says about the frame. sc: the terminal that drew it."""
+    cols, rows, mode = st['cols'], st['rows'], st['mode']
     at = lambda r, c: sc.g[r][c]
-    ch = lambda r, c: ' ' if sc.g[r][c] is None else sc.g[r][c][0]
-    blank = lambda r, c: not (0 <= c < st['cols']) or not ch(r, c).strip()
-    (fill, front, second), many, few = PALETTES[st['theme']]
-    inks = {**{k: v or None for k, v in many.items()}, 'quiet': QUIET} if colors == 256 else {**{k: -v or None for k, v in few.items()}, 'quiet': None}  # the simulator keeps the 16 colours as -30 to -37
-    corners, wall, lines = ('++++', '|', '-') if st['ascii'] else ('╭╮╰╯', '│', '─╌')
+    ch = lambda r, c: ' ' if not 0 <= c < cols or sc.g[r][c] is None else sc.g[r][c][0]
+    blank = lambda r, c: not ch(r, c).strip()
+    said = lambda r, c, end: ''.join(ch(r, k) for k in range(c, end)).rstrip()
+    BG, KINDS, ITEMS, DETAIL, ALL = SURFACES[st['theme'], st['background']].split()
+    words, dark = WORDS[st['background']], st['background'] == 'dark'
+    agent = lambda id_: (ALL, ALL, '#000000' if dark else '#ffffff') if id_ == 'all' else (AGENTS[id_][not dark], *AGENTS[id_][2:])
+    MARK, TAB, TAB_WORDS = agent(st['tab'])
     if sc.overflow or sc.split:
         flag('every row fits', f'{sc.overflow} past the edge, {sc.split} cut in half')
 
-    # 1. Frames: how many, unbroken, and nothing sticks out of them
-    if len(st['frames']) != FRAMES[st['mode']]:
-        flag('number of frames', st['frames'])
-    wide = 1 if st['ascii'] else st['ambiguous']                           # cells the app keeps for a corner or a wall
-    for box in [*st['frames'], *([st['bubble']] if st['bubble'] else [])]:
-        a, b, top, low = box['x'], box['x'] + box['w'] - wide, box['y'], box['y'] + box['h'] - 1
-        if (ch(top, a), ch(top, b), ch(low, a), ch(low, b)) != tuple(corners):
-            flag('frames are whole', ('corners', box))
-        for r in range(top + 1, low):
-            want = ('◂', '<')[st['ascii']] if r == box.get('tail') else wall
-            if ch(r, a) != want or ch(r, b) != wall:
-                flag('frames are whole', ('wall', r, sc.row_text(r)))
-            if not blank(r, b - 1):                                        # also where a wall is 2 cells wide
-                flag('frames are whole', ('touches the wall', r, sc.row_text(r)))
-        for r in (top, low):
-            words = [c for c in range(a + wide, b) if ch(r, c).strip() and ch(r, c) not in lines]
-            gaps = [c for c in range(a + wide, b) if not ch(r, c).strip() and not (at(r, c) and at(r, c)[1] == 0) and not (words and words[0] - 1 <= c <= words[-1] + 2)]
-            if gaps:
-                flag('frames are whole', ('gap', r, gaps[:4], sc.row_text(r)))
-        for r in range(top, low + 1):                                      # between two frames there is always an empty cell
-            if any(not blank(r, c) for c in range(b + sc.amb, min(st['cols'], box['x'] + box['w'] + (box in st['frames'])))):
-                flag('frames are whole', ('right of the frame', r, sc.row_text(r)))
+    # 1 and 13. Where the columns and the place of the bean are depends on the size of the window alone
+    a = max(25, min(28, cols * 18 // 100)); b = max(35, min(52, cols * 32 // 100)); high = 5 if rows >= 30 else 3
+    area = dict(x=a + b, y=rows - 2 - high, w=cols - a - b, h=high)
+    if st['widths'] != dict(kinds=a, items=b, detail=cols - a - b) or mode != 'notice' and st['area'] != area:
+        flag('columns never move', (st['widths'], st['area']))
 
-    # 2. The left title is where you are (or the search), the right one is the selected row
-    title = lambda f: ''.join(ch(f['y'], c) for c in range(f['tx'], f['x'] + f['w'] - 3)).split(' ' + lines[0])[0].split(' ' + lines[-1])[0].strip()
-    for f in st['frames']:
-        if title(f).replace(' ', '') != f['title'].replace(' ', ''):
-            flag('titles', (title(f), f['title']))
-    if st['mode'] == 'two':
-        left, right = st['frames']
-        row = next((l for l in st['list'] if l['on']), None)
-        crumb = ''.join(ch(0, c) for c in range(2, min((i['x'] for i in st['icons'] if i['row'] == 0 and i['name'] != 'brand'), default=st['cols'])))
-        if not left['title'].startswith('Search ') and (left['title'] != st['crumb'] or st['crumb'] not in crumb):
-            flag('titles', (left['title'], st['crumb'], crumb))
-        if row and not (right['title'] == row['name'] or right['title'].endswith('…') and row['name'].startswith(right['title'][:-1].rstrip())):
-            flag('titles', (right['title'], row['name']))
+    # 2 and 3. Every cell of the screen has the background that belongs there
+    want = [[BG] * cols for _ in range(rows)]
+    def fill(x, y, w, h, c):
+        for r in range(y, y + h):
+            want[r][x:x + w] = [c] * w
+    on = next((l for l in st['list'] if l['on']), None)
+    if mode == 'notice':
+        fill(0, 0, cols, rows, DETAIL)
+    else:
+        for t in st['tabs']:
+            fill(t['x'], 0, t['w'], 1, TAB if t['id'] == st['tab'] else KINDS)
+        fill(0, 1, cols, 1, TAB); fill(0, 2, cols, rows - 4, DETAIL)
+        if mode == 'columns':
+            fill(0, 2, a, rows - 4, KINDS)
+            if st['split']:
+                fill(a, 2, b, rows - 4, ITEMS)
+            for l in st['kinds']:
+                if l['on']:
+                    fill(0, l['row'], a, 1, ITEMS if st['split'] else DETAIL)
+            if on:
+                fill(a, on['row'], b, on['h'], DETAIL)
+            # 4. One mark, in the column you move in
+            searching = st['filter'] is not None
+            here = dict(x=a, y=on['row'], h=on['h']) if on and (st['focus'] or searching) else dict(x=0, y=next(l['row'] for l in st['kinds'] if l['on']), h=1) if not st['focus'] and not searching else None
+            if st.get('cursor') != here:
+                flag('one mark, where you move', (st.get('cursor'), here))
+            if here:
+                fill(here['x'], here['y'], 1, here['h'], MARK)
+            for g in st.get('badges') or []:
+                fill(g['x'], g['y'], g['w'], 1, AGENTS[g['tool']][2])
+        fill(area['x'], area['y'], area['w'], area['h'], ITEMS)
+    for r in range(rows):
+        got = [x and x[3] for x in sc.g[r][:cols]]
+        if got != want[r]:
+            c = next(c for c in range(cols) if got[c] != want[r][c]); flag('every cell has its background', (r, c, got[c], want[r][c], sc.row_text(r)))
 
-    # 3. The background is filled in 3 places only
-    row = next((l for l in st['list'] if l['on']), None)
-    for p in st['paint']:
-        k, f = p['kind'], st['frames']
-        body = f and [dict(x=b['x'] + 2, y=b['y'] + 1, w=b['w'] - 4, h=b['h'] - 2) for b in f]
-        fits = lambda area: area['x'] <= p['x'] and p['x'] + p['w'] <= area['x'] + area['w'] and area['y'] <= p['y'] and p['y'] + p['h'] <= area['y'] + area['h']
-        fine = {'tab': p['y'] == 1 and p['h'] == 1 and any(t['open'] and (t['x'], t['w']) == (p['x'], p['w']) for t in st['tabs']),
-                'row': st['mode'] == 'two' and row is not None and p['y'] == row['row'] and p['h'] == 1 and fits(body[0]),
-                'badge': st['mode'] == 'two' and p['h'] == 1 and fits(body[1]),
-                'bean': (p['w'], p['h']) == (18, 8) and (st['mode'] == 'notice' or st['mode'] == 'two' and fits(body[1]))}[k]
-        if not fine:
-            flag('background in 3 places only', p)
-    if sum(p['kind'] == 'row' for p in st['paint']) != (st['mode'] == 'two' and row is not None and colors == 256) or sum(p['kind'] in ('tab', 'bean') for p in st['paint']) > 2:
-        flag('background in 3 places only', st['paint'])
-    homes = {(r, c): p for p in reversed(st['paint']) for r in range(p['y'], p['y'] + p['h']) for c in range(p['x'], p['x'] + p['w'])}
-    declared, own = {(i['row'], i['x']) for i in st['icons']}, {v for v in inks.values() if v}
+    # 6. Every word can be read, in the colours of the design. The one exception is white on the colour of opencode
+    declared = {}
+    for i in st['icons']:
+        for k in range(i['n'] if i['name'] == 'meter' else 1):
+            declared[i['row'], i['x'] + k * i.get('step', 1)] = i
+    pairs, warm = {}, {}
     for r, cells in enumerate(sc.g):
         for c, x in enumerate(cells):
-            if x is None:
+            if x is None or x[0] in (' ', ''):
                 continue
-            if x[1] == 1 and x[0] == ' ' and x[3] is None and x[4] is None and not x[7]:
-                continue                                                   # a plain blank breaks no rule below
-            home = homes.get((r, c))
-            if x[3] and not home:
-                flag('background in 3 places only', (r, c, x))
-            if x[7] and not (row and r == row['row'] and row['x'] < c < row['x'] + row['w']):
-                flag('reverse video on the selected row only', (r, c, x))
-            # 4. Colours of the tools and of the interface never mix
-            used = {n for n in (x[3], x[4]) if n is not None}
-            if colors == 0 and used:
-                flag('NO_COLOR has no colour', (r, c, x))
-            if colors == 16 and x[4] is not None and not (home and home['kind'] == 'bean') and x[4] not in own:
-                flag('no other colour', (r, c, x))
-            if colors == 256 and used:
-                of_tool = home and (home['kind'] == 'badge' or home['kind'] == 'tab' and x[3] != fill)
-                if of_tool and not (x[3] in TOOL_FILLS and x[4] in (16, 231)) or not of_tool and used & TOOL_FILLS:
-                    flag('tool colours for tools only', (r, c, x))
-                allowed = SPRITE if home and home['kind'] == 'bean' else {fill, front, second} if home and not of_tool else {*TOOL_FILLS, 16, 231} if of_tool else own
-                if used - allowed:
-                    flag('no other colour', (r, c, x, home))
-            # 5. A sign has 2 cells to itself, so a font that draws it wider hides nothing
-            if x[0] in SIGNS and x[1] == 1 and not blank(r, c + 1) and not (st['ascii']):
-                flag('signs have room', (r, c, sc.row_text(r)))
-            if not x[0].isascii() and (not GONE.isdisjoint(x[0]) or private(x[0]) and (r, c) not in declared):
-                flag('only the ten icons', (r, c, x))
-    # 5. An icon has 3 cells to itself: with the font that draws it widest (1.63 cells) and in a terminal that counts it as 2 cells there is still a blank before the words
+            pairs.setdefault((x[4], x[3]), (r, c))
+            if x[7] or x[6]:
+                flag('no other colour', ('faint or reversed', r, c))
+            if x[4] in (words['secret'], words['attention']):
+                warm.setdefault((r, x[4]), c)
+            if not x[0].isascii() and (not GONE.isdisjoint(x[0]) or (private(x[0]) or x[0] in '●○▲✦') and (r, c) not in declared) and st['mode'] != 'reader':
+                flag('only the known symbols', (r, c, x))
+    fills = {TAB: TAB_WORDS, **{v[2]: v[3] for v in AGENTS.values()}}
+    for (ink, under), where in pairs.items():
+        if not (ink in words.values() if under in (BG, KINDS, ITEMS, DETAIL) else ink == fills.get(under)):
+            flag('no other colour', (ink, under, where))
+        elif contrast(ink, under) < (4.3 if under == AGENTS['opencode'][2] else 4.5):
+            flag('every word can be read', (ink, under, where))
+    # 5. The colour of a warning never comes without its sign
+    for (r, ink), c in warm.items():
+        name = 'secret' if ink == words['secret'] else 'attention'
+        if not any(i['row'] == r and i['name'] == name for i in st['icons']):
+            flag('warnings never by colour alone', (name, sc.row_text(r)))
+    # 11. A symbol has 3 cells to itself, whatever the font and the terminal make of it
     n = ('nerd', 'plain', 'ascii').index(st['set'])
     for i in st['icons']:
-        r, c = i['row'], i['x']
-        if not ICONS[i['name']][n] or ch(r, c) != ICONS[i['name']][n]:
-            flag('only the ten icons', (i, ch(r, c)))
-        if any(not blank(r, k) or at(r, k) and (at(r, k)[3] is not None or at(r, k)[7]) for k in range(c + max(1, at(r, c)[1] if at(r, c) else 1), c + 3)) or not blank(r, c - 1):
-            flag('icons have room', (i, sc.row_text(r)))
-        if at(r, c) and (at(r, c + at(r, c)[1]) or [])[3:] != at(r, c)[3:]:  # kitty and WezTerm draw an icon in full size only in front of a blank printed in the same style
-            flag('icons have room', ('no blank printed with it', i))
-        if colors and at(r, c) and at(r, c)[4] != inks[ICON_INK.get(i['name'], 'quiet')]:
-            flag('an icon keeps its colour', (i, at(r, c)))
-    # A row of the list has the cursor and a mark at most: categories have no icon of their own
-    for l in st['list']:
-        here = [(i['x'] - l['x'], i['name']) for i in st['icons'] if i['row'] == l['row'] and l['x'] <= i['x'] < l['x'] + l['w']]
-        if any((x, name) != (0, 'cursor') and (x != 3 or name not in ('off', 'secret', 'attention')) for x, name in here) or ((0, 'cursor') in here) != l['on']:
-            flag('rows have the cursor and a mark only', (l, here))
-    # 6. The colour of a warning comes with its key or its triangle, so nobody has to see the colour
-    if colors:
-        for r in range(st['rows']):
-            for ink, mark in ((inks['secret'], 'secret'), (inks['attention'], 'attention')):
-                cells = [c for c in range(st['cols']) if at(r, c) and at(r, c)[4] == ink and not (colors == 16 and (homes.get((r, c)) or {}).get('kind') == 'bean')]  # with 16 colours the bean itself has yellow in its mop
-                if cells and not any(i['row'] == r and i['name'] == mark for i in st['icons']):
-                    flag('warnings never by colour alone', sc.row_text(r))
-    # 7. Names start in one column, selected or not, and are what the row says it is
-    for l in st['list']:
-        seen = ''.join(ch(l['row'], c) for c in range(l['nameX'], l['x'] + l['w'])).split('  ')[0].strip()
-        if l['nameX'] != st['list'][0]['nameX'] or not (seen.startswith(l['name'][:4]) or l['name'].startswith(seen[:1])):
-            flag('names in one column', (l, seen))
+        r, c, name = i['row'], i['x'], i['name']
+        if name == 'meter':
+            size, step = i['n'], i['step']
+            if (size, step) != ((7, 2) if n == 0 else (5, 2) if n == 1 and st['ambiguous'] != 1 else (10, 1)) or [ch(r, c + k * step) for k in range(size)] != [SYMBOLS['bean'][n]] * i['full'] + [SYMBOLS['off'][n] if n < 2 else '-'] * (size - i['full']):
+                flag('meters', (i, sc.row_text(r)))
+            end = c + size * step + 8                                      # 7 cells for the size, which ends in the same place on every row
+            if blank(r, end - 1) or not blank(r, end) or not blank(r, c + size * step):
+                flag('meters', ('the size', i, sc.row_text(r)))
+            continue
+        ink = i.get('plain') and TAB_WORDS or words[SYMBOLS[name][3]]
+        if SYMBOLS[name][n] and (ch(r, c) != SYMBOLS[name][n] or at(r, c)[4] != ink) or not SYMBOLS[name][n] and not blank(r, c):
+            flag('only the known symbols', (i, ch(r, c), at(r, c)))
+        if any(not blank(r, k) for k in range(c + 1, c + 3)) or not blank(r, c - 1):
+            flag('symbols have room', (i, sc.row_text(r)))
+        if SYMBOLS[name][n] and at(r, c + at(r, c)[1])[2:] != at(r, c)[2:]:  # kitty and WezTerm draw a symbol in full size only in front of a blank printed in the same style
+            flag('symbols have room', ('no blank printed with it', i))
+    if mode == 'notice':
+        return
+    # 12. The same things stand in the same cells
+    icons = {(i['row'], i['x']): i['name'] for i in st['icons']}
+    def row(l, x0, end, right):
+        """One row of a list: the symbol, the name and what is at the right end."""
+        got, name = said(l['row'], x0 + 5, end), re.sub(r'\s+', ' ', l['name'])
+        shown = got[:len(got) - len(right)].rstrip() if right else got
+        if l['nameX'] != x0 + 5 or not (shown == name or shown.endswith('…') and name.startswith(shown[:-1].rstrip())) or right and not got.endswith(right):
+            flag('names in one column', (l, got))
+        sign = l['mark'] or l.get('state')
+        if icons.get((l['row'], x0 + 2)) != sign or not sign and any(not blank(l['row'], c) for c in range(x0 + 1, x0 + 5)) or not blank(l['row'], x0):
+            flag('names in one column', ('its symbol', l, sc.row_text(l['row'])))
+        first = next(c for c in range(x0 + 5, end) if not blank(l['row'], c)) if got else x0 + 5
+        if bool(at(l['row'], first)[5]) != l['on']:
+            flag('the selected row is bold', (l, sc.row_text(l['row'])))
+        if right and (blank(l['row'], end - 1) and st['ambiguous'] == sc.amb or not blank(l['row'], end)):
+            flag('names in one column', ('right end', l, sc.row_text(l['row'])))
+    if mode == 'columns':
+        for l in st['kinds']:
+            row(l, 0, a - 2, l['count'] or '')
+        for l in st['list']:
+            row(l, a, a + b - 2, l['right'] or '')
+        for h in st['heads']:
+            x0 = 0 if h['x'] < a else a
+            if h['x'] != x0 + 2 or not said(h['row'], x0 + 2, (a if x0 == 0 else a + b) - 2).startswith(h['text'][:20]):
+                flag('names in one column', ('heading', h, sc.row_text(h['row'])))
+        text = st['detail']['x'] + 3
+        for f in st['facts']:
+            if f['x'] != st['facts'][0]['x'] or f['x'] < text + 13 or blank(f['row'], f['x']) or not blank(f['row'], f['x'] - 1) or not said(f['row'], text, f['x']).startswith(f['label']):
+                flag('values in one column', (f, sc.row_text(f['row'])))
+        if any(not blank(r, c) for r in range(2, rows - 2) for c in (st['detail']['x'], st['detail']['x'] + 1, st['detail']['x'] + 2, cols - 1, cols - 2, cols - 3) if r < area['y']):
+            flag('names in one column', 'the margins of the third column')
+        if st['kind'] in STATEFUL and st['page'] == f'{st["tab"]}:{st["kind"]}' and st['kind'] != 'plugins':
+            for l in st['list']:
+                sayer = l['id'].startswith('find:') or l['mark'] or l['state'] or 'cap' in l['id'] or l['dim'] or 'not ' in (l['facts'] or '') + (l['note'] or '')
+                if not sayer:
+                    flag('names in one column', ('neither on nor off', l))
+    # 13. Beside the bean there is what it says, and nothing else ever
+    s, x, y = st['speech'], area['x'] + 3, area['y'] + (high - 3 >> 1)
+    lines = [said(r, x + 13, cols) for r in range(y, y + 3)]
+    if (s['x'], s['y']) != (x + 13, y) or lines[0] != s['say'] or ' '.join(l for l in lines[1:] if l) != s['more'] or not s['say']:
+        flag('only the bean and its words', (s, lines))
+    if any(not blank(r, c) and not (y <= r < y + 3 and (c >= x + 13 or (r, c) == (y, x + 10) and s['icon'])) for r in range(area['y'], area['y'] + high) for c in range(area['x'], cols)):
+        flag('only the bean and its words', [sc.row_text(r) for r in range(area['y'], area['y'] + high)])
+    row_ = on or (next((l for l in st['kinds'] if l['on']), None) if st['filter'] is None else None)
+    if mode == 'columns' and row_ and row_['mark'] and s['say'] not in ('New colors!', 'Fresh!', 'Almost fresh!', 'One moment.', 'Looking for something?') and st['kind'] != 'mac' and not (s['say'], s['more']) == SPOKEN[row_['mark']]:
+        flag('only the bean and its words', ('beside a row with a mark', row_, s))
+    if s['mood'] not in ('secret', 'attention', 'tidy') or s['icon'] in ('secret', 'attention') and s['mood'] != s['icon']:
+        flag('only the bean and its words', ('its face', s))
+    # 15. The picture is where the bean belongs, and nothing is printed over it while it stays
+    pic = sc.picture
+    if bool(pic) != bool(st['images']) or bool(pic) != bool(st['picture']):
+        flag('the picture of the bean', (pic, st['images'], st['picture']))
+    elif pic:
+        if (pic['row'], pic['col']) != (y, x) or 'c' in pic['keys'] or ('r' in pic['keys']) == bool(st['cell']) or pic['keys'].get('C') != '1':
+            flag('the picture of the bean', pic)
+        if pic.setdefault('theme', st['theme']) != st['theme']:                # another background behind it: the picture stays, and text under it does not cut it out
+            pic['theme'], pic['frame'] = st['theme'], sc.fid
+        if any(at(r, c)[2] > pic['frame'] for r in range(y, y + 3) for c in range(x, x + 9)):
+            flag('the picture of the bean', ('printed over', pic))
+    # The tabs: every agent by its whole name, the open one bold. Then what this is and where it looks
+    end = 0
+    for t in st['tabs']:
+        name = TAB_NAMES[t['id']]
+        if t['x'] <= end - 1 or said(0, t['x'] + 1 + (3 if t['mark'] else 0), t['x'] + t['w']) != name or bool(at(0, t['x'] + 1 + (3 if t['mark'] else 0))[5]) != t['open'] or icons.get((0, t['x'] + 1)) != t['mark'] or t['open'] != (t['id'] == st['tab']):
+            flag('tabs', (t, sc.row_text(0)))
+        end = t['x'] + t['w']
+    rest = said(0, end, cols).strip()
+    if not rest.endswith(st['scopeText']) or st['scopeText'].endswith('…') and 'mamemop' in rest or any(not blank(1, c) for c in range(cols)) or not blank(0, cols - 1):
+        flag('tabs', rest)
     # 8. The last row is the footer, and all of its keys are readable
-    foot = sc.row_text(st['rows'] - 1)
+    foot = sc.row_text(rows - 1)
     for k in st['foot']:
         if k['label'] not in foot:
             flag('footer', (k, foot))
     if st.get('footCut') or not st['foot'] or st['foot'][-1]['label'] != 'quit' and not st['typing']:
         flag('footer', foot)
-    # 9. The frame you move in has the colour the theme has for it, and the other one is faint
-    if colors:
-        for f in st['frames']:
-            x = at(f['y'] + 1, f['x'])
-            if x and (x[4], x[6]) != ((inks['here'], False) if f['here'] else (inks['line'], True)):
-                flag('the frame you move in stands out', (st['theme'], f, x))
-    # 10. After t the row of the tabs says which theme this is, to the right of the last tab. Nothing else there
-    last = max((t['x'] + t['w'] for t in st['tabs']), default=0)
-    if st['mode'] != 'notice' and st['said'] and (st['said']['x'] <= last or st['theme'] not in ''.join(ch(1, c) for c in range(st['said']['x'], st['cols']))) or not st['said'] and any(not blank(1, c) for c in range(last, st['cols'])) and st['mode'] != 'notice':
-        flag('the new theme has its name', sc.row_text(1))
+    # The row above it has where you are in a list that does not fit, and nothing else
+    if re.sub(r'\s+', ' ', sc.row_text(rows - 2)).strip() != ' '.join(p for p in ((st.get('kindPosition') or '', st['position'] or '') if mode == 'columns' else ()) if p):
+        flag('footer', ('the row above it', sc.row_text(rows - 2)))
 
 
-RULES = ['every row fits', 'number of frames', 'frames are whole', 'titles', 'background in 3 places only', 'reverse video on the selected row only', 'NO_COLOR has no colour', 'no other colour', 'tool colours for tools only',
-         'signs have room', 'only the ten icons', 'icons have room', 'an icon keeps its colour', 'rows have the cursor and a mark only', 'warnings never by colour alone', 'names in one column', 'footer', 'the frame you move in stands out', 'the new theme has its name']
-MORE_RULES = ['notice', 'frames never move', 'what a row says is shown whole', 'keys that work']
+TAB_NAMES = {'all': 'All', 'claude-code': 'Claude Code', 'codex': 'Codex', 'pi': 'pi', 'opencode': 'opencode', 'antigravity': 'Antigravity', 'cursor': 'Cursor'}
+RULES = ['every row fits', 'columns never move', 'every cell has its background', 'one mark, where you move', 'no other colour', 'every word can be read', 'only the known symbols', 'warnings never by colour alone', 'meters', 'symbols have room',
+         'names in one column', 'the selected row is bold', 'values in one column', 'only the bean and its words', 'the picture of the bean', 'tabs', 'footer']
+MORE_RULES = ['notice', 'what a row says is shown whole', 'keys that work', 'rows keep their height']
 
 
 # ───────────────────────── secrets ─────────────────────────
@@ -431,8 +492,8 @@ SANDBOX = f'(version 1)(allow default)(deny file-write* (subpath "{HOME}"))'
 
 
 class App:
-    def __init__(self, cols, rows, args=(), env=None, home=None, tmpdir=None, secrets=None, cwd=None, command=('tui',), stdin=None, ambiguous=None):
-        """ambiguous: 1 or 2 answers the app's question how wide "─" is, as a real terminal does. None never answers, like a terminal that cannot."""
+    def __init__(self, cols, rows, args=(), env=None, home=None, tmpdir=None, secrets=None, cwd=None, command=('tui',), stdin=None, ambiguous=None, images=False):
+        """ambiguous: 1 or 2 answers the app's question how wide "─" is, as a real terminal does. None never answers, like a terminal that cannot. images: says it can show images too, and how large a cell is."""
         self.m, self.s = pty.openpty()
         self.winsize(cols, rows)
         self.base = termios.tcgetattr(self.s)
@@ -447,7 +508,7 @@ class App:
         self.bad, self.screens, self.summaries = {}, {}, {}
         self.states = bytearray()  # all the app ever told the tests about itself
         self.secrets = secrets if secrets is not None else REAL
-        e = {**CLEAN_ENV, 'TERM': 'xterm-256color', 'PATH': SHIM + ':' + os.environ['PATH'], 'TMPDIR': tmpdir or REAL_TMP, 'MAMEMOP_TUI_STATE_FD': str(sw), **(env or {})}
+        e = {**CLEAN_ENV, 'TERM': 'xterm-256color', 'COLORTERM': 'truecolor', 'PATH': SHIM + ':' + os.environ['PATH'], 'TMPDIR': tmpdir or REAL_TMP, 'MAMEMOP_TUI_STATE_FD': str(sw), **(env or {})}
         cmd = ['node', CLI, *command, *args]
         if home:
             e['HOME'] = home
@@ -455,8 +516,7 @@ class App:
             e.setdefault('XDG_CONFIG_HOME', os.path.join(TMP, 'no-config'))  # a theme saved on this Mac must not change what is tested
             if DARWIN:
                 cmd = ['sandbox-exec', '-p', SANDBOX, *cmd]
-        self.colors = 0 if 'NO_COLOR' in e or '--no-color' in args else 16 if e['TERM'] == 'xterm' else 256
-        self.geo = {}  # where the frames of each kind of screen are, which never changes
+        self.high = {}  # how high the rows of each list are, which a search does not change
         self.ascii = not re.search('utf-?8', e.get('LC_ALL') or e.get('LC_CTYPE') or e.get('LANG') or 'utf-8', re.I)
         self.t0 = time.perf_counter()
         self.p = subprocess.Popen(cmd, stdin=self.s if stdin is None else stdin, stdout=self.s, stderr=self.s, env=e, cwd=cwd or TMP, pass_fds=[sw], start_new_session=True)
@@ -464,7 +524,7 @@ class App:
         if ambiguous:
             self.wait()
             assert b'\x1b[6n' in self.raw, 'the app did not ask'
-            self.key(f'\x1b[1;{ambiguous + 1}R'.encode())
+            self.key((CELL_REPLY + IMAGES_REPLY if images else b'') + f'\x1b[1;{ambiguous + 1}R'.encode())
 
     def winsize(self, cols, rows):
         fcntl.ioctl(self.m, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
@@ -533,22 +593,27 @@ class App:
         raise RuntimeError(f'{want} not found on {self.st["page"]}')
 
     def goto_first(self):
-        while self.st['index'] > 0:
-            self.key(PGUP)
+        last = None
+        while self.st['sel'] != last:
+            last = self.st['sel']; self.key(PGUP)
+        return self
+
+    def column(self):
+        """The first column, from anywhere: out of a file, a dialog, a search or a list."""
+        while not self.st['page'].endswith(':'):
+            self.key(LEFT)
         return self
 
     def home(self):
-        """The first row of the first page, from anywhere."""
+        """The first row of the first column on the tab All, from anywhere."""
+        self.column()
         while self.st['page'] != 'all:':
-            page = self.st['page']
-            self.key(LEFT)
-            if self.st['page'] == page:
-                self.key(BACKTAB)
+            self.key(BACKTAB)
         return self.goto_first()
 
     def tab(self, tool):
         """The page of one tool, or the same list of that tool."""
-        while next(t['id'] for t in self.st['tabs'] if t['open']) != tool:
+        while self.st['tab'] != tool:
             self.key(TAB)
         return self
 
@@ -557,46 +622,70 @@ class App:
             self.goto(i).key(ENTER)
         return self
 
+    def find(self, id_):
+        """What is worth a look: the row with this finding, from anywhere on the tab All."""
+        return self.home().open('look').goto(id_)
+
     def text(self):
         return self.P.text()
 
-    def region(self, box):
-        """What is inside one frame, row by row, without its walls."""
-        cells = lambda r: [' ' if c is None else c[0] for c in self.P.g[r]]
-        return [''.join(cells(r)[box['x'] + 2:box['x'] + box['w'] - 2]).rstrip() for r in range(box['y'] + 1, box['y'] + box['h'] - 1)]
+    def region(self, x, y, w, h):
+        """What is in one part of the screen, row by row."""
+        return [''.join(' ' if c is None else c[0] for c in self.P.g[r][x:x + w]).rstrip() for r in range(y, y + h)]
+
+    def regions(self):
+        """The columns, the row above them, and what the bean says."""
+        st, w, high = self.st, self.st['widths'], self.st['rows'] - 5
+        if st['mode'] == 'notice':
+            return [self.region(0, 0, st['cols'], st['rows'])]
+        area = st['area']
+        full = [self.region(0, 2, w['kinds'], 1 + high), self.region(w['kinds'], 2, w['items'], 1 + high)] if st['mode'] == 'columns' else []
+        return [*full, self.region(**st['detail']), self.region(area['x'] + 3, area['y'], area['w'] - 3, area['h']), self.region(0, 2, st['cols'], 1)]
 
     def left(self):
-        return '\n'.join(self.region(self.st['frames'][0]))
+        """The column you move in."""
+        return '\n'.join(self.regions()[self.st['focus']])
 
     def right(self):
-        return '\n'.join(self.region(self.st['frames'][-1]))
+        return '\n'.join(self.region(**self.st['detail']))
 
     def pane(self):
         """What the screen says about the selected row, as one line."""
         return re.sub(r'\s+', ' ', self.right())
 
+    def bean(self):
+        """What the bean says."""
+        return f'{self.st["speech"]["say"]} {self.st["speech"]["more"]}'
+
     def says(self, words):
-        """Whether one of the frames says this, wherever its lines are broken."""
+        """Whether one part of the screen says this, wherever its lines are broken."""
         glued = lambda t: re.sub(r'\s', '', t)
-        return any(glued(words) in glued(''.join(self.region(f))) for f in self.st['frames'])
+        return any(glued(words) in glued(''.join(r)) for r in self.regions())
 
     def rows(self):
-        """The rows of the list as they are on the screen: {id: (name, what stands beside it, mark)}."""
+        """The rows of the column you move in: {id: (name, what is known about it, mark)}. In a long list only the name is on the screen, and the rest stands beside it."""
+        if not self.st['focus'] and self.st['filter'] is None:
+            return {l['id']: (l['name'], l['count'] or '', l['mark']) for l in self.st['kinds']}
         return {l['id']: (l['name'], re.sub(r'\s+', ' ', ' '.join(x for x in (l['facts'], l['note']) if x)), l['mark']) for l in self.st['list']}
 
-    def all_rows(self):
+    def states_(self):
+        """{id: 'on', 'off' or None} of the rows of the second column."""
+        return {l['id']: l['state'] for l in self.st['list']}
+
+    def all_rows(self, of=None):
         """The same for the whole list, which can be longer than the screen."""
+        of = of or self.rows
         self.goto_first()
-        out, last = dict(self.rows()), None
+        out, last = dict(of()), None
         while self.st['sel'] != last:
             last = self.st['sel']
-            self.key(PGDN); out.update(self.rows())
+            self.key(PGDN); out.update(of())
         self.goto_first()
         return out
 
     def heads(self):
-        """The headings in the list."""
-        return [m[1].strip() for l in self.region(self.st['frames'][0]) if (m := re.match(r'^ {0,3}(?:[^\w\s] {1,3})?(\S.*?) [─╌-]{2,}$', l))]
+        """The headings in the column you move in."""
+        return [h['text'] for h in self.st['heads'] if (h['x'] >= self.st['widths']['kinds']) == bool(self.st['focus'])]
 
     def keys_shown(self):
         return [f'{k["key"]} {k["label"]}' for k in self.st['foot']]
@@ -610,17 +699,20 @@ class App:
         if st['small'] != (st['cols'] < MIN_SIZE[0] or st['rows'] < MIN_SIZE[1]):
             self.flag('notice', f'small is {st["small"]} at {st["cols"]}x{st["rows"]}')
         for sc in self.scr.values():
-            check_candy_bean(st, sc, self.flag, self.colors)
+            check_columns(st, sc, self.flag)
         if st['small']:
             return self.check_notice()
         self.screens[self.text()] = (st['page'], st['sel'] or '')
-        shape = [(f['x'], f['y'], f['w'], f['h']) for f in st['frames']]
-        if self.geo.setdefault((st['mode'], st['cols'], st['rows']), shape) != shape:
-            self.flag('frames never move', shape)
+        if st['mode'] == 'columns' and st['split']:
+            list_ = (st['tab'], st['kind'], st['page'].partition(':')[2].rstrip('?') if st['focus'] else '', st['scope'], st['cols'], st['rows'])
+            if st['filter'] is None:
+                self.high[list_] = st['density']
+            elif st['focus'] and st['density'] and '?' in st['page'] and list_[2] and self.high.get(list_, st['density']) != st['density']:
+                self.flag('rows keep their height', (list_, self.high[list_], st['density']))
         if st.get('lost'):
             self.flag('what a row says is shown whole', (st['page'], st['sel'], self.right()))
         foot = [k['key'] for k in st['foot']]
-        if len(set(foot)) != len(foot) or 'Space' in foot or 'v' in foot or st['mode'] == 'two' and not st['typing'] and not {'/', 'p', '?', 'q'} <= set(foot):
+        if len(set(foot)) != len(foot) or 'Space' in foot or 'v' in foot or st['mode'] == 'columns' and not st['typing'] and not {'/', '?', 'q'} <= set(foot):
             self.flag('keys that work', foot)
 
     def check_notice(self):
@@ -628,13 +720,13 @@ class App:
         st, text = self.st, self.P.text()
         cols, rows = st['cols'], st['rows']
         self.screens[text] = ('notice', '')
-        said = re.sub(r'[\s│|◂<╭╮╰╯+─╌▄▀█-]+', ' ', text)
+        said = re.sub(r'\s+', ' ', text)
         if cols < 42 or rows < 11:
             good = said.strip() == f'Needs 110 x 24, now {cols} x {rows} q quit'
         else:
             head = 'taller' if cols >= MIN_SIZE[0] else 'wider' if rows >= MIN_SIZE[1] else 'bigger'
             want = ['mamemop', f'Please make this window {head}.', 'It opens by itself as soon as it fits.', f'Now {cols} x {rows}', 'Needed 110 x 24 or more', 'No room?', 'mamemop status', 'q quit']
-            good = all(w in said for w in want) and self.P.row_text(rows - 1) == '  q quit' and bool(st['bubble']) == (cols >= 64 and rows >= 14)
+            good = all(w in said for w in want) and self.P.row_text(rows - 1) == '  q quit'
         if not good or re.search('tidy|to check|Oops|Psst|worth|spot|[0-9] (?:keys?|tools?)', text):
             self.flag('notice', text)
 
@@ -663,6 +755,8 @@ class App:
         out = {f'{tag}: 0 overflows and 0 split characters in 3 width models ({self.P.frames} frames)': not any(s.overflow + s.split for s in self.scr.values())}
         broken = {r: b for r, b in self.bad.items()}
         out[f'{tag}: all {len(RULES)} rules of the look and {len(MORE_RULES)} of the layout hold on every screen{"  " + str({r: b[:2] for r, b in broken.items()})[:900] if broken else ""}'] = not broken and set(broken) <= {*RULES, *MORE_RULES}
+        sent, gone, left = self.raw.rfind(b'\x1b_Ga=T'), self.raw.rfind(b'\x1b_Ga=d'), self.raw.rfind(b'\x1b[?1049l')
+        out[f'{tag}: no image is left behind, and none is deleted that was never sent'] = (gone > sent and (left < 0 or gone < left) if self.p.poll() is not None else True) if sent >= 0 else gone < 0
         slow = statistics.median(self.lat or [0])
         out[f'{tag}: a key is answered in under 200 ms{"" if slow < 200 else f"  median {slow:.0f}"}'] = slow < 200
         hits = leaked(self.secrets, self.raw, self.states)
@@ -721,10 +815,11 @@ def real_scenario(cols, rows):
         a.ready()
         tabs = [t['id'] for t in a.st['tabs']]
         ok('starts on All, on this Mac', (a.st['page'], a.st['sel'], a.st['scope']) == ('all:', 'mac', 'global'), a.st)
-        ok('a tab for All and one for each tool that is here', tabs[0] == 'all' and len(tabs) == len(set(tabs)) and set(tabs[1:]) <= set(TOOLS), tabs)
+        ok('a tab for All and one for each tool that is here', tabs[0] == 'all' and len(tabs) == len(set(tabs)) and set(tabs[1:]) <= set(AGENTS), tabs)
         before = a.text()
-        a.type('jkhlgGbvy123 ')
-        ok('vim, number, Space and v keys do nothing', a.text() == before)
+        a.type('hlgGbvy123 ')
+        ok('number, Space and other keys do nothing', a.text() == before)
+        a.key(b'j'); ok('j is another Down, and k another Up', a.st['sel'] != 'mac' and a.key(b'k').text() == before)
         for _ in tabs:
             a.key(TAB)
         ok('Tab goes through every tool and back to All', a.text() == before)
@@ -758,7 +853,7 @@ def real_scenario(cols, rows):
             a.type('/' + name).key(ENTER)
             ok('search inside a list finds it', a.st['sel'].endswith('/' + name) and a.st['page'] == 'all:skills?' and 'Esc clear' in a.keys_shown(), a.st)
             listed = a.text(); a.key(ENTER); first = a.text()
-            ok('Enter reads its file over the whole width', a.st['mode'] == 'reader' and len(a.st['frames']) == 1 and a.st['frames'][0]['w'] == cols, a.st['page'])
+            ok('Enter reads its file over the whole width', a.st['mode'] == 'reader' and a.st['detail']['w'] == cols, a.st['page'])
             if has_jp:
                 ok('non-ASCII text is shown', len(JP.findall(first)) > 20)
             if a.st['lines'] > rows:
@@ -774,23 +869,24 @@ def real_scenario(cols, rows):
             a.key(ESC); ok('and then clears it, with the same row selected', a.st['page'] == 'all:skills' and a.st['sel'].endswith('/' + name) and a.st['items'] == total, a.st)
         else:
             out[f'{cols}x{rows}: SKIP long SKILL.md (none installed)'] = None
-        a.key(LEFT); ok('Left then leaves the page', (a.st['page'], a.st['sel']) == ('all:', 'cat:skills'), a.st)
+        a.key(LEFT); ok('Left then leads back to the first column', (a.st['page'], a.st['sel']) == ('all:', 'cat:skills'), a.st)
 
         if WORKTREE_JP:
             a.open('cat:worktrees').goto('wt:' + WORKTREE_JP[0]); ok('a non-ASCII worktree is named in full', a.says(WORKTREE_JP[1]))
         seen = 0
-        for tab in tabs:  # every row of every list, and one level below the first and the last of each
+        for tab in tabs:  # every row of every list, and the file of the first one
             a.home().tab(tab)
-            for want in [r for r in a.all_rows() if r.startswith(('cat:', 'cap:'))]:
+            for want in list(a.all_rows()):
                 a.goto_first().goto(want)
-                if a.key(ENTER).st['mode'] == 'reader' or a.st['page'].endswith(':'):
-                    a.key(LEFT) if a.st['mode'] == 'reader' else None
+                if '→ column' not in a.keys_shown():
                     continue
-                last = None
+                a.key(ENTER); last = None
                 while a.st['sel'] != last:
                     last = a.st['sel']; seen += 1; a.key(DOWN)
-                a.key(ENTER).key(LEFT) if a.st['items'] else None
-                a.home().tab(tab) if a.st['page'] != f'{tab}:' else None
+                a.goto_first()
+                if 'Enter read' in a.keys_shown():
+                    a.key(ENTER).key(LEFT)
+                a.key(LEFT)
         ok(f'every list was walked ({seen} rows)', seen > 0)
         ok('q exits 0', a.finish() == 0)
         out[f'{cols}x{rows}: key to frame: median {statistics.median(a.lat):.0f} ms, slowest {max(a.lat):.0f} ms (under 500)'] = max(a.lat) < 500
@@ -848,11 +944,11 @@ def real_upgrades(cols, rows):
 
         # scope
         a.key(b'p')
-        ok('p shows this project and says so', a.st['scope'] == 'repo' and re.search(rf'This project: {re.escape(name[:12])}', a.P.row_text(0)) and 'p all Mac' in foot(), a.text()); snapshot(a, '2-top-this-project')
-        ok('and lists only what belongs to it', not any(i.startswith('find:') and '~/.' in i for i in a.all_rows()), a.text())
+        ok('p shows this project and says so', a.st['scope'] == 'repo' and re.search(rf'This project: {re.escape(name[:4])}', a.P.row_text(0)) and 'p all Mac' in foot(), a.text()); snapshot(a, '2-top-this-project')
+        ok('and lists only what belongs to it', 'look' not in a.rows() or not any('~/.' in i for i in a.open('look').all_rows()), a.text()); a.home()
         a.open('cat:files')
         ok('Config Files holds project files only', all(i.startswith('file:') and '~/.' not in i for i in a.all_rows()) if a.st['items'] else True, a.text())
-        a.key(b'p'); ok('p in a list stays on it', a.st['scope'] == 'global' and a.st['page'] == 'all:files', a.st['page'])
+        a.key(b'p'); ok('p keeps the kind', a.st['scope'] == 'global' and a.st['kind'] == 'files', a.st)
         a.home(); ok('and Left leads back to the same first screen', a.text() == before, a.text())
         a.key(b'p').open('cat:worktrees')
         ok('Worktrees holds only this project', a.st['items'] >= 1 and all(i.startswith('wt:') for i in a.all_rows()), a.text())
@@ -860,15 +956,15 @@ def real_upgrades(cols, rows):
 
         # search over everything
         a.type('/' + name[:12]).key(ENTER)
-        ok('searching everything finds the worktree of this project', a.st['page'] == 'all:?' and 'Worktrees' in a.heads() and f'Search all: {name[:12]}' in a.P.row_text(2), a.text()); snapshot(a, '3-search')
+        ok('searching everything finds the worktree of this project', a.st['page'] == 'all:?' and any(h['text'] == 'Worktrees' for h in a.st['heads']) and f'Search all: {name[:12]}' in a.P.row_text(2), a.text()); snapshot(a, '3-search')
         good = True
         for step in range(min(a.st['items'], 8)):
             sel, seen = a.st['sel'], a.text()
-            if {'Enter open', 'Enter read'} & set(a.keys_shown()):
+            if 'Enter read' in a.keys_shown():
                 a.key(ENTER); good &= a.text() != seen; a.key(LEFT if step % 2 else ESC)
             good &= a.text() == seen and a.st['sel'] == sel
             a.key(DOWN)
-        ok('every match opens, and Left or Esc returns to the same results', good)
+        ok('every file that matches opens, and Left or Esc returns to the same results', good)
         a.key(ESC); ok('Esc then clears the search', a.st['page'] == 'all:' and a.st['filter'] is None)
         a.goto_first().type('/zzqx').key(ENTER); ok('a search without matches says so', a.says('Nothing matches "zzqx"') and a.st['items'] == 0); a.key(ESC)
 
@@ -884,15 +980,15 @@ def real_upgrades(cols, rows):
         ok(f'all {len(listed)} worktrees agree with Git about work that is only here', listed and not wrong, wrong)
         tags = [t for _, t, m in listed.values() if m]
         ok('row tags are short and plain', all(re.fullmatch(r'(no online copy|\d+ not sent|\d+ unsaved)(?: · (?:\d+ commits?|\d+ unsaved|today|\d+(?:d|w|mo) ago))?', t) for t in tags), tags)
-        a.home(); found = [n for i, (n, _, _) in a.all_rows().items() if i == 'find:changes']
-        ok(f'one finding counts {len(risky)} projects', found == ([f'Work in {len(risky)} project{"s" * (len(risky) != 1)} exists only here'] if risky else []), found)
+        a.home(); found = [t for i, (_, t, _) in a.open('look').all_rows().items() if i == 'find:changes'] if 'look' in a.rows() else []
+        ok(f'one finding counts {len(risky)} projects', found == ([f'Git, {len(risky)} project{"s" * (len(risky) != 1)}'] if risky else []), found)
 
         # skills Claude Code does not have
         claude, shared = (set(os.listdir(p)) if os.path.isdir(p := os.path.join(HOME, d)) else set() for d in ('.claude/skills', '.agents/skills'))
         missing = sorted(n for n in shared - claude if os.path.exists(os.path.join(HOME, '.agents/skills', n, 'SKILL.md')))
         if missing and 'claude-code' in [t['id'] for t in a.st['tabs']]:
             a.home().tab('claude-code').open('cap:claude-code/skills')
-            text = a.left(); below, last = [], None
+            text = a.left(); below = []
             for id_ in a.all_rows():
                 a.goto_first().goto(id_)
                 if id_.startswith('skill:~/.agents/') and 'f fix' in a.keys_shown():
@@ -911,7 +1007,7 @@ def real_sizes(cols, rows):
         a.ready().keys(DOWN, ENTER, PGDN, ENTER, LEFT, LEFT)
         for c in ('files', 'memory', 'worktrees'):
             a.home().open('cat:' + c).keys(DOWN, ENTER, PGDN, PGUP, LEFT, PGDN)
-        a.home().keys(TAB, DOWN, DOWN, ENTER, LEFT, BACKTAB, b'?', ESC, b'p', b'/', b'e', ENTER, DOWN, ESC)
+        a.home().keys(TAB, DOWN, DOWN, ENTER, LEFT, BACKTAB, b't', b'?', ESC, b'p', b'/', b'e', ENTER, DOWN, ESC)
         code = a.finish(); v = a.verdicts(f'{cols}x{rows}')
         return {f'{cols}x{rows}: no width errors, layout rules hold, clean exit{"" if all(v.values()) else "  " + str([k for k in v if not v[k]])}': code == 0 and all(v.values())}, a.screens, a.summaries
 
@@ -933,10 +1029,10 @@ def too_small(cols, rows):
     tag = f'too small {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-small-{cols}-{rows}'))
     before, utf, first = fingerprint(home), {'LC_ALL': 'en_US.UTF-8'}, []
-    looks = [('one cell', {}, 1), ('two cells', {}, 2), ('width unknown', {}, None), ('NO_COLOR', {'NO_COLOR': '1'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None), ('Nerd Font', {'MAMEMOP_ICONS': 'nerd', 'MAMEMOP_THEME': 'arcade'}, 1)]
+    looks = [('one cell', {}, 1), ('two cells', {}, 2), ('width unknown', {}, None), ('outside UTF-8', {'LC_ALL': 'C'}, None), ('Nerd Font', {'MAMEMOP_ICONS': 'nerd', 'MAMEMOP_THEME': 'gray', 'MAMEMOP_BACKGROUND': 'light'}, 1)]
     for name, env, told in looks:
         t_ = name + ': '
-        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), env={**utf, **env}, ambiguous=told) as a:
+        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), env={**utf, **env}, ambiguous=told, images=name in ('one cell', 'two cells')) as a:
             a.ready(); t, was = a.text(), {k: v for k, v in a.st.items() if k != 'f'}; snapshot(a, 'small-' + name.replace(' ', '-'))
             first.append(a.first_ms)
             for k in (DOWN, ENTER, SPACE, b'f', b'y', ENTER, b'u', b'y', ESC, b't', b'r', TAB, BACKTAB, b'p', b'/', b'x', b'v', b'?', LEFT, RIGHT, UP, PGDN, PGUP, BKSP):
@@ -948,7 +1044,6 @@ def too_small(cols, rows):
             stop, want = (b'\x03', 130) if name == 'two cells' else (b'q', 0)
             code, raw = a.finish(stop), bytes(a.raw)
             ok(f'{t_}{stop!r} exits {want} and restores the terminal', code == want and termios.tcgetattr(a.s)[3] == a.base[3] and raw.rfind(b'\x1b[?1049l') > raw.rfind(b'\x1b[?1049h') >= 0 and raw.rfind(b'\x1b[?25h') > raw.rfind(b'\x1b[?25l'), code)
-            ok(t_ + 'colour only when allowed', not COLOR_SGR.search(raw) if name == 'NO_COLOR' else COLOR_SGR.search(raw) or cols < 42 or rows < 11)
             if name == 'outside UTF-8':
                 ok(t_ + 'no line or block characters', not re.search('[\u2500-\u25ff]', raw.decode()))
             ok(t_ + '0 banned words', not banned(a), banned(a))
@@ -963,7 +1058,7 @@ def too_small_live():
     tag = 'too small, live'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, 'mock-small-live'))
     before, config, big = contents(home), os.path.join(home, '.codex/config.toml'), (160, 45)
-    session = lambda size: App(*size, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), ambiguous=1)
+    session = lambda size: App(*size, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), ambiguous=1, images=True)
     state = lambda a: {k: v for k, v in a.st.items() if k != 'f'}
     KEPT = ('filter', 'typing', 'theme', 'scope', 'phase')
 
@@ -1004,25 +1099,23 @@ def too_small_live():
         a.ready().winsize(0, 0); os.kill(a.p.pid, signal.SIGWINCH)
         a.wait(lambda: a.st['cols'] != big[0], what='a frame without a size')
         ok('a terminal that does not say how large it is gets 110x24, not the notice', (a.st['cols'], a.st['rows'], a.st['small']) == (*MIN_SIZE, False), a.st)
-        ok('and works', a.key(DOWN).st['index'] == 1); a.finish()
+        ok('and works', a.key(DOWN).st['sel'] == 'look'); a.finish()
     return out, {}, {}
 
 
 def restore(how, want, command=('tui',), cols=MIN_SIZE[0], rows=MIN_SIZE[1]):
-    with App(cols, rows, command=command, env={'MAMEMOP_TUI_SIMULATE_CRASH': '1'} if how == 'crash' else None) as a:
+    with App(cols, rows, command=command, env={'MAMEMOP_TUI_SIMULATE_CRASH': '1'} if how == 'crash' else None, ambiguous=None if how == 'crash' else 1, images=True) as a:
         a.wait()
         raw_mode = not termios.tcgetattr(a.s)[3] & (termios.ECHO | termios.ICANON)
         code = a.finish(k={'q': b'q', 'Ctrl+C': b'\x03'}.get(how), sig=getattr(signal, how, None) if how.startswith('SIG') else None)
         raw = bytes(a.raw)
-        undone = all(raw.rfind(on) > raw.rfind(off) >= 0 for on, off in ((b'\x1b[?1049l', b'\x1b[?1049h'), (b'\x1b[?25h', b'\x1b[?25l'), (b'\x1b[?7h', b'\x1b[?7l')))
+        gone = how == 'crash' or 0 < raw.rfind(b'\x1b_Ga=T') < raw.rfind(b'\x1b_Ga=d') < raw.rfind(b'\x1b[?1049l')  # images belong to the screen that is left, so they go first
+        undone = gone and all(raw.rfind(on) > raw.rfind(off) >= 0 for on, off in ((b'\x1b[?1049l', b'\x1b[?1049h'), (b'\x1b[?1004l', b'\x1b[?1004h'), (b'\x1b[?25h', b'\x1b[?25l'), (b'\x1b[?7h', b'\x1b[?7l')))
         told = how != 'crash' or b'simulated crash' in raw[raw.rfind(b'\x1b[?1049l'):]
         tag = '' if (cols, rows) == MIN_SIZE else f' {cols}x{rows}'
         return {f'{" ".join(("mamemop", *command))}{tag}: terminal restored after {how} (exit {code})': raw_mode and undone and told and code == want and termios.tcgetattr(a.s)[3] == a.base[3]}, {}, {}
 
 
-ASK_BACKGROUND, ASK_IMAGES = b'\x1b]11;?\x1b\\', b'\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\'
-DARK_REPLY, LIGHT_REPLY = b'\x1b]11;rgb:1212/1818/1212\x1b\\', b'\x1b]11;rgb:fafa/fafa/fafa\x1b\\'
-IMAGES_REPLY, NO_IMAGES_REPLY, CURSOR_REPLY = b'\x1b_Gi=31;OK\x1b\\', b'\x1b_Gi=31;ENOTSUP:query for quiet jars\x1b\\', b'\x1b[1;2R'
 
 
 def terminal_replies(cols, rows):
@@ -1045,14 +1138,14 @@ def terminal_replies(cols, rows):
             a.wait(lambda: a.st['ready'] and (a.st['background'], a.st['images'], a.st['ambiguous']) == (*want, wide), 5, name)
             a.scr = {n: sc for n, sc in a.scr.items() if sc.amb == a.st['ambiguous']}; a.P = next(iter(a.scr.values())); a.check_frame()
             st = a.st
-            ok(f'{name}: {want[0]}, and nothing was taken for a key', (st['page'], st['mode'], st['index'], st['typing'], st['scope'], st['theme']) == ('all:', 'two', 0, False, 'global', 'bean'), st)
+            ok(f'{name}: {want[0]}, and nothing was taken for a key', (st['page'], st['mode'], st['focus'], st['typing'], st['scope'], st['theme']) == ('all:', 'columns', 0, False, 'global', 'green'), st)
             first.append(a.first_ms)
             a.key(b'/').key(b'j'); ok(f'{name}: the next keys arrive', a.st['typing'] and a.st['filter'] == 'j', a.st)
             ok(f'{name}: q exits 0', a.key(ESC).finish() == 0); out.update(a.verdicts(f'{tag}, {name}'))
             return a
 
     a = session('dark', [DARK_REPLY + IMAGES_REPLY + CURSOR_REPLY], ('dark', True))
-    ok('it asks for the background, images and the width once, in this order', a.raw.count(ASK_BACKGROUND) == a.raw.count(ASK_IMAGES) == a.raw.count(b'\x1b[6n') == 1 and a.raw.index(ASK_BACKGROUND) < a.raw.index(ASK_IMAGES) < a.raw.index(b'\x1b[6n'))
+    ok('it asks for the background, images and the width once, in this order', a.raw.count(ASK_BACKGROUND) == a.raw.count(ASK_IMAGES) == a.raw.count(b'\x1b[6n') == 1 and a.raw.index(ASK_BACKGROUND) < a.raw.index(ASK_IMAGES) < a.raw.index(b'\x1b[6n') and a.raw.count(ASK_CELL) == 1)
     session('light', [LIGHT_REPLY + NO_IMAGES_REPLY + CURSOR_REPLY], ('light', False))
     session('light with BEL and 2 digits', [b'\x1b]11;rgb:fa/fa/fa\x07' + CURSOR_REPLY], ('light', False))
     whole = LIGHT_REPLY + IMAGES_REPLY + CURSOR_REPLY
@@ -1069,7 +1162,7 @@ def terminal_replies(cols, rows):
     a = session('MAMEMOP_BACKGROUND=light', [CURSOR_REPLY], ('light', False), env={'MAMEMOP_BACKGROUND': 'light'})
     ok('MAMEMOP_BACKGROUND asks for no colour', ASK_BACKGROUND not in a.raw)
     a = session('in tmux', [LIGHT_REPLY + CURSOR_REPLY], ('light', False), env={'TMUX': 'x'})
-    ok('tmux is not asked about images', ASK_IMAGES not in a.raw)
+    ok('tmux is not asked about images, and gets none', ASK_IMAGES not in a.raw and b'\x1b_Ga=' not in a.raw)
     ok(f'first frame: median {statistics.median(first):.0f} ms, at most {max(first):.0f} ms (median under 500)', statistics.median(first) < 500)
 
     with App(cols, rows) as a:  # late, and between keys
@@ -1134,15 +1227,165 @@ def background_again(cols, rows):
     return out, {}, {}
 
 
-def colorless(cols, rows):
-    out = {}
-    for name, args, env in (('--no-color', ['--no-color'], None), ('NO_COLOR=1', [], {'NO_COLOR': '1'}), ('default', [], None)):
-        with App(cols, rows, args=args, env=env) as a:
-            a.ready().open('cat:skills').keys(DOWN, ENTER, LEFT, LEFT, TAB, DOWN, b'?', ESC)
-            code, n = a.finish(), len(COLOR_SGR.findall(bytes(a.raw)))
-            good = n > 0 if name == 'default' else n == 0 and b'\x1b[7m' in a.raw  # the selection stays visible without colour
-            v = a.verdicts(name)
-            out[f'{cols}x{rows} {name}: {n} colour codes{"" if all(v.values()) else "  " + str([k for k in v if not v[k]])}'] = good and code == 0 and all(v.values())
+def color_guard(cols, rows):
+    """Without 24-bit colour the screen does not open: two lines say why and what to do, and the terminal stays as it was."""
+    tag = f'colour needed {cols}x{rows}'; out, ok = checks(tag)
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-guard-{cols}'))
+    before = fingerprint(home)
+    WHY = {'depth': 'mamemop needs a terminal with 24-bit color, such as Ghostty, WezTerm, kitty or iTerm2.', 'off': 'mamemop needs color, and it is turned off here.'}
+    NONE = {'COLORTERM': ''}
+    for name, env, args, why in (('256 colours', NONE, [], 'depth'), ('16 colours', {**NONE, 'TERM': 'xterm'}, [], 'depth'), ('a terminal without a name', {**NONE, 'TERM': 'dumb'}, [], 'depth'), ('NO_COLOR', {'NO_COLOR': '1'}, [], 'off'), ('--no-color', {}, ['--no-color'], 'off'), ('--no-color and 256 colours', NONE, ['--no-color'], 'off')):
+        for command in (('tui',), ()) if not args else (('tui',),):
+            with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, env=env, args=args, command=command) as a:
+                code, raw = a.finish(k=None), bytes(a.raw)
+                want = (WHY[why] + '\r\nFor a short summary here, run: mamemop status\r\n').encode()
+                ok(f'{" ".join(("mamemop", *command, *args))} with {name}: exit {code}, two lines and nothing else', code == 1 and raw == want and not a.st and termios.tcgetattr(a.s) == a.base, raw[:300])
+    for name, env in (('COLORTERM=truecolor', {}), ('COLORTERM=24bit', {'COLORTERM': '24bit'}), ('Ghostty over ssh', {**NONE, 'TERM': 'xterm-ghostty'})):
+        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, env=env) as a:
+            a.ready(); ok(f'{name}: it opens', a.finish() == 0); out.update(a.verdicts(f'{tag}, {name}'))
+    ok('0 changes under HOME', fingerprint(home) == before)
+    return out, {}, {}
+
+
+def surfaces(cols, rows):
+    """Both themes on a dark and on a light terminal, on every tab: check_columns() looks at the background of every cell and at every pair of colours."""
+    tag = f'surfaces {cols}x{rows}'; out, ok = checks(tag)
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-surfaces-{cols}')); write(os.path.join(home, '.cursor/mcp.json'), json.dumps({'mcpServers': {'docs': {'command': 'npx'}}}))
+    for theme in ('green', 'gray'):
+        for background in ('dark', 'light'):
+            with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), args=['--theme', theme, '--background', background], ambiguous=1, images=True) as a:
+                a.ready(); places = set()
+                for t in a.st['tabs']:
+                    a.home().tab(t['id']); snapshot(a, f'surface-{theme}-{background}-{t["id"]}'); places.add(json.dumps([a.st['widths'], a.st['area']]))
+                    for id_ in a.all_rows():
+                        a.goto_first().goto(id_)
+                        if '→ column' in a.keys_shown():
+                            a.key(ENTER); places.add(json.dumps([a.st['widths'], a.st['area']])); a.key(LEFT)
+                a.home().open('cat:files').key(ENTER); places.add(json.dumps([a.st['widths'], a.st['area']])); a.key(b'?'); places.add(json.dumps([a.st['widths'], a.st['area']])); a.keys(ESC, LEFT)
+                a.home().open('look').goto('find:shortcut').key(b'f'); places.add(json.dumps([a.st['widths'], a.st['area']])); a.key(ESC)
+                ok(f'{theme}, {background}: every tab is there', [t['id'] for t in a.st['tabs']] == ['all', *TOOLS, 'cursor'], a.st['tabs'])
+                ok(f'{theme}, {background}: the columns and the bean never move', len(places) == 1, places)
+                ok(f'{theme}, {background}: it is what was asked for', (a.st['theme'], a.st['background']) == (theme, background))
+                a.finish(); out.update(a.verdicts(f'{tag}, {theme}, {background}'))
+    return out, {}, {}
+
+
+def bean_images(cols, rows):
+    """The picture: one at a time, sent only when the bean changes, gone before the screen is left, and never missed where a terminal cannot show it."""
+    tag = f'bean images {cols}x{rows}'; out, ok = checks(tag)
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-images-{cols}-{rows}'))
+    session = lambda **how: App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), **how)
+    ROUTE = [DOWN, ENTER, DOWN, DOWN, LEFT, DOWN, ENTER, LEFT, TAB, DOWN, BACKTAB, b'?', ESC, b'/', b'e', ESC]
+    with session(ambiguous=1, images=True) as a:
+        a.ready(); moods, was = [], a.P.sent
+        ok('one picture on the first screen', a.P.sent == 1 and a.P.picture and a.st['speech']['mood'] == 'secret', a.P.picture)
+        for k in ROUTE:
+            mood, n = a.st['speech']['mood'], a.P.sent
+            a.key(k); moods.append((a.P.sent - n, a.st['speech']['mood'] != mood))
+        ok('it is sent again when the face changes, and only then', all(sent == changed for sent, changed in moods) and any(c for _, c in moods), moods)
+        n = a.P.sent; a.key(LIGHT_REPLY); ok('and when the terminal turns light', a.P.sent == n + 1 and a.st['background'] == 'light', a.st)
+        n, gone = a.P.sent, a.P.deleted; a.resize(cols + 10, rows); ok('a new size deletes it first, and draws it again', a.P.deleted > gone and a.P.sent > n and a.P.picture, (a.P.sent, a.P.deleted))
+        a.resize(80, 24); ok('no picture on the notice', a.P.picture is None and not a.st['picture']); a.resize(cols, rows); ok('and it is back after it', a.P.picture is not None)
+        n = a.P.sent; a.key(b'\x1b[6;40;20t'); ok('cells of another size give a picture of another size', a.P.sent == n + 1 and a.P.picture['keys']['s'] == str(18 * (3 * 40 // 16)), a.P.picture)
+        a.finish(); out.update(a.verdicts(tag + ', shown'))
+    screens = {}
+    for name, how in (('shown', dict(ambiguous=1, images=True)), ('not shown', dict(ambiguous=1))):
+        with session(**how) as a:
+            a.ready(); seen = [a.text()]
+            for k in ROUTE:
+                seen.append(a.key(k).text())
+            screens[name] = seen; ok(f'{name}: {"a picture" if how.get("images") else "no byte of one"}', (b'\x1b_Ga=' in a.raw) == bool(how.get('images'))); a.finish(); out.update(a.verdicts(f'{tag}, {name}'))
+    ok('without images the words stay and nothing moves', screens['shown'] == screens['not shown'])
+    with session(ambiguous=1) as a:  # some terminals answer only while they can be seen
+        a.ready(); time.sleep(1.1); n = a.raw.count(ASK_IMAGES); a.key(b'\x1b[O'); quiet = a.raw.count(ASK_IMAGES) == n
+        a.key(b'\x1b[I'); ok('it asks again once the window is looked at', quiet and a.raw.count(ASK_IMAGES) == n + 1)
+        a.key(CELL_REPLY + IMAGES_REPLY + CURSOR_REPLY); ok('and shows the bean then', a.P.picture is not None and a.st['cell'] == {'w': 17, 'h': 34}, a.st['cell'])
+        n = a.raw.count(ASK_IMAGES); time.sleep(1.1); a.key(b'\x1b[I'); ok('after that it does not ask any more', a.raw.count(ASK_IMAGES) == n)
+        ok('and none of it was a key', a.st['page'] == 'all:' and a.st['sel'] == 'mac' and a.st['filter'] is None, a.st); a.finish(); out.update(a.verdicts(tag + ', late'))
+    with session(ambiguous=1) as a:
+        a.ready().key(IMAGES_REPLY); ok('without the size of a cell the terminal gets the height in rows', a.P.picture and a.P.picture['keys'].get('r') == '3', a.P.picture); a.finish(); out.update(a.verdicts(tag + ', size unknown'))
+    for inside in ('TMUX', 'STY', 'ZELLIJ'):
+        with session(ambiguous=1, env={inside: 'x'}) as a:
+            a.ready().keys(b'\x1b[I', IMAGES_REPLY); ok(f'{inside}: no picture, whatever comes back', b'\x1b_G' not in a.raw and not a.st['images']); a.finish(); out.update(a.verdicts(f'{tag}, {inside}'))
+    for how, k, sig in (('q', b'q', None), ('Ctrl+C', b'\x03', None), ('SIGTERM', None, signal.SIGTERM)):
+        with session(ambiguous=1, images=True) as a:
+            a.ready(); a.finish(k, sig); ok(f'{how}: the picture is deleted before the screen is left', a.P.picture is None and 0 < a.raw.rfind(b'\x1b_Ga=T') < a.raw.rfind(b'\x1b_Ga=d') < a.raw.rfind(b'\x1b[?1049l'))
+    return out, {}, {}
+
+
+def footer_keys(cols, rows):
+    """Every key the footer names does something, on every kind of screen. None of them is dead."""
+    tag = f'footer {cols}x{rows}'; out, ok = checks(tag)
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-footer-{cols}-{rows}'))
+    BYTES = {'→': [RIGHT], '←': [LEFT], '↑↓': [DOWN, UP], 'Enter': [ENTER], 'Esc': [ESC], 'Tab': [TAB], '/': [b'/'], 'p': [b'p'], 't': [b't'], '?': [b'?'], 'f': [b'f'], 'u': [b'u']}
+    WAYS = {
+        'the first column': [], 'an item of the first column without a list': [TAB], 'a list': [DOWN, ENTER], 'something that can be fixed': ['cat:skills', 'find:shortcut'], 'a long list': ['cat:files'], 'the memory of one tool': ['cat:memory', 'memory:codex'],
+        'a file': ['cat:files', 'file:~/.claude/CLAUDE.md'], 'typing a search': [b'/', b'e'], 'a finished search': [b'/', b'e', ENTER], 'the keys': [b'?'], 'a preview': ['cat:skills', 'find:shortcut', b'f'], 'after a fix': ['cat:skills', 'find:shortcut', b'f', ENTER]}
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), ambiguous=1) as a:
+        def go(way):
+            for step in way:
+                if isinstance(step, bytes):
+                    a.ready().key(step)
+                else:
+                    a.ready().goto(step)
+                    if step.startswith('cat:') or step.startswith(('memory:', 'file:')):
+                        a.key(ENTER)
+        def reset():
+            while a.st['phase'] != 'idle':
+                a.ready().key(ESC)
+            a.ready().home()
+        a.ready()
+        for name, way in WAYS.items():
+            reset(); go(way); a.ready(); keys, dead = [k['key'] for k in a.st['foot']], []
+            for k in keys:
+                if k in ('q', 'Type'):
+                    continue
+                reset()
+                if name == 'after a fix' and 'u undo' in a.keys_shown():
+                    a.key(b'u').ready().key(ENTER).ready().key(ESC); reset()
+                go(way); a.ready(); was, moved = a.text() + a.st['theme'], False
+                for b in BYTES[k]:
+                    a.key(b); moved = moved or a.text() + a.st['theme'] != was
+                if not moved:
+                    dead.append(k)
+                a.ready()
+                if a.st['phase'] == 'result' and k == 'Enter' and 'u' in [x['key'] for x in a.st['foot']]:
+                    a.key(b'u').ready()
+                while a.st['phase'] != 'idle':
+                    a.key(ESC).ready()
+                if a.st['theme'] != 'green':
+                    a.key(b't')
+                if a.st['scope'] != 'global':
+                    a.key(b'p')
+            ok(f'{name}: {", ".join(keys)} all work', not dead and len(keys) > 1, dead)
+        ok('q quits', a.finish() == 0); out.update(a.verdicts(tag))
+    return out, {}, {}
+
+
+def nothing_lost(cols, rows):
+    """In the smallest window every item still says why it is worth a look, what is known, and what you can do."""
+    tag = f'nothing lost {cols}x{rows}'; out, ok = checks(tag)
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-lost-{cols}-{rows}'))
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app')) as a:
+        a.ready(); seen, short = 0, []
+        for tab in [t['id'] for t in a.st['tabs']]:
+            a.home().tab(tab)
+            for id_ in a.all_rows():
+                a.goto_first().goto(id_)
+                if '→ column' not in a.keys_shown():
+                    seen += 1; short += [id_] if a.st.get('lost') else []; continue
+                a.key(ENTER); last = None
+                while a.st['sel'] != last:
+                    last = a.st['sel']; seen += 1; t = a.pane()
+                    row = next((l for l in a.st['list'] if l['on']), None)
+                    if a.st.get('lost') or row and row['mark'] == 'attention' and not any(i['name'] == 'attention' and i['x'] == a.st['detail']['x'] + 3 for i in a.st['icons']) or row and row['id'].startswith('find:') and row['id'] != 'find:broken' and not re.search('What you can do|f fix|Enter open', t + ' '.join(a.keys_shown())):
+                        short.append((a.st['page'], last, t[:200]))
+                    a.key(DOWN)
+                a.key(LEFT)
+        ok(f'{seen} items are all there', seen > 60 and not short, short)
+        for id_, says in (('find:secret:SOME_TOKEN', ['in plain text', 'Any program that reads this file', 'Where', '~/.claude/settings.json', 'What you can do', 'environment variable']), ('find:changes', ['Only on this Mac', 'this work is gone', 'aged']), ('find:hook:herdr', ['herdr is not installed anymore', 'What it added is still here'])):
+            a.find(id_); ok(f'{id_} says all of it', all(a.says(x) for x in says), a.right())
+        a.finish(); out.update(a.verdicts(tag))
     return out, {}, {}
 
 
@@ -1346,30 +1589,64 @@ def fingerprint(root):
     return out
 
 
-def walk(a, pages=None):
-    """Every row of the open page, every file it reads to its last line, and every page below it: {page: [ids]}."""
-    pages, page = {} if pages is None else pages, a.st['page']
+def read_all(a):
+    """From where a file is open to its last line."""
+    for _ in range(200):
+        was = a.st['scroll']; a.key(PGDN)
+        if a.st['scroll'] == was:
+            return
+
+
+def walk_list(a, pages):
+    """Every row of the list that is open, every file it reads to its last line, and every list below it: {page: [ids]}."""
+    page, last = a.st['page'], None
     if page in pages:
         return pages
-    pages[page], last = [], None
+    pages[page] = []
     a.goto_first()
     while a.st['sel'] != last:
         last = a.st['sel']; pages[page].append(last)
-        opens, reads = 'Enter open' in a.keys_shown(), 'Enter read' in a.keys_shown()
+        opens, reads, back = 'Enter open' in a.keys_shown(), 'Enter read' in a.keys_shown(), (a.st['tab'], a.st['kind'], a.st['filter'])
         a.key(ENTER)
         if (a.st['page'] != page) != (opens or reads) or (a.st['mode'] == 'reader') != reads:
             raise RuntimeError(f'Enter on {last} of {page} did not do what the footer says: {a.st["page"]}')
         if reads:
             if a.st['page'] not in pages:
-                pages[a.st['page']] = []
-                for _ in range(200):
-                    was = a.st['scroll']; a.key(PGDN)
-                    if a.st['scroll'] == was:
-                        break
-        elif opens:
-            walk(a, pages)
-        if opens or reads:
+                pages[a.st['page']] = []; read_all(a)
             a.key(LEFT)
+        elif opens and a.st['page'].startswith(page + '/'):
+            walk_list(a, pages); a.key(LEFT)
+        elif opens:  # it led to a list that is somewhere else
+            a.column()
+            while a.st['tab'] != back[0]:
+                a.key(BACKTAB)
+            if back[2] is not None:
+                a.goto_first().type('/' + back[2]).key(ENTER)
+            else:
+                a.goto_first().goto(next(k['id'] for k in a.st['kinds'] if k['key'] == back[1])).key(ENTER)
+            a.goto_first().goto(last)
+        if (a.st['page'], a.st['sel']) != (page, last):
+            raise RuntimeError(f'going back from below {page} landed on {a.st["page"]} {a.st["sel"]}, not {last}')
+        a.key(DOWN)
+    return pages
+
+
+def walk(a, pages):
+    """The same for every kind of the tab that is open."""
+    page, last = a.column().st['page'], None
+    pages[page] = []
+    a.goto_first()
+    while a.st['sel'] != last:
+        last = a.st['sel']; pages[page].append(last)
+        opens, reads = '→ column' in a.keys_shown() or 'Right column' in a.keys_shown(), 'Enter read' in a.keys_shown()
+        a.key(ENTER)
+        if (a.st['page'] != page) != (opens or reads) or (a.st['mode'] == 'reader') != reads:
+            raise RuntimeError(f'Enter on {last} of {page} did not do what the footer says: {a.st["page"]}')
+        if reads:
+            pages.setdefault(a.st['page'], []); read_all(a)
+        elif opens:
+            walk_list(a, pages)
+        a.key(LEFT)
         if (a.st['page'], a.st['sel']) != (page, last):
             raise RuntimeError(f'going back from below {page} landed on {a.st["page"]} {a.st["sel"]}, not {last}')
         a.key(DOWN)
@@ -1388,7 +1665,7 @@ def mock_walk(cols, rows):
             for t in tabs:
                 a.home().tab(t); walk(a, pages)
             for q in ('e', 'mcp'):  # nearly everything
-                a.home().type('/' + q).key(ENTER); walk(a, pages); pages.pop('all:?'); a.key(ESC)
+                a.home().type('/' + q).key(ENTER); walk_list(a, pages); pages.pop('all:?'); a.key(ESC)
             seen.append(pages); a.home().key(b'p')
         everything, code, (all_, repo) = '\n'.join(a.screens), a.finish(), seen
         out = a.verdicts(tag); say = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v else "  " + str(why)[:900]}', bool(v))
@@ -1429,8 +1706,8 @@ def mock_upgrades(cols, rows):
         ok('every folder is listed once, and none from outside the folders searched', len(order) == len(set(order)) == 12 and 'by-env' not in order, order)
         ok('real projects come before throwaway ones, synced ones after', order.index('app') < order.index('playground') < order.index('synced') and order.index('solo') < order.index('playground'), order)
         ok('a folder Git cannot read is never called safe', 'could not check' in a.goto_first().goto('wt:~/projects/broken').pane(), a.pane())
-        a.home(); ok('the finding counts projects, not folders, and leaves out empty ones', a.all_rows()['find:changes'][0] == 'Work in 6 projects exists only here')
-        a.open('cat:skills')
+        a.home(); ok('the finding counts projects, not folders, and leaves out empty ones', a.find('find:changes').rows()['find:changes'][:2] == ('Work only on this Mac', 'Git, 6 projects') and a.says('Work in 6 projects exists only here'), a.text())
+        a.home().open('cat:skills')
         for n, want in (('.agents/skills/demo', 'Source skills command ('), ('.agents/skills/auto-one', 'Source added directly'), ('tools/pack/skills/from-package', 'Source package (@acme/pack@1.2.0)'), ('tools/checkout/skills/from-git', 'Source Git (https://github.com/acme/checkout.git)'), ('projects/app/.claude/skills/app-skill', 'Scope This project (app)'), ('.agents/skills/manual-0', 'Used 5 times, last 2 days ago'), ('.agents/skills/manual-1', 'Starts only when you ask (Codex loads it in every chat)')):
             a.goto_first().goto('skill:~/' + n); ok(f'{n} says "{want}"', a.says(want), a.pane())
         a.goto_first().goto('skill:~/tools/loose/from-nowhere'); ok('where nobody knows the source, nothing is said about it', 'Source' not in a.pane(), a.pane())
@@ -1452,7 +1729,7 @@ def mock_upgrades(cols, rows):
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, env={'MAMEMOP_REPO_ROOTS': f'/no/such/folder:~/elsewhere:{home}/projects'}) as a:
         a.ready().open('cat:worktrees').goto('wt:~/elsewhere/by-env'); ok('MAMEMOP_REPO_ROOTS adds folders and lists nothing twice', a.st['items'] == 13, a.text()); a.finish()
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=home) as a:
-        a.ready().key(b'p').open('cat:files'); ok('started in the home folder, global files are not claimed by a project', a.st['items'] == 0 and a.says('Nothing here'), a.text()); a.finish()
+        a.ready().key(b'p').open('cat:files'); ok('started in the home folder, global files are not claimed by a project', a.st['items'] == 0 and a.says('None in this project.'), a.text()); a.finish()
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app-feature')) as a:
         a.ready().key(b'p'); ok('a linked worktree belongs to its main project', 'This project: app' in a.text())
         a.open('cat:worktrees'); ok('and shows all folders of it', a.st['items'] == 2); a.finish()
@@ -1469,31 +1746,32 @@ def linked_skills(cols, rows):
 
     def groups(a, tool):
         """{group: names} of the page Skills of one tool."""
-        a.home().tab(tool).open(f'cap:{tool}/skills'); rows_, name = a.all_rows(), TOOLS[tool]; got = {'on': [], 'off': [], 'not': []}
+        a.home().tab(tool).open(f'cap:{tool}/skills'); rows_, name = a.all_rows(), TOOLS[tool]; got, state = {'on': [], 'off': [], 'not': []}, a.all_rows(a.states_)
         for id_, (n, says, mark) in rows_.items():
-            got['off' if says == 'off' else 'on' if says else 'not'].append(n)
+            if not id_.startswith('find:'):
+                got[state[id_] or 'not'].append(n)
         heads = [h for h in (f'On in {name}', f'Off in {name}', f'Not in {name}') if a.says(h) or h in '\n'.join(t for t, (p, _) in a.screens.items() if p == f'{tool}:skills')]
         return {k: sorted(v) for k, v in got.items()}, heads
 
     with session() as a:
         a.ready().open('cat:skills'); all_ = a.all_rows()
-        ok('Skills on All is one flat list, with the number of tools', a.heads() == [] and {n: t for n, t, _ in all_.values()} == {'app-skill': '2 tools', 'auto-one': '5 tools', 'demo': '4 tools', 'from-git': '2 tools', 'from-nowhere': '2 tools', 'from-package': '2 tools', 'manual-0': '4 tools', 'manual-1': '5 tools', 'manual-2': '4 tools'}, all_)
+        ok('Skills on All is one flat list, with the number of tools, and what is broken on top', a.heads() == [] and list(all_)[0].startswith('find:shortcut') and {n: t for i, (n, t, _) in all_.items() if i.startswith('skill:')} == {'app-skill': '2 tools', 'auto-one': '5 tools', 'demo': '4 tools', 'from-git': '2 tools', 'from-nowhere': '2 tools', 'from-package': '2 tools', 'manual-0': '4 tools', 'manual-1': '5 tools', 'manual-2': '4 tools'}, all_)
         a.goto_first().goto('skill:~/.agents/skills/manual-2')
-        ok('and the badges beside it, with what is off in words', a.says('[Claude Code: off]') and sum(p['kind'] == 'badge' for p in a.st['paint']) == 4, a.pane()); snapshot(a, 'linked-badges')
+        ok('and the badges beside it, with what is off in words', a.says('[Claude Code: off]') and len(a.st['badges']) == 4, a.pane()); snapshot(a, 'linked-badges')
         for tool, want in (('claude-code', {'on': claude, 'off': ['manual-2'], 'not': ['demo', 'manual-0']}), ('codex', {'on': shared, 'off': [], 'not': sorted({*claude} - {*shared})}), ('pi', {'on': shared, 'off': [], 'not': sorted({*claude} - {*shared})}),
                            ('antigravity', {'on': shared, 'off': [], 'not': sorted({*claude} - {*shared})}), ('opencode', {'on': sorted({*shared, *claude}), 'off': [], 'not': []})):
             got, heads = groups(a, tool); snapshot(a, 'linked-' + tool)
             ok(f'{tool}: on, off and not there', got == want and heads == [h for h, k in ((f'On in {TOOLS[tool]}', 'on'), (f'Off in {TOOLS[tool]}', 'off'), (f'Not in {TOOLS[tool]}', 'not')) if want[k]], (got, heads))
-            a.key(LEFT); r = a.rows()[f'cap:{tool}/skills'][1]
-            ok(f'{tool}: its first page counts the same', r.startswith(f'{len(want["on"])} on' + (f', {len(want["off"])} off' if want['off'] else '')), r)
+            links = sum(i.startswith('find:') for i in a.all_rows()); a.key(LEFT); r = a.rows()[f'cap:{tool}/skills'][1]
+            ok(f'{tool}: the first column counts what it has, on or off', r == str(len(want['on']) + len(want['off']) + links), r)
         a.tab('claude-code').open('cap:claude-code/skills'); fix = {}
         for id_, (n, _, _) in a.all_rows().items():
             a.goto_first().goto(id_); fix[n] = 'f fix' in a.keys_shown()
-        ok('f is offered on what Claude Code does not have, and on nothing else', {n for n, f in fix.items() if f} == {'demo', 'manual-0'}, fix)
+        ok('f is offered on what Claude Code does not have and on what is broken, and on nothing else', {n for n, f in fix.items() if f} == {'demo', 'manual-0', 'ghost'}, fix)
         a.goto_first().goto('skill:~/.agents/skills/demo'); ok('with the reason beside it', a.says('It is in ~/.agents/skills/, where Claude Code does not look.'), a.pane())
-        ok('what was used says how often', a.rows()['skill:~/.agents/skills/auto-one'][1] == 'on' and a.says('Used 4 times'), a.text())
+        ok('what was used says how often', a.says('Used 4 times'), a.right())
         a.home().key(b'p').open('cat:skills'); ok('in a project, only its own skills are listed', [n for n, _, _ in a.all_rows().values()] == ['app-skill'], a.text())
-        a.home().tab('codex'); ok('in a project, what is set up everywhere is not called missing', a.all_rows()['cap:codex/skills'][1] == 'set for all projects', a.text())
+        a.home().tab('codex'); ok('in a project, what is set up everywhere is not called missing', a.goto('cap:codex/skills').says('It is set up for all projects, and not in this one.'), a.text())
         a.finish(); out.update(a.verdicts(tag))
 
     # two global skills linked into the project as well: one Claude Code only gets here, one this project turns off
@@ -1507,7 +1785,7 @@ def linked_skills(cols, rows):
         ok('links and settings of one project leave the global lists alone', 'auto-one' in got['on'] and got['off'] == ['manual-2'] and 'demo' in got['not'], got)
         a.home().key(b'p'); got, _ = groups(a, 'claude-code')
         ok('in the project, a linked skill is on, and one it turns off is off', got == {'on': ['app-skill', 'demo'], 'off': ['auto-one'], 'not': []}, got)
-        a.key(LEFT); ok('and its first page counts the same', a.rows()['cap:claude-code/skills'][1].startswith('2 on, 1 off'), a.text())
+        a.key(LEFT); ok('and its first page counts the same', a.rows()['cap:claude-code/skills'][1] == '3', a.text())
         a.finish(); out.update(a.verdicts(tag + ', linked into a project'))
     return out, {}, {}
 
@@ -1520,61 +1798,61 @@ def tool_tabs(cols, rows):
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), ambiguous=1) as a:
         a.ready()
         ok('All, then only the tools that are here', [t['id'] for t in a.st['tabs']] == ids, a.st['tabs'])
-        ok('with a mark for the key and the leftovers, and none for what is only different or off', re.sub(r'\s+', ' ', a.P.row_text(1)).strip() == 'All · ! Claude Code ▲ Codex pi opencode Antigravity', a.P.row_text(1))
+        ok('with a mark for the key and the leftovers, and none for what is only different or off', flat(a.P.row_text(0)).strip()== 'All ! Claude Code ▲ Codex pi opencode Antigravity mamemop This Mac', a.P.row_text(0))
         for sub, name in SHARED.items():
-            a.home().open('cat:' + sub); titles = []
-            for t in [*ids[1:], 'all']:
-                a.key(TAB); titles.append((a.st['page'], a.st['frames'][0]['title']))
-            ok(f'{sub}: Tab keeps the list open', [p for p, _ in titles] == [f'{t}:{sub}' for t in [*ids[1:], 'all']] and titles[0][1] == name, titles)
-            a.key(BACKTAB); ok(f'{sub}: Shift+Tab goes back', a.st['page'] == f'antigravity:{sub}'); a.key(LEFT)
-            ok(f'{sub}: Left leads to the first page of that tool', a.st['page'] == 'antigravity:', a.st['page'])
-        for sub in ('apps', 'memory', 'worktrees'):  # lists that one tool does not have
-            a.home().open('cat:' + sub).key(TAB); ok(f'{sub}: Tab leads to the first page of the next tool', a.st['page'] == 'claude-code:', a.st['page'])
-        a.home().tab('codex').goto('cap:codex/mcp').key(TAB).key(BACKTAB); ok('each page keeps its own selection', a.st['sel'] == 'cap:codex/mcp', a.st['sel'])
-        a.key(ENTER); ok('a tool lists only its own servers', all('codex' in i for i in a.all_rows()), a.text())
-        a.home().open('cat:files', 'file:~/.claude/CLAUDE.md').key(TAB); ok('Tab leaves a file', a.st['mode'] == 'two' and a.st['page'] == 'claude-code:files', a.st['page'])
-        a.home().type('/cod').key(TAB); ok('and a search', a.st['page'] == 'claude-code:' and not a.st['typing'], a.st)
+            a.home().open('cat:' + sub); titles, has = [], True
+            for t in ids[1:]:
+                a.key(TAB); k = next(k for k in a.st['kinds'] if k['on']); has = has and k['key'] == sub and a.st['split']
+                titles.append((a.st['page'], k['name'])); ok(f'{sub}, {t}: Tab keeps the list open when this tool has it, or else leads to the first column', a.st['page'] == (f'{t}:{sub}' if has else f'{t}:') and (k['key'] == sub or k['id'] == 'set:key'), titles)
+            ok(f'{sub}: Claude Code and Codex have it', [p for p, _ in titles[:2]] == [f'claude-code:{sub}', f'codex:{sub}'] and titles[0][1] == name, titles)
+            a.home().open('cat:' + sub).keys(TAB, TAB, BACKTAB); ok(f'{sub}: Shift+Tab goes back', a.st['page'] == f'claude-code:{sub}'); a.key(LEFT)
+            ok(f'{sub}: Left leads to the first column of that tool', a.st['page'] == 'claude-code:', a.st['page'])
+        for sub in ('apps', 'worktrees'):  # lists that one tool does not have
+            a.home().open('cat:' + sub).key(TAB); ok(f'{sub}: Tab leads to the first column of the next tool', (a.st['page'], a.st['sel']) == ('claude-code:', 'set:key'), a.st['page'])
+        a.home().open('cat:mcp').key(DOWN); mine = a.st['sel']; a.key(TAB).key(BACKTAB); ok('each list keeps its own selection', a.st['sel'] == mine, a.st['sel'])
+        a.home().tab('codex').goto('cap:codex/mcp').key(ENTER); ok('a tool lists only its own servers', all('codex' in i for i in a.all_rows()), a.text())
+        a.home().open('cat:files', 'file:~/.claude/CLAUDE.md').key(TAB); ok('Tab leaves a file', a.st['mode'] == 'columns' and a.st['page'] == 'claude-code:files', a.st['page'])
+        a.home().type('/cod').key(TAB); ok('and a search', a.st['page'] == 'claude-code:' and a.st['filter'] is None and not a.st['typing'], a.st)
         a.finish(); out.update(a.verdicts(tag))
     clean = os.path.join(TMP, f'one-tool-{cols}'); write(os.path.join(clean, '.codex/config.toml'), 'model = "gpt"\n')
     with App(cols, rows, home=clean, tmpdir=tmp, secrets={}, cwd=clean) as a:
         a.ready(); ok('a tool that is not here has no tab', [t['id'] for t in a.st['tabs']] == ['all', 'codex'], a.st['tabs']); a.finish(); out.update(a.verdicts(tag + ', one tool'))
     nobody = os.path.join(TMP, f'no-tool-{cols}'); os.makedirs(nobody)
     with App(cols, rows, home=nobody, tmpdir=tmp, secrets={}, cwd=nobody) as a:
-        a.ready(); ok('without any tool there is only All, and Tab is not offered', [t['id'] for t in a.st['tabs']] == ['all'] and 'Tab tool' not in a.keys_shown(), a.text())
-        walk(a); a.finish(); out.update(a.verdicts(tag + ', no tool'))
+        a.ready(); ok('without any tool there is only All, and Tab is not offered', [t['id'] for t in a.st['tabs']] == ['all'] and 'Tab agent' not in a.keys_shown(), a.text())
+        walk(a, {}); a.finish(); out.update(a.verdicts(tag + ', no tool'))
     return out, {}, {}
 
 
 def shell(cols, rows):
-    """Header, tabs, frames, footer and the bean, on terminals that draw "─" one or two cells wide, with colour, without, and outside UTF-8."""
+    """Tabs, columns, footer and the bean, on terminals that draw "─" one or two cells wide, that show images or not, and outside UTF-8."""
     tag = f'shell {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-shell-{cols}-{rows}'))
     before, app = fingerprint(home), os.path.join(home, 'projects/app')
     clean = os.path.join(TMP, f'clean-home-{cols}-{rows}'); os.makedirs(clean, exist_ok=True)
     utf = {'LC_ALL': 'en_US.UTF-8'}
-    for name, env, told in (('width unknown', utf, None), ('one cell', utf, 1), ('two cells', utf, 2), ('NO_COLOR', {**utf, 'NO_COLOR': '1'}, 1), ('16 colours', {**utf, 'TERM': 'xterm'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
+    for name, env, told, images in (('width unknown', utf, None, False), ('one cell', utf, 1, True), ('two cells', utf, 2, True), ('one cell, Nerd Font, light', {**utf, 'MAMEMOP_ICONS': 'nerd', 'MAMEMOP_BACKGROUND': 'light'}, 1, True), ('two cells, Nerd Font', {**utf, 'MAMEMOP_ICONS': 'nerd'}, 2, False), ('outside UTF-8', {'LC_ALL': 'C'}, None, False)):
         t_, ascii_ = name + ': ', name == 'outside UTF-8'
-        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
-            a.ready(); t = a.text(); bean = any(p['kind'] == 'bean' for p in a.st['paint']); snapshot(a, 'shell-' + name.replace(' ', '-')); head = flat(a.P.row_text(0)).strip()
-            ok(t_ + 'the header has the brand, where you are, what stands out and the scope', head == ('mamemop > All ! 5 keys | ^ 4 to check This Mac' if ascii_ else 'mamemop › All ! 5 keys · ▲ 4 to check This Mac'), head)
-            ok(t_ + 'the first screen starts on This Mac, and the bean says what it found', a.st['sel'] == 'mac' and a.st['bubble'] and a.says('Oops!') and a.says('5 keys are sitting'), t)
-            ok(t_ + 'the bean is on the first screen only', not a.key(DOWN).st['bubble'], a.text())
-            a.goto('cat:skills').key(ENTER)
-            ok(t_ + 'a page has its name in the header and the left frame, the row its name in the right one', a.st['crumb'] == 'Skills' == a.st['frames'][0]['title'] and a.st['frames'][1]['title'] == 'app-skill' and f' 1 of {a.st["items"]} ' in a.P.row_text(rows - 2), a.text())
-            shape = a.st['frames'][0]['y'], a.st['list'][0]['row']
-            a.key(b'/'); a.type('a'); ok(t_ + 'searching is in the title, and moves nothing', a.st['frames'][0]['title'] == 'Search Skills: a_' and (a.st['frames'][0]['y'], a.st['list'][0]['row']) == shape, a.text())
-            a.keys(ESC, ENTER, DOWN, LEFT); a.home().keys(TAB, BACKTAB, b'p', b'p', b'?', ESC)
+        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told, images=images) as a:
+            a.ready(); t = a.text(); snapshot(a, 'shell-' + re.sub('[ ,]+', '-', name)); head = re.sub(r'[!▲^\U000f0000-\U000fffff]', ' ', a.P.row_text(0))
+            ok(t_ + 'the first row has every agent, the name and the scope', flat(head).strip() == 'All Claude Code Codex pi opencode Antigravity mamemop This Mac', head)
+            ok(t_ + 'it starts in the first column, on This Mac, and the bean says what it found', (a.st['sel'], a.st['focus']) == ('mac', 0) and a.bean() == 'Oops! 5 keys are sitting out in the open.', t)
+            ok(t_ + 'Worth a look comes right after it', [k['id'] for k in a.st['kinds']][:2] == ['mac', 'look'], a.st['kinds'])
+            for sel, says in (('look', 'Oops! This key is sitting out in the open.'), ('cat:skills', 'Psst! This one is worth a quick look.')):
+                ok(f'{t_}{sel}: what stands beside it is there at once, and the bean speaks of it', a.goto(sel).st['list'] and a.bean() == says, a.bean())
+            a.key(ENTER); ok(t_ + 'Right or Enter leads to the second column', (a.st['page'], a.st['focus']) == ('all:skills', 1) and a.st['list'][0]['on'], a.text())
+            shape = a.st['list'][0]['row'], a.st['density']
+            a.key(b'/'); a.type('a'); ok(t_ + 'a search has the row above the list, and moves nothing', a.P.row_text(2).strip().startswith('Search: a_') and (a.st['list'][0]['row'], a.st['density']) == shape, a.text())
+            a.keys(ESC, ENTER, DOWN, LEFT); a.home().keys(TAB, BACKTAB, b'p', b'p', b'?', ESC, LEFT); ok(t_ + 'Left does nothing in the first column, and is not offered', a.st['page'] == 'all:' and '←' not in a.keys_shown()[0], a.keys_shown())
             code, raw = a.finish(), bytes(a.raw)
             ok(t_ + 'q exits 0', code == 0)
-            ok(t_ + 'the bean has its own colours, and none when they are not allowed', bean == (name not in ('NO_COLOR', 'outside UTF-8')), bean)
-            ok(t_ + 'colour only when allowed', bool(COLOR_SGR.search(raw)) == ('NO_COLOR' not in env))
             if ascii_:
                 ok(t_ + 'no line, block or icon characters', not re.search('[\u2500-\u25ff\ue000-\uf8ff]', raw.decode()))
             ok(t_ + '0 banned words', not banned(a), banned(a))
             out.update(a.verdicts(f'{tag}, {name}'))
     with App(cols, rows, home=clean, tmpdir=os.path.join(TMP, f'clean-tmp-{cols}-{rows}'), secrets={}, env=utf, cwd=clean) as a:
         a.ready(); t = a.text(); snapshot(a, 'shell-tidy')
-        ok('with nothing to do the bean is happy, and there is no "Worth a look"', a.says('All tidy!') and 'Worth a look' not in t and 'all tidy' in a.P.row_text(0) and a.st['bubble'], t)
+        ok('with nothing to do the bean is happy, and there is no "Worth a look"', a.bean() == 'All tidy! Everything looks sparkly.' and a.st['speech']['icon'] == 'tidy' and 'Worth a look' not in t, t)
         a.finish(); out.update(a.verdicts(tag + ', tidy'))
     ok('0 changes under HOME, including .git', fingerprint(home) == before)
     return out, {}, {}
@@ -1587,26 +1865,26 @@ def list_design(cols, rows):
     before = fingerprint(home)
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), ambiguous=1) as a:
         a.ready(); snapshot(a, 'design-top'); got = a.all_rows(); ids = list(got)
-        ok('the first screen: This Mac, 7 kinds of settings, the projects, then what is worth a look', ids[:9] == ['mac', *('cat:' + c for c in CATEGORIES)] and all(i.startswith('find:') for i in ids[9:]) and len(ids) == 18, ids)
-        a.goto_first(); heads = a.heads(); a.key(PGDN); a.key(PGDN); heads += [h for h in a.heads() if h not in heads]; a.goto_first()
-        ok('under 3 headings', heads == ['Settings', 'Projects', 'Worth a look'], heads)
-        want = {'mac': ('5 keys, 4 to check', None), 'cat:skills': ('9 1 broken shortcut', 'attention'), 'cat:mcp': ('9', None), 'cat:hooks': ('11 3 leftovers', 'attention'), 'cat:plugins': ('9', None), 'cat:apps': ('3', None), 'cat:files': ('15 5 keys', 'secret'), 'cat:worktrees': ('12 7 only here', 'attention')}
+        ok('the first column: This Mac, what is worth a look, 7 kinds of settings, then the projects', ids == ['mac', 'look', *('cat:' + c for c in CATEGORIES)], ids)
+        want = {'look': ('9', 'secret'), 'cat:skills': ('10', 'attention'), 'cat:mcp': ('9', 'secret'), 'cat:hooks': ('11', 'attention'), 'cat:plugins': ('9', None), 'cat:apps': ('3', 'attention'), 'cat:files': ('15', 'secret'), 'cat:worktrees': ('12', 'attention')}
         for id_, w in want.items():
-            ok(f'{id_} reads "{w[0]}"', got[id_][1:] == w, got[id_])
-        ok('findings: keys first, each with its mark', [got[i][2] for i in ids[9:]] == ['secret'] * 5 + ['attention'] * 4, {i: got[i] for i in ids[9:]})
-        for id_ in ids[1:9]:  # what is behind a category: names, and only of what is on
-            t = a.goto_first().goto(id_).pane()
-            ok(f'{id_}: a clean preview, without badges and without what is off', not any(p['kind'] == 'badge' for p in a.st['paint']) and not re.search(r'\[[^\]]*: off\]|○ [a-z]', re.sub('[●○] [●○ ]+', '', t)) and 'offplugin' not in t and 'codexoff' not in t, t)
+            ok(f'{id_} has the count and the sign {w}', got[id_][1:] == w, got[id_])
+        found = a.home().open('look').all_rows()
+        ok('worth a look: keys first, each with its sign', [m for _, _, m in found.values()] == ['secret'] * 5 + ['attention'] * 4 and all(i.startswith('find:') for i in found), found)
+        a.home(); beside = {}
+        for id_ in ids[1:]:  # the list of a kind is there before anybody goes into it
+            a.goto_first().goto(id_); beside[id_] = len(a.st['list']) > 0 and not a.st['focus']
+        ok('every kind shows its list beside it', all(beside.values()), beside)
         marked = {}
         for c in CATEGORIES:
             a.home().open('cat:' + c); snapshot(a, 'design-' + c)
             for id_, (n, says, mark) in a.all_rows().items():
                 if mark:
                     marked[id_] = (mark, says)
-        for id_, w in (('mcp:~/projects/app/.mcp.json#home-tool', 'off'), ('plugin:claude-code:offplugin', 'off'), ('file:~/.claude/settings.json', 'secret'), ('wt:~/projects/solo', 'attention'), ('app:herdr', 'attention'), ('hook:codex:script:herdr-helper.sh', 'attention')):
+        for id_, w in (('mcp:~/projects/app/.mcp.json#home-tool', 'secret'), ('file:~/.claude/settings.json', 'secret'), ('wt:~/projects/solo', 'attention'), ('app:herdr', 'attention'), ('hook:codex:script:herdr-helper.sh', 'attention')):
             m = next((v for i, v in marked.items() if i.startswith(id_)), None); ok(f'{id_} is marked {w}', m and m[0] == w, m)
-        quiet = [i for i, (m, says) in marked.items() if m == 'attention' and not re.search('leftover|not sent|no online copy', says)]
-        ok('nothing else is an alarm: not what is off, unlinked, different elsewhere or loaded early by Codex', not quiet and not any(i.startswith(('skill:', 'mcp:~/.')) for i in marked), quiet or marked)
+        quiet = [i for i, (m, says) in marked.items() if m == 'attention' and not re.search('leftover|not sent|no online copy|unsaved|broken', says)]
+        ok('nothing else is an alarm: not what is off, unlinked, different elsewhere or loaded early by Codex', not quiet and not any(i.startswith('skill:') for i in marked), quiet or marked)
         a.home().open('cat:plugins'); t = a.goto('plugin:claude-code:offplugin').pane(); ok('what is off says so on its badge', '[Claude Code: off]' in t, t)
         a.finish(); out.update(a.verdicts(tag)); ok('0 banned words', not banned(a), banned(a))
     ok('0 changes under HOME, including .git', fingerprint(home) == before)
@@ -1625,7 +1903,7 @@ def scope_toggle(cols, rows):
         for c in CATEGORIES:
             a.home().open('cat:' + c).key(b'p'); there = at(a)[:2]; a.key(b'p')
             ok(f'{c}: p stays on the page, both ways', there == ('repo', 'all:' + c) and at(a)[:2] == ('global', 'all:' + c), (there, at(a)))
-        a.home().goto('cat:mcp').key(b'p'); ok('the first screen keeps its selection', at(a) == ('repo', 'all:', 'cat:mcp'), at(a)); a.key(b'p')
+        a.home().goto('cat:mcp').key(b'p'); ok('the first column keeps its selection', at(a) == ('repo', 'all:', 'cat:mcp'), at(a)); a.key(b'p')
         a.home().open('cat:skills').goto(skill); was = a.text(); a.key(b'p')
         ok('an item in both scopes stays selected', at(a) == ('repo', 'all:skills', skill) and a.st['items'] == 1 and a.P.row_text(0).endswith('This project: app'), a.text())
         a.key(b'p'); ok('and back again the screen is the same', a.text() == was, a.text())
@@ -1633,14 +1911,14 @@ def scope_toggle(cols, rows):
         a.type('/app-sk').key(ENTER).key(b'p'); ok('a finished search stays', at(a) == ('repo', 'all:skills?', skill) and a.st['filter'] == 'app-sk', at(a)); a.key(b'p').key(ESC)
         a.type('/p'); ok('while typing, p is a letter', a.st['filter'] == 'p' and a.st['scope'] == 'global', a.st); a.key(ESC)
         a.key(ENTER); was = a.text(); a.key(b'p'); ok('inside a file p does nothing, and is not offered', a.text() == was and not any(k.startswith('p ') for k in a.keys_shown()), a.text())
-        a.home().tab('codex').key(b'p'); ok('the page of a tool stays', at(a)[:2] == ('repo', 'codex:') and a.st['items'] > 0, at(a)); a.key(b'p')
+        a.home().tab('codex').key(b'p'); ok('the page of a tool stays', at(a)[:2] == ('repo', 'codex:'), at(a)); a.key(b'p')
         ok('q exits 0', a.finish() == 0); out.update(a.verdicts(tag))
     with session(TMP) as a:  # a folder with nothing of its own: every page is empty
         a.ready().key(b'p'); snapshot(a, 'scope-empty')
         for c in CATEGORIES:
             a.home().goto('cat:' + c); t = a.pane(); a.key(ENTER)
-            ok(f'{c}: an empty page says so in full', at(a) == ('repo', 'all:' + c, None) and a.says('Nothing here') and a.says('Your settings for all projects still apply.') and 'None in this project.' in t, (t, a.text()))
-            a.keys(DOWN, ENTER, LEFT); ok(f'{c}: Left leaves it', at(a) == ('repo', 'all:', 'cat:' + c), at(a))
+            ok(f'{c}: an empty page says so in full', at(a) == ('repo', 'all:', 'cat:' + c) and a.says('Your settings for all projects still apply.') and 'None in this project.' in t, (t, a.text()))
+            a.keys(ENTER, LEFT); ok(f'{c}: and no key leads into it', at(a) == ('repo', 'all:', 'cat:' + c), at(a))
         a.finish(); out.update(a.verdicts(tag + ', empty'))
     ok('0 changes under HOME, including .git', fingerprint(home) == before)
     return out, {}, {}
@@ -1665,12 +1943,12 @@ def chat_memory(cols, rows):
     real = {p: b for t in TOOLS for p, b in sure[t].items() if p.endswith('.md')}
     ok('the command measured what is on disk', real and all(os.path.getsize(p.replace('~', home, 1)) == b for p, b in real.items()), real)
     unsized = lambda says: not re.search(r'\d (?:KB|bytes?)$', says)
-    for color, env in (('colour', None), ('NO_COLOR', {'NO_COLOR': '1'})):
+    for color, env in (('plain', None), ('nerd', {'MAMEMOP_ICONS': 'nerd'})):
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env) as a:
             a.ready(); most = a.rows()['cat:memory'][1]; a.open('cat:memory'); snapshot(a, f'memory-{color}'); tools = a.all_rows()
             weigh = lambda s: float(s.split()[0]) * (1000 if 'KB' in s else 1)
             sizes = [weigh(s) for _, s, _ in tools.values()]
-            ok(f'{color}: one row for each tool, the biggest first, and the first screen gives that one', set(tools) == {'memory:' + t for t in TOOLS} and sizes == sorted(sizes, reverse=True) and most == 'up to ' + list(tools.values())[0][1], (most, tools))
+            ok(f'{color}: one row for each tool, the biggest first, and the first screen gives that one', set(tools) == {'memory:' + t for t in TOOLS} and sizes == sorted(sizes, reverse=True) and most == f'{max(1, round(sizes[0] / 1000))} KB', (most, tools))
             for t in TOOLS:
                 a.goto_first().goto('memory:' + t).key(ENTER); got = a.all_rows(); snapshot(a, f'memory-{t}-{color}')
                 items = {i.split(':', 1)[1]: s for i, (_, s, _) in got.items() if not unsized(s)}; order = [weigh(s) for s in items.values()]
@@ -1680,13 +1958,12 @@ def chat_memory(cols, rows):
                 ok(f'{color}: {TOOLS[t]}: servers come last, without a size', all(i.startswith('mcp:') for i in servers) and list(got)[len(got) - len(servers):] == servers and (a.says('Size not measured') or not servers or len(got) > rows - 5) and 'mcp:~/projects/app/.mcp.json#home-tool' not in servers, servers)
                 a.goto_first(); a.key(ENTER); ok(f'{color}: {TOOLS[t]}: its first row opens', a.st['mode'] == 'reader', a.st['page']); a.keys(LEFT, LEFT)
                 a.key(LEFT); a.tab(t); r = a.all_rows()[f'cap:{t}/memory']; a.goto_first().goto(f'cap:{t}/memory').key(ENTER)
-                ok(f'{color}: {TOOLS[t]}: its own page says the same', r[1] == tools['memory:' + t][1] and list(a.all_rows()) == list(got), (r, a.text())); a.home().open('cat:memory')
+                ok(f'{color}: {TOOLS[t]}: its own page says the same', r[1] == f'{max(1, round(weigh(tools["memory:" + t][1]) / 1000))} KB' and list(a.all_rows()) == list(got), (r, a.text())); a.home().open('cat:memory')
             a.key(b'p'); here = a.all_rows()
             ok(f'{color}: this project lists only the tools it has something for', set(here) == {'memory:claude-code', 'memory:codex', 'memory:pi', 'memory:opencode'}, here)
             for t in here:
                 a.goto_first().goto(t).key(ENTER); ok(f'{color}: {t}: and only what is its own', all('~/projects/app/' in i for i in a.all_rows()), a.text()); a.key(LEFT)
-            code = a.finish(); n = len(COLOR_SGR.findall(bytes(a.raw)))
-            ok(f'{color}: exits 0, and colour is used only when allowed', code == 0 and (n > 0) == (env is None)); ok(f'{color}: 0 banned words', not banned(a), banned(a))
+            ok(f'{color}: exits 0', a.finish() == 0); ok(f'{color}: 0 banned words', not banned(a), banned(a))
             out.update(a.verdicts(f'{tag}, {color}'))
     ok('codex was not started', codex_calls() == calls)
     ok('0 changes under HOME', fingerprint(home) == before)
@@ -1723,14 +2000,14 @@ def mcp_servers(cols, rows):
         ok('grouped by tool, Cursor too', heads == [*TOOLS.values(), 'Cursor'], heads)
         ok('every server is listed once', len(items) == 18, items)
         for id_, beside, says, opens in (
-                ('mcp:~/.cursor/mcp.json#cursor-web', 'on', ['Cursor Connects to https://<REDACTED>@cursor-web.example.com', 'Env names CURSOR_WEB_KEY'], '~/.cursor/mcp.json#mcpServers'),
+                ('mcp:~/.cursor/mcp.json#cursor-web', 'on', ['Cursor', 'Connects to https://<REDACTED>@cursor-web.example.com', 'Env names CURSOR_WEB_KEY'], '~/.cursor/mcp.json#mcpServers'),
                 ('mcp:~/.cursor/mcp.json#cursor-tool', 'off', ['[Cursor: off]', 'Connects to npx'], '~/.cursor/mcp.json#mcpServers'),
                 ('mcp:~/projects/app/.cursor/mcp.json#cursor-own', 'on · app', ['Scope This project (app)'], '~/projects/app/.cursor/mcp.json#mcpServers'),
                 ('mcp:~/.config/opencode/opencode.json#open-tool', 'off', ['[opencode: off]', 'Connects to npx'], '~/.config/opencode/opencode.json#mcp'),
-                ('mcp:~/projects/app/opencode.jsonc#open-own', 'on · app', ['opencode Connects to', 'Scope This project (app)'], '~/projects/app/opencode.jsonc'),
-                ('mcp:~/.gemini/config/mcp_config.json#gravity-web', 'on', ['Antigravity Connects to https://<REDACTED>@gravity-web.example.com'], '~/.gemini/config/mcp_config.json#mcpServers'),
+                ('mcp:~/projects/app/opencode.jsonc#open-own', 'on · app', ['opencode', 'Connects to', 'Scope This project (app)'], '~/projects/app/opencode.jsonc'),
+                ('mcp:~/.gemini/config/mcp_config.json#gravity-web', 'on', ['Antigravity', 'Connects to https://<REDACTED>@gravity-web.example.com'], '~/.gemini/config/mcp_config.json#mcpServers'),
                 ('mcp:~/projects/app/.pi/mcp.json#pi-web', 'off · differs · app', ['Connects to https://<REDACTED>@pi-web.example.com', 'Set up in'], '~/projects/app/.pi/mcp.json#mcpServers'),
-                ('mcp:~/.claude.json#claude-own', 'on · app', ['Claude Code Connects to', 'Scope This project (app)', 'Where ~/.claude.json'], None)):
+                ('mcp:~/.claude.json#claude-own', 'on · app', ['Claude Code', 'Connects to', 'Scope This project (app)', 'Where ~/.claude.json'], None)):
             t = a.goto_first().goto(id_).pane(); snapshot(a, 'mcp-' + re.sub(r'\W+', '-', id_))
             ok(f'{id_} says what it is', items[id_][1] == beside and all(a.says(x) for x in says) and 'plain-argument' not in t, (items[id_], t))
             if opens is None:
@@ -1768,7 +2045,7 @@ def mcp_differs(cols, rows):
     before = fingerprint(home)
     cursor, opencode, own = 'mcp:~/.cursor/mcp.json#', 'mcp:~/.config/opencode/opencode.json#', 'mcp:~/projects/app/.cursor/mcp.json#'
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
-        a.ready(); ok('the first screen says nothing about it', 'differ' not in a.text() and a.rows()['cat:mcp'][2] is None, a.text())
+        a.ready(); ok('the first screen says nothing about it', 'differ' not in a.text(), a.text())
         a.open('cat:mcp'); snapshot(a, 'differs-list'); got = a.all_rows()
         for id_, want in ((cursor + 'docs', 'on · differs'), (cursor + 'same', 'on'), (cursor + 'web', 'on · differs'), (cursor + 'elsewhere', 'on'), (cursor + 'all', 'on · differs'), (own + 'docs', 'off · differs · app'), (opencode + 'docs', 'on · differs'), (opencode + 'same', 'on'), (opencode + 'web', 'on · differs'), (opencode + 'all', 'off · differs')):
             ok(f'{id_} reads "{want}", without an alarm', got[id_][1] == want and got[id_][2] in (None, 'off'), got[id_])
@@ -1810,20 +2087,20 @@ def same_names(cols, rows):
             a.goto_first()
             while a.st['sel'] != last:
                 last = a.st['sel']; l = next(l for l in a.st['list'] if l['on'])
-                seen[last] = flat(''.join(' ' if x is None else x[0] for x in a.P.g[l['row']][l['nameX']:l['x'] + l['w']])).strip(); a.key(DOWN)
+                seen[last] = flat(' '.join(a.region(l['nameX'], l['row'], a.st['widths']['kinds'] + a.st['widths']['items'] - 2 - l['nameX'], l['h']))).strip(); a.key(DOWN)
             tool = lambda i: 'codex' if 'codex' in i else 'claude'
             texts = [(tool(i), t) for i, t in seen.items() if i.startswith(('mcp:', 'file:'))]
             ok(f'{where}: every row reads differently', len(texts) == len(set(texts)), seen)
             if names:
-                got = sorted(t for i, t in seen.items() if t.split(' ')[0] in ('docs', 'idle')); ok(f'{where}: "docs" names its file where only that tells it apart', got == sorted(names), got)
+                got = sorted(re.sub(r'^(\S+) (?:on|off)(?: · )?', r'\1 ', t).strip() for i, t in seen.items() if t.split(' ')[0] in ('docs', 'idle')); ok(f'{where}: "docs" names its file where only that tells it apart', got == sorted(names), got)
             return seen
         a.open('cat:mcp'); snapshot(a, 'names-mcp')
-        apart('MCP Servers', ['docs on · .claude.json', 'docs on · settings.json', 'docs on · app · .claude.json', 'docs on · app · .mcp.json', 'docs on · app · settings.json', 'docs on', 'docs on · app', 'idle off · app'])
+        apart('MCP Servers', ['docs .claude.json', 'docs settings.json', 'docs app · .claude.json', 'docs .mcp.json', 'docs app · settings.json', 'docs', 'docs app', 'idle'])
         a.home().open('cat:memory', 'memory:claude-code'); apart('Chat Memory, Claude Code')
-        a.home().open('cat:files'); seen = apart('Config Files'); ok('Config Files: paths are whole', not any('…' in t for t in seen.values()), seen)
+        a.home().open('cat:files'); seen = apart('Config Files'); ok('Config Files: paths are whole, or whole beside the list', all('…' not in t or a.goto_first().goto(i).says(i[5:]) for i, t in seen.items()), seen)
         a.home().type('/docs').key(ENTER); apart('Search'); snapshot(a, 'names-search'); a.key(ESC)
         a.home().type('/browser-dev').key(ENTER); seen = apart('a long name'); ok('a long name: both files can be read in full beside it', all(a.goto_first().goto(i) and a.says(f) for i, f in ((i, i.split(':', 1)[1].split('#')[0]) for i in seen)), seen); a.key(ESC)
-        a.home().key(b'p').open('cat:mcp'); apart('this project, MCP Servers', ['docs on · .claude.json', 'docs on · .mcp.json', 'docs on · settings.json', 'docs on', 'idle off'])
+        a.home().key(b'p').open('cat:mcp'); apart('this project, MCP Servers', ['docs .claude.json', 'docs .mcp.json', 'docs settings.json', 'docs', 'idle'])
         a.home().tab('codex').open('cap:codex/files'); apart('this project, Codex')
         ok('q exits 0', a.finish() == 0); ok('0 banned words', not banned(a), banned(a)); out.update(a.verdicts(tag))
     ok('0 changes under HOME', fingerprint(home) == before)
@@ -1847,13 +2124,13 @@ def tool_files(cols, rows):
         a.home().open('cat:plugins'); plugins = a.all_rows(); snapshot(a, 'tool-files-plugins')
         ok('Plugins holds each extension and plugin once', sum(p.startswith('plugin:pi:') for p in plugins) == 5 and sum(p.startswith('plugin:opencode:') for p in plugins) == 1, plugins)
         quiet, off = (next(v for i, v in plugins.items() if i.startswith(p)) for p in ('plugin:codex:quiet', 'plugin:codex:codexoff'))
-        ok('a plugin that does not say is not called off, and one that says so is', quiet[1].startswith('on or off not stated') and quiet[2] is None and off[1].startswith('off') and off[2] == 'off', (quiet, off))
+        ok('a plugin that does not say is not called off, and one that says so is', quiet[1].startswith('on or off not stated') and quiet[2] is None and off[1].startswith('off') and [v for i, v in a.all_rows(a.states_).items() if i.startswith(('plugin:codex:quiet', 'plugin:codex:codexoff'))] in ([None, 'off'], ['off', None]), (quiet, off))
         a.goto_first().goto('plugin:pi:herdr-state.ts'); ok('an extension of a removed app is a leftover, and says whose', a.st['list'] and a.rows()[a.st['sel']][2] == 'attention' and a.says('Added by herdr') and a.says('herdr is not installed anymore'), a.text())
-        a.home().goto('find:hook:herdr'); ok('it counts with what else that app left', a.rows()['find:hook:herdr'][0] == '3 leftover items from herdr' and a.says('herdr-state.ts'), a.text())
-        a.home().tab('pi'); got = a.all_rows(); ok('pi has no hooks, but extensions', 'cap:pi/hooks' not in got and got['cap:pi/plugins'][0] == 'Extensions' and got['cap:pi/plugins'][1].startswith('5 on'), got)
+        a.find('find:hook:herdr'); ok('it counts with what else that app left', a.rows()['find:hook:herdr'][:2] == ('herdr', '3 leftover items') and a.says('3 leftover items from herdr') and a.says('herdr-state.ts'), a.text())
+        a.home().tab('pi'); got = a.all_rows(); ok('pi has no hooks, but extensions', 'cap:pi/hooks' not in got and got['cap:pi/plugins'][:2] == ('Extensions', '5'), got)
         a.goto_first().open('cap:pi/instructions', 'file:~/.pi/agent/AGENTS.md'); ok('its own instructions open without their secret', a.st['mode'] == 'reader' and 'password: <REDACTED>' in a.text(), a.text()); a.key(LEFT)
-        a.tab('opencode').open('cap:opencode/instructions').goto('file:~/.claude/CLAUDE.md'); ok('opencode reads the file of Claude Code, and says whose it is', a.says('Claude Code'), a.text() + str(a.all_rows()))
-        a.tab('codex').open('cap:codex/skills'); ok('Codex is not said to have a skill it was told to turn off', a.all_rows()['skill:~/.agents/skills/auto-one'][1] == 'off', a.text()); a.goto('skill:~/.agents/skills/auto-one')
+        a.home().tab('opencode').open('cap:opencode/instructions').goto('file:~/.claude/CLAUDE.md'); ok('opencode reads the file of Claude Code, and says whose it is', a.says('Claude Code'), a.text() + str(a.all_rows()))
+        a.home().tab('codex').open('cap:codex/skills'); ok('Codex is not said to have a skill it was told to turn off', a.all_rows()['skill:~/.agents/skills/auto-one'][1] == 'off', a.text()); a.goto('skill:~/.agents/skills/auto-one')
         ok('and its badge agrees', a.says('[Codex: off]'), a.pane())
         ok('q exits 0', a.finish() == 0); ok('0 banned words', not banned(a), banned(a)); out.update(a.verdicts(tag))
     ok('0 changes under HOME', fingerprint(home) == before)
@@ -1909,10 +2186,10 @@ def changes(cols, rows):
         ('missing skill shortcut', LINK, ['Add 1 shortcut for Claude Code', '~/.claude/skills/demo'], lambda: linked('demo') and not os.path.lexists(f'{skills}/manual-0'), False, False),
         ('deleted Codex folders', FOLDERS, ['Remove 2 deleted folders from Codex config', '/no/such/folder/one', '/no/such/folder/two', '~/.codex/config.toml'], lambda: '/no/such' not in read(config) and 'enabled = false' in read(config) and secrets['toml args'] in read(config), False, True),
         ('disabled plugin', PLUGIN, ['Remove 1 disabled plugin from settings', 'offplugin@market'], lambda: off() == {'onplugin@market': True} and json.loads(read(settings))['env']['OPENCODE_API_KEY'] == secrets['settings env key'], True, True),
-        ('broken shortcut', ['find:shortcut'], ['Delete 1 broken shortcut', '~/.claude/skills/ghost', 'Claude Code, opencode'], lambda: not os.path.lexists(f'{skills}/ghost'), True, False),
-        ('broken shortcut, from its tool', ['tab:claude-code', 'cap:claude-code/skills'], ['Delete 1 broken shortcut', '~/.claude/skills/ghost'], lambda: not os.path.lexists(f'{skills}/ghost'), False, False),
+        ('broken shortcut', ['look', 'find:shortcut'], ['Delete 1 broken shortcut', '~/.claude/skills/ghost', 'Claude Code, opencode'], lambda: not os.path.lexists(f'{skills}/ghost'), True, False),
+        ('broken shortcut, from its tool', ['tab:claude-code', 'cap:claude-code/skills', 'find:shortcut'], ['Delete 1 broken shortcut', '~/.claude/skills/ghost'], lambda: not os.path.lexists(f'{skills}/ghost'), True, False),
         ('leftover script', ['cat:hooks', 'hook:codex:script:plain.sh'], ['Delete 1 leftover script', '~/.codex/plain.sh', 'No Codex setting uses this'], lambda: not os.path.exists(at('.codex/plain.sh')) and os.path.exists(at('.codex/herdr-helper.sh')), True, True),
-    ] + ([] if takt else [('hook of a removed app', ['find:hook:takt'], ['Delete 1 leftover script', '~/.codex/takt-notify.sh'], lambda: not os.path.exists(at('.codex/takt-notify.sh')), True, True)])
+    ] + ([] if takt else [('hook of a removed app', ['look', 'find:hook:takt'], ['Delete 1 leftover script', '~/.codex/takt-notify.sh'], lambda: not os.path.exists(at('.codex/takt-notify.sh')), True, True)])
     if takt:
         out[f'{tag}: SKIP hook of a removed app (takt is on this Mac)'] = None
 
@@ -1934,7 +2211,7 @@ def changes(cols, rows):
             a.key(ESC)
         page_of(*FOLDERS); a.key(b'f\r')
         ok('Enter that arrives together with f, before the preview was seen, applies nothing', a.st['page'] == 'change:preview'); a.key(ESC)
-        for path in (['find:secret'], ['find:changes'], ['find:hook:Acme Helper'], ['cat:skills'], ['cat:skills', 'skill:~/.agents/skills/demo'], ['cat:plugins', 'plugin:codex:codexoff']):
+        for path in (['look', 'find:secret'], ['look', 'find:changes'], ['look', 'find:hook:Acme Helper'], ['cat:skills'], ['cat:skills', 'skill:~/.agents/skills/demo'], ['cat:plugins', 'plugin:codex:codexoff']):
             page_of(*path); was = a.text(); a.type('fyu'); ok(f'f, y and u do nothing on {path[-1]}', a.text() == was and 'f fix' not in a.keys_shown())
         page_of('cat:files', 'file:~/.codex/config.toml'); a.key(ENTER); was = a.text(); a.type('fyu'); ok('f, y and u do nothing inside a file', a.text() == was); a.key(ESC)
         a.type('/fuy'); ok('f, u and y are letters while searching', a.st['filter'] == 'fuy' and a.st['typing'], a.text()); a.key(ESC)
@@ -1953,12 +2230,12 @@ def changes(cols, rows):
             ok(f'{name}: one undo copy, for this user only', len(os.listdir(backups)) == 1 and all(os.lstat(p).st_mode & 0o077 == 0 for p in [backups, *saved]), saved)
             do(ENTER); a.ready(); ok(f'{name}: the list shows it at once', (a.st['sel'] != sel) == gone and 'u undo' in a.keys_shown() and ('f fix' not in a.keys_shown() or gone), a.text())
             do(b'u'); t = a.pane(); ok(f'{name}: u later asks first', a.st['page'] == 'change:preview' and 'Undo the last change' in t and 'edited after' not in t, a.text())
-            do(ESC); ok(f'{name}: and can be cancelled', applied() and a.st['mode'] == 'two')
+            do(ESC); ok(f'{name}: and can be cancelled', applied() and a.st['mode'] == 'columns')
             do(b'u', ENTER); ok(f'{name}: undone on disk to the last byte, no copy left', contents(home) == original and 'Everything is back as it was' in a.pane() and 'undo copy was deleted' in a.pane(), a.text())
             do(ESC).ready(); page_of(*path); do(b'f', ENTER); done = applied(); do(b'u')  # and again, with the one key
             ok(f'{name}: u on the result undoes it with one key', done and contents(home) == original and 'Undone.' in a.pane(), a.text())
             do(ENTER); a.ready(); ok(f'{name}: the same row is back and selected', a.st['sel'] == sel, (sel, a.st['sel']))
-        ok('nothing is left to undo', do(b'u').st['mode'] == 'two' and 'u undo' not in a.keys_shown()); ok('codex was not started', codex_calls() == calls)
+        ok('nothing is left to undo', do(b'u').st['mode'] == 'columns' and 'u undo' not in a.keys_shown()); ok('codex was not started', codex_calls() == calls)
         end('apply and undo')
 
     with session() as a:  # two changes, undone in turn; then edits made elsewhere
@@ -1970,7 +2247,7 @@ def changes(cols, rows):
         do(ENTER, ESC); ok('and does it once confirmed', contents(home) == original)
         page_of(*FOLDERS); do(b'f'); write(config, read(config).replace('/no/such/folder/one', home)); mine = read(config)
         do(ENTER); ok('files that changed under an open preview are shown again, not written', a.st['page'] == 'change:preview' and 'the preview was updated' in a.pane() and 'Remove 1 deleted folder' in a.pane() and 'cannot be fixed' not in a.pane() and read(config) == mine, a.text())
-        do(ESC); write(config, mine.replace(home, '/no/such/folder/one')); page_of('find:shortcut'); os.chmod(skills, 0o555)
+        do(ESC); write(config, mine.replace(home, '/no/such/folder/one')); page_of('look', 'find:shortcut'); os.chmod(skills, 0o555)
         do(b'f', ENTER); t = a.pane(); os.chmod(skills, 0o755)
         ok('a change that fails says so and leaves nothing behind', 'Nothing was changed' in t and 'could not write' in t and not os.path.exists(backups) and contents(home) == original, a.text())
         do(ESC); end('edits made elsewhere')
@@ -2015,14 +2292,14 @@ def changes(cols, rows):
             shutil.rmtree(os.path.join(backups, os.listdir(backups)[0], 'data')); do(ENTER if how == 'after u' else b'u'); t = a.pane()
             ok(f'missingcopy, {how}: it says the copy is unusable and promises nothing', 'is missing or damaged' in t and 'cannot be undone here' in t and not re.search(r'safe|try again|Undone\.', t) and 'Enter apply' not in a.keys_shown() and read(config) == applied_config, a.text())
             do(ESC); ok(f'missingcopy, {how}: u is no longer offered', 'u undo' not in a.keys_shown())
-            shutil.rmtree(backups); write(config, original[config][1].decode()); page_of('find:shortcut'); do(b'f', ENTER, b'u', ESC)  # reads everything again
+            shutil.rmtree(backups); write(config, original[config][1].decode()); page_of('look', 'find:shortcut'); do(b'f', ENTER, b'u', ESC)  # reads everything again
 
         page_of(*PLUGIN); do(b'f'); listed = 'offplugin@market' in a.pane()
         installed = write(at('.claude/plugins/installed_plugins.json'), json.dumps({'plugins': {'offplugin@market': [{'version': '1'}]}})); held = read(settings)
         do(ENTER); t = a.pane(); ok('newinstall: a plugin installed meanwhile stays in the settings', listed and asks() and 'Nothing here can be fixed automatically' in t and 'Enter apply' not in a.keys_shown() and read(settings) == held and not os.path.exists(backups), a.text())
         do(ENTER, b'y'); ok('newinstall: and cannot be confirmed any more', read(settings) == held and not os.path.exists(backups)); do(ESC); shutil.rmtree(os.path.dirname(installed))
 
-        write(config, '[projects."/no/such/folder/one"]\ntrust_level = "trusted"\n'); page_of('find:shortcut'); do(b'f', ENTER, b'u', ESC)
+        write(config, '[projects."/no/such/folder/one"]\ntrust_level = "trusted"\n'); page_of('look', 'find:shortcut'); do(b'f', ENTER, b'u', ESC)
         page_of(*FOLDERS); do(b'f'); calm = 'private values' not in a.pane()
         write(config, read(config) + f'[mcp_servers.demo.env]\nDEMO_API_KEY = "{secrets["toml env"]}"\n'); held = read(config)
         do(ENTER); ok('private: a key added meanwhile is warned about before anything is copied', calm and asks() and 'config.toml holds private values' in a.pane() and read(config) == held and not os.path.exists(backups), a.text())
@@ -2073,7 +2350,7 @@ def inspector(cols, rows):
         ('plugins', 'plugin:pi:tidy.ts'): (['Where ~/.pi/agent/extensions/tidy.ts', 'In tidy.ts', '3 tidyNotes'], ['Scope']),
         ('memory', 'memory:codex'): (['AGENTS.md', 'MCP servers 3, not measured'], []),
     }
-    for name, env, told in (('one cell', None, 1), ('two cells', None, 2), ('NO_COLOR', {'NO_COLOR': '1'}, 1)):
+    for name, env, told in (('one cell', None, 1), ('two cells, Nerd Font', {'MAMEMOP_ICONS': 'nerd'}, 2)):
         t_ = name + ': '
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
             a.ready()
@@ -2082,11 +2359,11 @@ def inspector(cols, rows):
                 ok(f'{t_}{id_} says what matters', all(a.says(x) for x in says), ([x for x in says if not a.says(x)], t))
                 ok(f'{t_}{id_} leaves out what goes without saying', not any(x in t for x in not_) and not re.search(r'All projects \(global\)|\b0 (?:values|private|keys)|Nothing needed|Press |\bNone\b', t), t)
             a.home().open('cat:files').goto('file:~/.claude/CLAUDE.md').key(ENTER); ok(t_ + 'a file opens with line numbers and hidden values', a.st['mode'] == 'reader' and re.search(r'\b3 +password: <REDACTED>', a.text()) and a.says('3 private values hidden'), a.text())
-            ok(t_ + 'and the frame says where it is', 'Line 1 of 86' in a.P.row_text(rows - 2), a.P.row_text(rows - 2)); a.keys(DOWN, DOWN); ok(t_ + 'the arrows scroll it', 'Line 3 of 86' in a.P.row_text(rows - 2), a.P.row_text(rows - 2))
+            ok(t_ + 'and says where it is', a.P.row_text(2).endswith('Line 1 of 86'), a.P.row_text(2)); ok(t_ + 'the bean says that something is hidden', a.bean() == 'Shh. I covered the private part.', a.bean()); a.keys(DOWN, DOWN); ok(t_ + 'the arrows scroll it', a.P.row_text(2).endswith('Line 3 of 86'), a.P.row_text(2))
             was = a.text(); a.type('p/fuv '); ok(t_ + 'keys of the list below do nothing there', a.text() == was, a.text())
-            a.home().goto('find:secret:SOME_TOKEN').key(ENTER); ok(t_ + 'a finding opens its file at the key', a.st['page'] == 'file:~/.claude/settings.json#env:SOME_TOKEN' and '"SOME_TOKEN": "<REDACTED>"' in a.text() and a.says('Only the "env" part is shown.'), a.text())
+            a.find('find:secret:SOME_TOKEN').key(ENTER); ok(t_ + 'a finding opens its file at the key', a.st['page'] == 'file:~/.claude/settings.json#env:SOME_TOKEN' and '"SOME_TOKEN": "<REDACTED>"' in a.text() and a.says('Only the "env" part is shown.'), a.text())
             code, raw = a.finish(), bytes(a.raw)
-            ok(t_ + 'q exits 0, and colour is used only when allowed', code == 0 and bool(COLOR_SGR.search(raw)) == (env is None)); ok(t_ + '0 banned words', not banned(a), banned(a))
+            ok(t_ + 'q exits 0', code == 0); ok(t_ + '0 banned words', not banned(a), banned(a))
             out.update(a.verdicts(f'{tag}, {name}'))
     ok('0 changes under HOME', fingerprint(home) == before)
     return out, {}, {}
@@ -2097,8 +2374,8 @@ def key_help(cols, rows):
     tag = f'key help {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-help-{cols}-{rows}'))
     before = fingerprint(home)
-    WORDS = ['Move, or scroll a file', 'Open a list, or read a file', 'Back to the page before', 'Close, clear the search, or go back', 'Next tool. Shift+Tab goes to the one before', 'Only this project, or all of this Mac', 'Search the list you are in', 'Preview a fix. Nothing changes until you confirm', 'Undo the last fix', 'Next theme, saved for next time', 'Refresh, and ask Codex', 'Close this', 'Quit', 'On', 'Off', 'Worth a look', 'Key in plain text']
-    for name, env, told in (('one cell', None, 1), ('two cells', {'MAMEMOP_ICONS': 'nerd'}, 2), ('NO_COLOR', {'NO_COLOR': '1'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
+    WORDS = ['Move, or scroll a file', 'Next column, open a list, or read a file', 'The column or the list before', 'Close, clear the search, or go back', 'Next agent. Shift+Tab goes to the one before', 'Only this project, or all of this Mac', 'Search the list you are in', 'Preview a fix. Nothing changes until you confirm', 'Undo the last fix', 'Next theme, saved for next time. Now: green bean', 'Refresh, and ask Codex', 'Close this', 'Quit', 'On', 'Off, or not used', 'Worth a look', 'Key in plain text', 'A share of the biggest', 'All tidy']
+    for name, env, told in (('one cell', None, 1), ('two cells', {'MAMEMOP_ICONS': 'nerd'}, 2), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
         t_ = name + ': '
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), env=env, ambiguous=told) as a:
             a.ready(); spot = lambda: {k: a.st[k] for k in ('page', 'sel', 'filter', 'scope', 'mode', 'scroll') if k in a.st}
@@ -2111,11 +2388,11 @@ def key_help(cols, rows):
                     ok(f'{t_}{where}: every key and mark is there, whole', a.st['page'] == 'help' and a.st['mode'] == 'dialog' and all(k in t for k in WORDS) and 'Space' not in t and '? close' in a.keys_shown(), a.text())
                     a.keys(SPACE, b'v', TAB, b'f', b'r', b'p', b'/', ENTER, b'u'); ok(f'{t_}{where}: no other key acts below it', a.st['page'] == 'help' and a.pane() == t, a.text())
                     a.key(close); ok(f'{t_}{where}: {close!r} closes it, and nothing else', a.text() == was and spot() == here, a.text())
-            over('the first screen'); a.open('cat:skills').key(DOWN); over('a list'); a.key(ENTER); over('a file'); a.key(LEFT)
-            a.type('/man'); a.key(b'?'); ok(t_ + 'while searching, ? is typed', a.st['typing'] and a.st['filter'] == 'man?' and a.st['mode'] == 'two', a.st); a.keys(BKSP, ENTER); over('a finished search'); a.key(ESC)
+            over('the first column'); a.open('cat:skills').key(DOWN); over('a list'); a.key(ENTER); over('a file'); a.key(LEFT)
+            a.type('/man'); a.key(b'?'); ok(t_ + 'while searching, ? is typed', a.st['typing'] and a.st['filter'] == 'man?' and a.st['mode'] == 'columns', a.st); a.keys(BKSP, ENTER); over('a finished search'); a.key(ESC)
             a.home().tab('codex'); over('the page of a tool')
             a.key(b'?'); snapshot(a, 'help-' + name.replace(' ', '-')); t = a.pane(); nerd = a.st['set'] == 'nerd'; ok(t_ + 'it says how to get the other icons', ('--icons plain' in t) == nerd and ('--icons nerd' in t) == (a.st['set'] == 'plain'), t)
-            code, raw = a.finish(), bytes(a.raw); ok(t_ + 'q quits from the help', code == 0); ok(t_ + 'colour only when allowed', bool(COLOR_SGR.search(raw)) == ('NO_COLOR' not in (env or {}))); ok(t_ + '0 banned words', not banned(a), banned(a))
+            code, raw = a.finish(), bytes(a.raw); ok(t_ + 'q quits from the help', code == 0); ok(t_ + '0 banned words', not banned(a), banned(a))
             out.update(a.verdicts(f'{tag}, {name}'))
     with App(*MIN_SIZE, home=home, tmpdir=tmp, secrets=secrets) as a:
         a.ready().key(b'?'); ok('it is whole in the smallest window too', all(k in a.pane() for k in WORDS), a.text()); a.finish(); out.update(a.verdicts(f'{tag}, {MIN_SIZE[0]}x{MIN_SIZE[1]}'))
@@ -2124,8 +2401,8 @@ def key_help(cols, rows):
 
 
 def themes(cols, rows):
-    """t goes through the 10 themes in the same layout and saves each, --theme and MAMEMOP_THEME only pick one, and nothing else is ever written."""
-    tag, names = f'themes {cols}x{rows}', list(PALETTES); out, ok = checks(tag)
+    """t goes from one theme to the other in the same layout and saves it, --theme and MAMEMOP_THEME only pick one, every older name is green, and nothing else is ever written."""
+    tag, names = f'themes {cols}x{rows}', ['green', 'gray']; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-themes-{cols}-{rows}'))
     app, saved, before = os.path.join(home, 'projects/app'), os.path.join(home, '.config/mamemop/theme'), fingerprint(home)
     utf = {'LC_ALL': 'en_US.UTF-8'}
@@ -2136,52 +2413,53 @@ def themes(cols, rows):
             a.ready().keys(DOWN, ENTER, LEFT, b'?', b'?'); got = a.st['theme']; code = a.finish()
             ok(f'{name} starts in {want}', got == want and code == 0, (got, code)); out.update(a.verdicts(f'{tag}, {name}'))
     for t in names:
-        starts(f'--theme {t}', t, args=['--theme', t], env={'MAMEMOP_THEME': 'berry' if t != 'berry' else 'sand', **({'TERM': 'xterm'} if names.index(t) % 2 else {})}, told=2)
-    for old in ('retro', 'pastel', 'toy'):
-        starts(f'the older name {old}', 'bean', args=['--theme', old])
-    starts('MAMEMOP_THEME=honey', 'honey', env={'MAMEMOP_THEME': 'honey'})
-    starts('MAMEMOP_THEME=constructor', 'bean', env={'MAMEMOP_THEME': 'constructor'})
-    starts('mamemop --theme peach, without a command', 'peach', args=['--theme', 'peach'], command=())
-    starts('nothing asked for', 'bean')
+        starts(f'--theme {t}', t, args=['--theme', t], env={'MAMEMOP_THEME': names[t == 'green']}, told=2)
+    for i, old in enumerate(OLD_THEMES):
+        starts(f'the older name {old}', 'green', **({'args': ['--theme', old]} if i % 2 else {'env': {'MAMEMOP_THEME': old}}))
+    starts('MAMEMOP_THEME=gray', 'gray', env={'MAMEMOP_THEME': 'gray'})
+    starts('MAMEMOP_THEME=constructor', 'green', env={'MAMEMOP_THEME': 'constructor'})
+    starts('mamemop --theme gray, without a command', 'gray', args=['--theme', 'gray'], command=())
+    starts('nothing asked for', 'green')
     ok('starting in any theme and moving around changes nothing under HOME', fingerprint(home) == before)
 
-    for name, env, told in (('one cell', None, 1), ('two cells, Nerd Font', {'MAMEMOP_ICONS': 'nerd'}, 2), ('16 colours', {'TERM': 'xterm'}, 1), ('NO_COLOR', {'NO_COLOR': '1'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
+    for name, env, told in (('one cell', None, 1), ('two cells, Nerd Font', {'MAMEMOP_ICONS': 'nerd'}, 2), ('light', {'MAMEMOP_BACKGROUND': 'light'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
         t_, config = name + ': ', os.path.join(TMP, f'config-{cols}-{re.sub("[ ,]+", "-", name)}')
-        with session({**(env or {}), 'XDG_CONFIG_HOME': config}, told=told) as a:
-            a.ready(); colour = 'NO_COLOR' not in (env or {}); shape = lambda: {k: v for k, v in a.st.items() if k not in ('f', 'theme', 'said', 'paint')}
+        with session({**(env or {}), 'XDG_CONFIG_HOME': config}, told=told, images=True) as a:
+            a.ready(); shape = lambda: {k: v for k, v in a.st.items() if k not in ('f', 'theme', 'speech', 'icons', 'picture')}
+            words_ = lambda: [l for l in (a.text() if a.st['page'] != 'help' else re.sub('Now: \\w+ bean', '', a.text())).split('\n')][:a.st['area']['y']]
 
             def cycle(where):
-                """t, 10 times: every theme once, in the same places, named in the row of the tabs, and back to the same screen."""
-                was, start, spot = a.text(), a.st['theme'], shape(); lines = was.split('\n'); seen, same, held, named = [], [], [], []
+                """t, twice: both themes, in the same places, named by the bean, and back again."""
+                was, spot = words_(), shape(); seen, same, held, named = [], [], [], []
                 for _ in names:
-                    a.key(b't'); now = a.st['theme']; seen.append(now); n = names.index(now) + 1; row = a.P.row_text(1)
-                    same.append(shape() == spot and (where == 'the help' or [l for i, l in enumerate(a.text().split('\n')) if i != 1] == [l for i, l in enumerate(lines) if i != 1]))
-                    held.append(read(os.path.join(config, 'mamemop/theme')) == now + '\n'); named.append(row.endswith(f'Theme: {now} ({n} of 10)' if colour else f'Theme: {now} (colors are off)'))
-                    snapshot(a, f'theme-{now}-{where.replace(" ", "-")}-{re.sub("[ ,]+", "-", name)}')
-                ok(f'{t_}{where}: t goes through all 10 themes', seen == [names[(names.index(start) + i) % 10] for i in range(1, 11)], seen)
+                    a.key(b't'); now = a.st['theme']; seen.append(now)
+                    same.append(shape() == spot and words_() == was); held.append(read(os.path.join(config, 'mamemop/theme')) == now + '\n')
+                    named.append(a.bean() == f'New colors! {now} bean, {names.index(now) + 1} of 2'); snapshot(a, f'theme-{now}-{where.replace(" ", "-")}-{re.sub("[ ,]+", "-", name)}')
+                ok(f'{t_}{where}: t goes to the other theme and back', seen == ['gray', 'green'], seen)
                 ok(f'{t_}{where}: in the very same layout', all(same), a.st); ok(f'{t_}{where}: each one is saved at once', all(held), held)
-                ok(f'{t_}{where}: and says its name at the end of the row of the tabs', all(named), a.P.row_text(1))
+                ok(f'{t_}{where}: and the bean says its name', all(named), a.bean())
             ok(t_ + 'nothing is saved before t', not os.path.exists(config))
-            cycle('the first screen'); a.key(DOWN); ok(t_ + 'the next key takes the name away', a.st['said'] is None and 'Theme:' not in a.text(), a.P.row_text(1))
-            a.open('cat:skills'); cycle('a list'); a.key(ENTER); cycle('a file'); a.key(b'?'); cycle('the help'); a.keys(ESC, LEFT); ok(t_ + 't is offered in the footer only where it changes something', ('t theme' in a.keys_shown()) == colour, a.keys_shown())
-            a.type('/t'); ok(t_ + 'while searching, t is typed', a.st['theme'] == 'bean' and a.st['filter'] == 't' and a.st['typing'], a.st); a.key(ESC)
-            a.home().open('cat:files').goto('file:~/.codex/config.toml').key(b'f').key(b't'); ok(t_ + 'over a fix preview, t does nothing', a.st['theme'] == 'bean' and a.st['page'] == 'change:preview', a.st)
-            a.keys(ESC, b't'); code, raw = a.finish(), bytes(a.raw)
-            ok(t_ + 'q exits 0, and the theme is all that was saved', code == 0 and {os.path.relpath(os.path.join(d, f), config): read(os.path.join(d, f)) for d, _, fs in os.walk(config) for f in fs} == {'mamemop/theme': 'berry\n'}); ok(t_ + 'colour only when allowed', bool(COLOR_SGR.search(raw)) == colour)
+            cycle('the first column'); a.key(DOWN); ok(t_ + 'the next key takes the name away', 'New colors!' not in a.text(), a.bean())
+            a.home().open('cat:skills'); cycle('a list'); a.key(DOWN); a.key(ENTER); cycle('a file'); a.key(b'?'); cycle('the help'); a.keys(ESC, LEFT); a.home().tab('codex'); cycle('the tab of a tool'); a.home()
+            ok(t_ + 't is offered in the footer', 't theme' in a.keys_shown() or cols < 160, a.keys_shown())
+            a.type('/t'); ok(t_ + 'while searching, t is typed', a.st['theme'] == 'green' and a.st['filter'] == 't' and a.st['typing'], a.st); a.key(ESC)
+            a.home().open('cat:files').goto('file:~/.codex/config.toml').key(b'f').key(b't'); ok(t_ + 'over a fix preview, t does nothing', a.st['theme'] == 'green' and a.st['page'] == 'change:preview', a.st)
+            a.keys(ESC, b't'); code = a.finish()
+            ok(t_ + 'q exits 0, and the theme is all that was saved', code == 0 and {os.path.relpath(os.path.join(d, f), config): read(os.path.join(d, f)) for d, _, fs in os.walk(config) for f in fs} == {'mamemop/theme': 'gray\n'})
             out.update(a.verdicts(f'{tag}, {name}'))
         with session({'XDG_CONFIG_HOME': config}, told=told) as a:
-            a.ready(); ok(t_ + 'the next start uses it', a.st['theme'] == 'berry', a.st['theme']); a.finish()
+            a.ready(); ok(t_ + 'the next start uses it', a.st['theme'] == 'gray', a.st['theme']); a.finish()
         if name == 'one cell':
-            starts('--theme over the saved one', 'sand', env={'XDG_CONFIG_HOME': config}, args=['--theme=sand']); starts('MAMEMOP_THEME over the saved one', 'citrus', env={'XDG_CONFIG_HOME': config, 'MAMEMOP_THEME': 'citrus'})
-    old = os.path.join(TMP, f'config-old-{cols}'); write(os.path.join(old, 'mamemop/theme'), 'retro\n')
+            starts('--theme over the saved one', 'green', env={'XDG_CONFIG_HOME': config}, args=['--theme=green']); starts('MAMEMOP_THEME over the saved one', 'green', env={'XDG_CONFIG_HOME': config, 'MAMEMOP_THEME': 'green'})
+    old = os.path.join(TMP, f'config-old-{cols}'); write(os.path.join(old, 'mamemop/theme'), 'strawberry\n')
     with session({'XDG_CONFIG_HOME': old}) as a:
         a.ready().key(DOWN); first, held = a.st['theme'], read(os.path.join(old, 'mamemop/theme')); a.key(b't'); a.finish()
-        ok('a saved name of the older themes starts in bean, and the file is left alone until t', (first, held, read(os.path.join(old, 'mamemop/theme'))) == ('bean', 'retro\n', 'berry\n'), (first, held))
+        ok('a saved name of the older themes starts in green, and the file is left alone until t', (first, held, read(os.path.join(old, 'mamemop/theme'))) == ('green', 'strawberry\n', 'gray\n'), (first, held))
     ok('0 changes under HOME while XDG_CONFIG_HOME is elsewhere', fingerprint(home) == before)
     locked = os.path.join(TMP, f'locked-{cols}'); os.makedirs(locked, 0o555)
     with session({'XDG_CONFIG_HOME': locked}) as a:
-        a.ready().keys(b't', b't'); got = a.st['theme']; code = a.finish(); ok('where nothing can be saved, t still works and says nothing', got == 'citrus' and code == 0 and not os.listdir(locked) and b'EACCES' not in a.raw, got)
-    for want in ('berry', 'citrus'):  # XDG_CONFIG_HOME must be absolute, or it does not count
+        a.ready().key(b't'); got = a.st['theme']; code = a.finish(); ok('where nothing can be saved, t still works and says nothing', got == 'gray' and code == 0 and not os.listdir(locked) and b'EACCES' not in a.raw, got)
+    for want in ('gray', 'green'):  # XDG_CONFIG_HOME must be absolute, or it does not count
         with session({'XDG_CONFIG_HOME': 'not/absolute'}) as a:
             a.ready().key(b't'); a.finish()
         ok(f'without XDG_CONFIG_HOME, {want} is saved in ~/.config', read(saved) == want + '\n')
@@ -2204,7 +2482,7 @@ def icons(cols, rows):
     places = {}
     for args, env, command in ((['--icons', 'nerd'], {'MAMEMOP_ICONS': 'plain'}, ('tui',)), (['--icons=plain'], {'TERM_PROGRAM': 'ghostty'}, ('tui',)), (['--icons', 'nerd'], {}, ())):
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, args=args, env=env, command=command, ambiguous=1) as a:
-            a.ready(); first = a.st['set'], [(l['id'], l['row'], l['nameX']) for l in a.st['list']], a.st['frames']; a.open('cat:hooks').keys(ENTER, LEFT, LEFT, TAB, TAB); a.finish()
+            a.ready(); first = a.st['set'], [(l['id'], l['row'], l['nameX']) for l in a.st['kinds']], a.st['widths']; a.open('cat:hooks').keys(ENTER, LEFT, LEFT, TAB, TAB); a.finish()
             ok(f'{" ".join(("mamemop", *command, *args))} wins over the rest', first[0] == args[-1].split('=')[-1], first[0]); places[first[0]] = first[1:]; out.update(a.verdicts(f'{tag}, {" ".join((*command, *args))}'))
     ok('both sets put every name in the same place', places['nerd'] == places['plain'], places)
     ok('0 changes under HOME', fingerprint(home) == before)
@@ -2268,13 +2546,13 @@ def tool_overview(cols, rows):
     build_tools(home, secrets, False); os.makedirs(tmp)
     before, app, N = fingerprint(home), os.path.join(home, 'projects/app'), 'Not set up yet'
     want = {  # tool: (its settings, what is set up, what is not, what could not be checked), in the order of capabilities.mjs
-        'claude-code': (['Model opus[1m]', 'Starting mode acceptEdits', 'Sandbox not set here', 'Written in ~/.claude/settings.json'], ['Instructions CLAUDE.md · 10 bytes', 'Rule files 2', 'Skills 1 on', 'Helper agents reviewer.md', 'Hooks 1', 'MCP servers 1 on', 'Plugins 1 on, 1 off', 'Commands old.md', 'Chat memory', 'Settings files 3'], ['Output styles', 'Themes'], []),
-        'codex': (['Model gpt-6', 'Reasoning high', 'Approvals not set here', 'Sandbox custom value set', 'Written in ~/.codex/config.toml'], ['Instructions', 'Helper agents reviewer.toml', 'MCP servers 1 on', 'Chat memory', 'Settings files 1'], ['Skills', 'Hooks', 'Plugins'], []),
-        'antigravity': (['Model Gemini Pro (High)', 'Starting mode plan', 'Sandbox true', 'Theme custom value set', 'Written in ~/.gemini/antigravity-cli/settings.json'], ['Instructions', 'Chat memory', 'Settings files 2'], ['Rule files', 'Skills', 'Helper agents', 'MCP servers', 'Plugins', 'Themes'], ['Hooks']),
-        'pi': (['Provider example', 'Model custom value set', 'Thinking high', 'Theme not set here', 'Written in ~/.pi/agent/settings.json'], ['Instructions', 'Extensions 4 on', 'Prompt templates review.md', 'Chat memory', 'Settings files 1'], ['Skills', 'MCP servers', 'Themes'], []),
-        'opencode': (['Model from an environment variable', 'Starting agent build', 'Theme tokyonight', 'Written in ~/.config/opencode/opencode.json', '~/.config/opencode/cli.json'], ['Instructions', 'Skills 1 on', 'Helper agents', 'Commands', 'Chat memory', 'Settings files 2'], ['MCP servers', 'Plugins', 'Themes'], []),
+        'claude-code': (['Model opus[1m]', 'Starting mode acceptEdits', 'Sandbox not set here', 'Written in ~/.claude/settings.json'], ['Instructions', 'Rule files 2', 'Skills 1', 'Helper agents', 'Hooks 1', 'MCP Servers 1', 'Plugins 2', 'Commands', 'Chat Memory 1 KB', 'Settings files 3'], ['Output styles', 'Themes'], []),
+        'codex': (['Model gpt-6', 'Reasoning high', 'Approvals not set here', 'Sandbox custom value set', 'Written in ~/.codex/config.toml'], ['Instructions 2', 'Helper agents', 'MCP Servers 1', 'Chat Memory 1 KB', 'Settings files 1'], ['Skills', 'Hooks', 'Plugins'], []),
+        'antigravity': (['Model Gemini Pro (High)', 'Starting mode plan', 'Sandbox true', 'Theme custom value set', 'Written in ~/.gemini/antigravity-cli/settings.json'], ['Instructions 2', 'Chat Memory 1 KB', 'Settings files 2'], ['Rule files', 'Skills', 'Helper agents', 'MCP Servers', 'Plugins', 'Themes'], ['Hooks']),
+        'pi': (['Provider example', 'Model custom value set', 'Thinking high', 'Theme not set here', 'Written in ~/.pi/agent/settings.json'], ['Instructions 2', 'Extensions 4', 'Prompt templates', 'Chat Memory 1 KB', 'Settings files 1'], ['Skills', 'MCP Servers', 'Themes'], []),
+        'opencode': (['Model from an environment variable', 'Starting agent build', 'Theme tokyonight', 'Written in ~/.config/opencode/opencode.json', '~/.config/opencode/cli.json'], ['Instructions 2', 'Skills 1', 'Helper agents', 'Commands', 'Chat Memory 1 KB', 'Settings files 2'], ['MCP Servers', 'Plugins', 'Themes'], []),
     }
-    looks = [('one cell', {}, 1), ('two cells', {'MAMEMOP_THEME': 'strawberry', 'MAMEMOP_ICONS': 'nerd'}, 2), ('NO_COLOR', {'NO_COLOR': '1'}, 1), ('16 colours', {'TERM': 'xterm', 'MAMEMOP_THEME': 'arcade'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None)]
+    looks = [('one cell', {}, 1), ('two cells', {'MAMEMOP_THEME': 'gray', 'MAMEMOP_ICONS': 'nerd'}, 2), ('outside UTF-8', {'LC_ALL': 'C'}, None)]
     for name, env, told in looks:
         t_, ascii_ = name + ': ', name == 'outside UTF-8'
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
@@ -2282,13 +2560,13 @@ def tool_overview(cols, rows):
             for tool, (settings, done, todo, unsure) in want.items():
                 a.home().tab(tool); snapshot(a, f'overview-{tool}-{name.replace(" ", "-")}')
                 ok(f'{t_}{tool}: its settings, as the files have them', a.st['sel'] == 'set:key' and all(a.says(s) for s in settings), a.pane())
-                got = a.all_rows(); texts = [f'{n} {s}'.strip() for i, (n, s, _) in got.items() if i != 'set:key']; seen = '\n'.join(t for t, (p, _) in a.screens.items() if p == f'{tool}:')
-                ok(f'{t_}{tool}: what is set up, then what is not, in one order', len(texts) == len(done) + len(todo) + len(unsure) and all(t.replace(',', ' ·', 1).startswith(w) or t.startswith(w.replace(' ·', ',')) or t.startswith(w) for t, w in zip(texts, [*done, *unsure, *todo])), texts)
-                ok(f'{t_}{tool}: under their headings', 'Set up ' in seen and N in seen and ('Could not check' in seen) == bool(unsure), seen[-900:])
+                got = a.all_rows(); got.pop('look', None); texts = [f'{n} {s}'.strip() for i, (n, s, _) in got.items() if i != 'set:key']; heads = [h['text'] for h in a.st['heads'] if h['x'] == 2]
+                ok(f'{t_}{tool}: what is set up with its count, then what is not, in one order', texts == [*done, *unsure, *todo], texts)
+                ok(f'{t_}{tool}: what is not set up is under its heading, and faint', heads == ['Could not check'] * bool(unsure) + [N] and all(k['dim'] == (k['name'] in todo + unsure) for k in a.st['kinds'] if k['id'].startswith('cap:')), (heads, a.st['kinds']))
                 for i, id_ in enumerate(list(got)[1:]):
-                    a.goto(id_); what = list(got)[1 + i]
+                    a.goto_first().goto(id_); what = list(got)[1 + i]
                     if i < len(done):
-                        ok(f'{t_}{what}: Enter opens or reads what is there', {'Enter open', 'Enter read'} & set(a.keys_shown()), a.keys_shown()); a.key(ENTER)
+                        ok(f'{t_}{what}: Enter leads to its list, or reads its only file', len({'→ column', 'Right column', 'Enter read'} & set(a.keys_shown())) == 1, a.keys_shown()); a.key(ENTER)
                         ok(f'{t_}{what}: and it is there', a.st['page'] != f'{tool}:' and (a.st['mode'] == 'reader' or a.st['items'] > 0) and 'cannot be read' not in a.text(), a.text()); a.key(LEFT)
                     elif i >= len(done) + len(unsure):
                         t = a.pane(); was = a.text(); a.keys(ENTER, b'f')
@@ -2299,10 +2577,10 @@ def tool_overview(cols, rows):
             for tool, cap, says in (('claude-code', 'agents', 'password: <REDACTED>'), ('codex', 'agents', 'api_key = "<REDACTED>"'), ('pi', 'prompts', 'token: <REDACTED>')):
                 a.home().tab(tool).open(f'cap:{tool}/{cap}'); ok(f'{t_}{tool}, {cap}: a single file is read at once, with hidden values', a.st['mode'] == 'reader' and says in a.text(), a.text())
             a.home().tab('claude-code').key(b'p'); got = a.all_rows(); seen = '\n'.join(t for t, (p, _) in a.screens.items() if p == 'claude-code:')
-            ok(f'{t_}in a project: the settings of its own files', got['set:key'][1] == 'sonnet, plan' and a.says('Model sonnet') and a.says('Starting mode plan'), a.pane())
-            ok(f'{t_}in a project: what is set up everywhere is not called missing', 'Not set up in this project' in seen and got['cap:claude-code/rules'][1] == 'set for all projects' and 'cap:claude-code/themes' not in got, got)
-            a.key(b'p').key(b'/').type('style').key(ENTER); ok(f'{t_}/ finds a row of the page', a.st['sel'] == 'cap:claude-code/styles' and a.st['items'] == 1, a.text()); a.key(ESC)
-            code, raw = a.finish(), bytes(a.raw); ok(t_ + 'q exits 0, and colour is used only when allowed', code == 0 and bool(COLOR_SGR.search(raw)) == (name != 'NO_COLOR')); ok(t_ + '0 banned words', not banned(a), banned(a))
+            ok(f'{t_}in a project: the settings of its own files', a.says('Model sonnet') and a.says('Starting mode plan'), a.pane())
+            ok(f'{t_}in a project: what is set up everywhere is not called missing', 'Not in this project' in seen and 'cap:claude-code/themes' not in got and a.goto('cap:claude-code/rules').says('It is set up for all projects, and not in this one.'), got)
+            a.key(b'p').key(b'/').type('style').key(ENTER); ok(f'{t_}/ finds a row of the page', a.st['sel'] == 'kind:styles' and a.st['items'] == 2, (a.st['sel'], a.st['page'], a.st['filter'])); a.key(ESC)
+            code, raw = a.finish(), bytes(a.raw); ok(t_ + 'q exits 0', code == 0); ok(t_ + '0 banned words', not banned(a), banned(a))
             out.update(a.verdicts(f'{tag}, {name}'))
     ok('0 changes under HOME', fingerprint(home) == before)
 
@@ -2316,7 +2594,7 @@ def tool_overview(cols, rows):
                 a.home().tab(tool)
                 for id_ in a.all_rows():
                     a.goto_first().goto(id_)
-                    if 'Enter open' in a.keys_shown():
+                    if '→ column' in a.keys_shown():
                         a.key(ENTER); a.all_rows(); last = None
                         while a.st['sel'] != last:
                             last = a.st['sel']; a.key(DOWN)
@@ -2357,7 +2635,7 @@ def tool_overview_edges(cols, rows):
                 seen += len(pages); a.home().key(b'p')
             ok(f'files with keys and values nobody expects ({n + 1} of {len(ODD)}): every page still opens', seen > 20, seen)
             if doc.endswith(': '):
-                got = [n_ for i, (n_, _, _) in a.all_rows().items() if i.startswith('find:broken:')]; ok('files that cannot be read are worth a look', len(got) >= 5 and all("can't be read" in g for g in got), got)
+                got = [f for i, (_, f, _) in a.home().open('look').all_rows().items() if i.startswith('find:broken:')]; ok('files that cannot be read are worth a look', len(got) >= 5 and all("can't be read" in g for g in got), got)
             a.finish(); out.update(a.verdicts(tag + f', unexpected values {n + 1}'))
     return out, {}, {}
 
@@ -2382,16 +2660,17 @@ def finding_titles(cols, rows):
 
         def shown(kind):  # what the rows say on the screen itself
             got, last = [], None
-            a.goto_first().goto(kind)
+            a.home().open('look').goto(kind)
             while a.st['sel'].startswith(kind) and a.st['sel'] != last:
-                last = a.st['sel']; l = next(l for l in a.st['list'] if l['on']); got.append(''.join(' ' if x is None else x[0] for x in a.P.g[l['row']][l['nameX']:l['x'] + l['w']]).split('  ')[0].strip()); a.key(DOWN)
+                last = a.st['sel']; l = next(l for l in a.st['list'] if l['on']); got.append(''.join(' ' if x is None else x[0] for x in a.P.g[l['row']][l['nameX']:a.st['widths']['kinds'] + a.st['widths']['items'] - 2]).strip()); titles.append(a.st['title']); a.key(DOWN)
             return got
-        named = lambda got, keys_: len(got) == len(keys_) and all(g.startswith(k) for g, k in zip(got, keys_))
-        got = shown('find:secret:'); ok('each plaintext key has a row that names it, whole', named(got, keys + project_keys), got)
-        got = shown('find:shortcut:'); ok('each broken shortcut has a row that names it', sorted(got) == sorted(f'Broken skill shortcut: {n}' for n in names), got)
+        titles = []
+        got = shown('find:secret:'); ok('each plaintext key has a row that names it, whole', got == keys + project_keys, got)
+        got = shown('find:shortcut:'); ok('each broken shortcut has a row that names it', sorted(got) == sorted(names), got)
+        ok('and beside it stands what is wrong', set(titles) == {*(f'{k} is plaintext in settings.json' for k in keys), *(f'{k} is plaintext in settings.local.json' for k in project_keys), *(f'Broken skill shortcut: {n}' for n in names)}, titles)
         for name, title in ((keys[1], f'{keys[1]} is plaintext in settings.json'), (names[1], f'Broken skill shortcut: {names[1]}')):
-            a.type('/' + name.lower()).key(ENTER); ok(f'search finds the finding for {name}', a.st['sel'].startswith('find:') and a.rows()[a.st['sel']][0] == title, a.text()); a.key(ESC)
-        a.key(b'p'); got = shown('find:secret:'); ok('in the project only its own', named(got, project_keys), got)
+            a.home().type('/' + name.lower()).key(ENTER); ok(f'search finds the finding for {name}', a.st['sel'].startswith('find:') and a.st['title'] == title, a.text()); a.key(ESC)
+        a.home().key(b'p'); got = shown('find:secret:'); ok('in the project only its own', got == project_keys, got)
         ok('q exits 0', a.finish() == 0); out.update(a.verdicts(tag))
     ok('0 changes under HOME', fingerprint(home) == before)
     return out, {}, {}
@@ -2411,26 +2690,26 @@ def codex_key(cols, rows):
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, ambiguous=1) as a:
         a.ready(); t = a.text(); snapshot(a, 'codex-key')
         ok(f'first frame in {a.first_ms:.0f} ms (under 500)', a.first_ms < 500)
-        ok('the first screen does not say all is tidy', not a.says('All tidy!') and not a.says('Everything looks sparkly.') and 'all tidy' not in t and '1 key' in a.P.row_text(0), t)
-        got = {i: r for i, r in a.all_rows().items() if i.startswith('find:')}
-        ok('All lists the key, and only that', len(got) == 1 and next(iter(got)).startswith(found) and next(iter(got.values())) == ('DOCS_API_KEY is plaintext in config.toml', 'Codex', 'secret'), got)
+        ok('the first screen does not say all is tidy', a.bean() == 'Oops! A key is sitting out in the open.' and 'All tidy!' not in t and 'sparkly' not in t, t)
+        ok('and there is something worth a look', a.rows().get('look') == ('Worth a look', '1', 'secret'), a.rows())
+        got = a.open('look').all_rows()
+        ok('it is the key, and only that', len(got) == 1 and next(iter(got)).startswith(found) and next(iter(got.values())) == ('DOCS_API_KEY', 'Codex, config.toml', 'secret'), got)
         if not got:
             a.finish(); return out, {}, {}
         t = a.goto(found).pane(); snapshot(a, 'codex-key-finding')
-        ok('beside it: the tool, the file, the server and what to do', t.lstrip().startswith('Codex') and all(a.says(x) for x in ('DOCS_API_KEY in plain text', '~/.codex/config.toml', 'mcp_servers.docs.env', 'environment variable')), t)
+        ok('beside it: the tool, the file, the server and what to do', a.st['title'] == 'DOCS_API_KEY is plaintext in config.toml' and all(a.says(x) for x in ('Codex', 'DOCS_API_KEY in plain text', '~/.codex/config.toml', 'mcp_servers.docs.env', 'environment variable')), t)
         a.key(ENTER); ok('Enter opens the file, with the value hidden', a.st['mode'] == 'reader' and 'DOCS_API_KEY = "<REDACTED>"' in a.text(), a.text())
-        a.home().tab('codex'); row = a.all_rows()['cap:codex/files']; ok('the Codex tab is marked, and so are its files', '! Codex' in re.sub(r'\s+', ' ', a.P.row_text(1)) and row[1:] == ('1 1 key', 'secret'), (a.P.row_text(1), row))
-        t = a.goto('cap:codex/files').pane(); snapshot(a, 'codex-key-tab'); ok('the Codex tab names the key', 'DOCS_API_KEY in plain text' in t, t)
-        a.key(ENTER).goto('file:~/.codex/config.toml'); ok('and so does the file in its list', a.says('DOCS_API_KEY in plain text'), a.text())
-        a.home().key(b'p'); ok('it is not a key of the project', not any(i.startswith('find:') for i in a.all_rows()), a.text())
+        a.home().tab('codex'); row = a.all_rows()['cap:codex/files']; ok('the Codex tab is marked, and so are its files', '! Codex' in flat(a.P.row_text(0)) and row[1:] == ('1', 'secret'), (a.P.row_text(0), row))
+        a.goto('cap:codex/files').key(ENTER).goto('file:~/.codex/config.toml'); snapshot(a, 'codex-key-tab'); ok('and so is the file in its list, which names the key', a.says('DOCS_API_KEY in plain text'), a.text())
+        a.home().key(b'p'); ok('it is not a key of the project', 'look' not in a.all_rows(), a.text())
         ok('q exits 0', a.finish() == 0); out.update(a.verdicts(tag))
     ok('0 changes under HOME', fingerprint(home) == before)
     write(config, read(config) + server('search', secrets['search']))
     write(os.path.join(app, '.mcp.json'), json.dumps({'mcpServers': {'web': {'command': 'npx', 'env': {'PROJECT_TOKEN': secrets['project']}}}}))
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, ambiguous=1) as a:
-        a.ready(); got = [r[0] for i, r in a.all_rows().items() if i.startswith('find:secret:')]
-        ok('the same key of two servers is told apart', got == ['DOCS_API_KEY (docs) is plaintext in config.toml', 'DOCS_API_KEY (search) is plaintext in config.toml', 'PROJECT_TOKEN is plaintext in .mcp.json'], got)
-        a.key(b'p'); got = [i for i in a.all_rows() if i.startswith('find:secret:')]; ok('in the project only its own', len(got) == 1 and got[0].startswith('find:secret:PROJECT_TOKEN'), got)
+        a.ready(); got = [r[0] for i, r in a.open('look').all_rows().items() if i.startswith('find:secret:')]
+        ok('the same key of two servers is told apart', got == ['DOCS_API_KEY (docs)', 'DOCS_API_KEY (search)', 'PROJECT_TOKEN'], got)
+        a.home().key(b'p').open('look'); got = [i for i in a.all_rows() if i.startswith('find:secret:')]; ok('in the project only its own', len(got) == 1 and got[0].startswith('find:secret:PROJECT_TOKEN'), got)
         a.goto('find:secret:PROJECT_TOKEN'); ok('which can be shared', a.says('people you share the project with') and a.says('~/projects/app/.mcp.json'), a.pane())
         a.key(ENTER); ok('Enter opens the servers of the project at the key', a.st['page'].endswith('.mcp.json#mcpServers:PROJECT_TOKEN') and '"PROJECT_TOKEN": "<REDACTED>"' in a.text(), a.text())
         a.finish(); out.update(a.verdicts(tag + ', more servers'))
@@ -2534,7 +2813,7 @@ for (const f of Object.values(FINDINGS)) for (const d of [S, { ...S, keys: ['A_K
 for (const cap of Object.keys(T.CAPABILITY)) if (T.CAPABILITY[cap].means) for (const d of [{ tool: 'Tool', at: '~/x/' }, { tool: 'Tool', at: '~/x/', folder: true, plugins: 'A plugin', inProject: true }]) walk(explain('cap:' + cap, d))
 for (const t of titles) strings.add(t)
 walk(T.hookMoment('script', true)); walk(T.hookMoment('script', false))
-console.log(JSON.stringify({ strings: [...strings], short: [...titles, ...Object.values(T.CAPABILITY).map(c => c.name)], commands: [...strings].flatMap(s => s.match(/mamemop (?!crashed)[a-z]+/g) || []) }))
+console.log(JSON.stringify({ strings: [...strings], short: [...titles, ...Object.values(T.CAPABILITY).map(c => c.name)], commands: [...strings].flatMap(s => s.match(/mamemop (?!crashed|needs|looks)[a-z]+/g) || []) }))
 '''
 
 
@@ -2625,7 +2904,7 @@ def non_tty(check):
         r = subprocess.run(['node', CLI, 'tui'], stderr=subprocess.PIPE, env=env, timeout=10, **kw)
         check(f'no TTY, {name}: exit {r.returncode}, one clear line', r.returncode == 1 and r.stderr == b'mamemop: tui needs an interactive terminal (TTY)\n' and not r.stdout, r.stderr[:200])
     r = subprocess.run(['node', CLI, 'tui', '--help'], stdin=s, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=10)
-    check('tui --help prints help and exits 0', r.returncode == 0 and b'mamemop tui' in r.stdout and not re.search(rb'MAMEMOP_(?!THEME|ICONS)|--explain|--width|crash|\x1b', r.stdout))
+    check('tui --help prints help and exits 0', r.returncode == 0 and b'mamemop tui' in r.stdout and not re.search(rb'MAMEMOP_(?!THEME|ICONS|BACKGROUND)|--explain|--width|crash|\x1b', r.stdout))
     for f in ('--explain', '--codex-fixture-count', '--render', '--width', '--ambiguous', '--simulate-crash', '--state-fd'):
         r = subprocess.run(['node', CLI, 'tui', f], stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=10)
         r.returncode == 1 and b'unknown option' in r.stderr or check(f'{f} is not a flag', False)
@@ -2674,7 +2953,7 @@ def codex_only_on_r(check):
     write(os.path.join(SHIM, 'codex'), f'#!/bin/sh\necho "$@" >> "{CODEX_LOG}"\nexit 1\n', 0o755)
     with session() as a:
         a.ready().key(b'r').wait(lambda: a.st['ready'], what='refresh')
-        check('a failing codex is reported and the last answer is kept', 'Could not check Codex' in a.text() and read(cache) == json.dumps(saved, separators=(',', ':')), a.text())
+        check('a failing codex is reported and the last answer is kept', 'Codex could not be checked.' in a.text() and read(cache) == json.dumps(saved, separators=(',', ':')), a.text())
         a.finish()
     EXPECTED_CODEX_CALLS += codex_calls() - n0
 
@@ -2682,7 +2961,7 @@ def codex_only_on_r(check):
 OTHER_SIZES = [MIN_SIZE, (200, 60)]
 SMALL_SIZES = [(109, 24), (110, 23), (109, 60), (200, 23), (80, 24), (60, 16), (40, 12), (20, 6)]
 SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in SIZES}
-SMOKE_KEYS = ('startup', 'real_scenario', 'codex_key', 'redaction_smoke', 'config_roots', 'restore', 'terminal_replies')
+SMOKE_KEYS = ('startup', 'real_scenario', 'codex_key', 'redaction_smoke', 'config_roots', 'restore', 'terminal_replies', 'color_guard', 'bean_images')
 SCENARIO_DOCS = {
     'tool_overview_edges': '110x30 and 160x45 (--size picks one): settings files with keys and values nobody expects, and files that cannot be read',
     'tool_overview': '110x30 and 160x45 (--size picks one): key settings, Set up and Not set up yet of all 5 tools, with 0 leaks',
@@ -2693,7 +2972,7 @@ SCENARIO_DOCS = {
     'real_upgrades': '110x30 and 160x45 (--size picks one): scope, search and work only on this Mac',
     'mock_upgrades': '110x30 and 160x45 (--size picks one): worktrees, sources of skills, apps, and a search that never finds a hidden value',
     'linked_skills': '110x30 and 160x45 (--size picks one): skills of each tool: on, off and not there',
-    'shell': '110x30 and 160x45 (--size picks one): header, tabs, frames, footer and the bean, 16 colours, NO_COLOR and ASCII',
+    'shell': '110x30 and 160x45 (--size picks one): tabs, columns, footer and the bean, both widths, Nerd Font, light and ASCII',
     'scope_toggle': '110x30 and 160x45 (--size picks one): p keeps the page, the selected item and the search; empty pages say so',
     'chat_memory': '110x30 and 160x45 (--size picks one): chat memory per tool, against the disk and mamemop bloat',
     'mcp_servers': '110x30 and 160x45 (--size picks one): MCP servers of all 6 tools, grouped, opened and redacted',
@@ -2705,18 +2984,22 @@ SCENARIO_DOCS = {
     'icons': '110x30 (--size picks one): --icons, MAMEMOP_ICONS and the terminal decide the icons, and the layout stays',
     'inspector': '110x30 and 160x45 (--size picks one): what stands beside a list for every kind of item, and the reader, redacted',
     'key_help': '110x30 and 160x45 (--size picks one): ? opens every key, ? Esc and Left close it, and searching can type it',
-    'themes': '110x30 and 160x45 (--size picks one): t, --theme and MAMEMOP_THEME, one layout for all 10 themes, and nothing saved but on t',
+    'themes': '110x30 and 160x45 (--size picks one): t, --theme and MAMEMOP_THEME, one layout for both themes, every older name, and nothing saved but on t',
     'finding_titles': '110x30 and 160x45 (--size picks one): plaintext keys and broken shortcuts are told apart by name',
     'codex_key': '110x30 and 160x45 (--size picks one): a plaintext key that only Codex has is never "All tidy!" (used by --smoke)',
     'real_sizes': '110x24 and 200x60 (--size runs only that size): layout checks',
     'real_resize': 'fixed 160x45 -> 80x24 -> 160x45 (ignores --size): live resize shows the notice, and keeps the item',
-    'too_small': 'fixed 8 sizes below 110x24 (ignores --size): only the notice, no key but q and Ctrl+C, NO_COLOR, ASCII, themes and 0 leaks',
+    'too_small': 'fixed 8 sizes below 110x24 (ignores --size): only the notice, no key but q and Ctrl+C, ASCII, themes and 0 leaks',
     'too_small_live': 'fixed 160x45 and smaller (ignores --size): page, selection, search and open dialogs come back, and nothing unseen is confirmed',
     'restore': '--size (default 110x24): terminal restored after q, Ctrl+C, crash, SIGTERM, SIGHUP and bare q',
     'terminal_replies': '110x30 (--size picks one): dark, light, cut, late and missing answers about the background and images, with 0 of them taken for a key (used by --smoke)',
     'lone_esc': '110x30 (--size picks one): Esc on its own right after startup and right after r is answered in under 200 ms (used by --smoke)',
     'background_again': '110x30 (--size picks one): r asks for the background again (used by --smoke)',
-    'colorless': '110x30 and 160x45 (--size picks one): colour, --no-color and NO_COLOR output',
+    'surfaces': '110x30 and 160x45 (--size picks one): the background of every cell and the contrast of every word, both themes, dark and light, every tab',
+    'color_guard': '110x30 (--size picks one): 256 and 16 colours, NO_COLOR and --no-color get two lines and exit 1 (used by --smoke)',
+    'bean_images': '110x30 (--size picks one): the kitty image: when it is sent, replaced and deleted, and terminals without it (used by --smoke)',
+    'footer_keys': '110x30 (--size picks one): every key the footer names does something, on every kind of screen',
+    'nothing_lost': 'fixed 110x24 (ignores --size): warnings, facts and what you can do are whole for every item',
     'redaction_smoke': '110x30 and 160x45 (--size picks one): fast mock-HOME redaction and navigation (used by --smoke)',
     'config_roots': '110x30 and 160x45 (--size picks one): custom CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR paths, credential exclusion and navigation (used by --smoke)',
     'invariants': 'no PTY: credentials loaded, no grep, Codex never started, sandbox denies HOME writes',
@@ -2798,7 +3081,7 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
             task(fn.__name__, fn, c, r, size=(c, r))
             for fn in (real_upgrades, mock_upgrades, linked_skills) for c, r in sizes
         ]),
-        group('shell', 'header, frames, footer and the bean', [
+        group('shell', 'tabs, columns, footer and the bean', [
             task('shell', shell, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('list_design', 'the first screen and the rows of every list', [
@@ -2837,7 +3120,7 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         group('key_help', '?: every key', [
             task('key_help', key_help, c, r, size=(c, r)) for c, r in sizes
         ]),
-        group('themes', 't: the 10 themes', [
+        group('themes', 't: the two themes', [
             task('themes', themes, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('tool_overview', 'the page of each tool', [
@@ -2862,8 +3145,17 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         group('terminal_replies', 'what the terminal answers is never a key', [
             task(fn.__name__, fn, c, r, size=(c, r)) for fn in (terminal_replies, lone_esc, background_again) for c, r in sizes[:1]
         ]),
-        group('colour', 'colour', [
-            task('colorless', colorless, c, r, size=(c, r)) for c, r in sizes
+        group('colour', 'colour: every cell, and terminals without 24 bits of it', [
+            task(fn.__name__, fn, c, r, size=(c, r)) for fn in (surfaces, color_guard) for c, r in (sizes if fn is surfaces else sizes[:1])
+        ]),
+        group('bean_images', 'the picture of the bean', [
+            task('bean_images', bean_images, c, r, size=(c, r)) for c, r in sizes[:1]
+        ]),
+        group('footer_keys', 'no key of the footer is dead', [
+            task('footer_keys', footer_keys, c, r, size=(c, r)) for c, r in sizes[:1]
+        ]),
+        group('nothing_lost', 'the smallest window leaves out nothing that matters', [
+            task('nothing_lost', nothing_lost, *MIN_SIZE)
         ]),
         group('redaction_smoke', 'redaction smoke', [
             task('redaction_smoke', redaction_smoke, c, r, size=(c, r)) for c, r in sizes
@@ -2966,7 +3258,11 @@ TASK_WEIGHTS = {
     'terminal_replies': 14.0,
     'lone_esc': 8.0,
     'background_again': 1.5,
-    'colorless': {(110, 30): 2.0, (160, 45): 2.2},
+    'surfaces': {(110, 30): 10.0, (160, 45): 12.0},
+    'color_guard': 3.0,
+    'bean_images': 8.0,
+    'footer_keys': 15.0,
+    'nothing_lost': 6.0,
     'redaction_smoke': 1.5,
     'config_roots': 1.5,
     'invariants': 0.05,

@@ -1241,13 +1241,13 @@ test('CLI help matches options, table mode and summaries with CLI behavior', () 
     assert.equal(run('tui', '--json').code, 1)
     assert.match(run('tui', '--json').err, /tui has no JSON output/)
 
-    // --theme belongs to the TUI alone, takes 10 names and 3 older ones, and is checked before anything else happens.
-    assert.match(tui.out, /--theme <name>/)
-    const names = ['bean', 'berry', 'citrus', 'peach', 'matcha', 'playdate', 'honey', 'strawberry', 'arcade', 'sand']
-    assert.ok(tui.out.includes(`Themes: ${names.join(', ')}.`), tui.out)
-    assert.match(tui.out, /--theme, then MAMEMOP_THEME, then the saved one, then bean/)
-    for (const name of ['nope', '', 'toString', 'constructor', 'valueOf', '__proto__']) assert.deepEqual(run('tui', `--theme=${name}`), { code: 1, out: '', err: `mamemop: unknown theme "${name}" (use ${names.join(', ')})\n` })
-    for (const name of [...names, 'retro', 'pastel', 'toy']) assert.match(run('tui', '--theme', name).err, /needs an interactive terminal/)
+    // --theme belongs to the TUI alone, takes 2 names and the 13 older ones, and is checked before anything else happens.
+    assert.match(tui.out, /--theme <green\|gray>/)
+    const names = ['green', 'gray'], old = ['bean', 'berry', 'citrus', 'peach', 'matcha', 'playdate', 'honey', 'strawberry', 'arcade', 'sand', 'retro', 'pastel', 'toy']
+    assert.ok(tui.out.includes('Themes: green, gray.'), tui.out)
+    assert.match(tui.out, /--theme, then MAMEMOP_THEME, then the saved one, then green/)
+    for (const name of ['nope', '', 'toString', 'constructor', 'valueOf', '__proto__']) assert.deepEqual(run('tui', `--theme=${name}`), { code: 1, out: '', err: `mamemop: unknown theme "${name}" (use green or gray)\n` })
+    for (const name of [...names, ...old]) assert.match(run('tui', '--theme', name).err, /needs an interactive terminal/)
     assert.match(run('tui', '--theme').err, /--theme needs a value/)
     for (const name of ['status', 'here', 'skills', 'hooks', 'mcp', 'clean', 'fix', 'backup', 'json']) assert.deepEqual(run(name, '--theme', 'bean'), { code: 1, out: '', err: `mamemop: unknown option --theme for "${name}" (see mamemop ${name} --help)\n` })
     assert.equal(run('--theme', 'bean').code, 1) // without a terminal this is status
@@ -1260,8 +1260,14 @@ test('CLI help matches options, table mode and summaries with CLI behavior', () 
     assert.match(run('tui', '--icons').err, /--icons needs a value/)
     for (const name of ['status', 'skills', 'json']) assert.deepEqual(run(name, '--icons', 'nerd'), { code: 1, out: '', err: `mamemop: unknown option --icons for "${name}" (see mamemop ${name} --help)\n` })
 
-    // --background too, with 3 values. No help names it before a screen depends on it.
-    for (const text of [top.out, tui.out]) assert.doesNotMatch(text, /background/i)
+    // --background too, with 3 values.
+    assert.match(top.out, /--theme, --icons and --background/)
+    assert.match(tui.out, /--background <auto\|dark\|light>/)
+    assert.match(tui.out, /--background, then MAMEMOP_BACKGROUND/)
+
+    // Both say what the screen needs, and tui --help what to do when the terminal is not recognized.
+    for (const text of [top.out, tui.out]) assert.match(text, /24-bit color/)
+    assert.match(tui.out, /COLORTERM=truecolor mamemop/)
     for (const name of ['nope', '', 'Dark', 'toString']) assert.deepEqual(run('tui', `--background=${name}`), { code: 1, out: '', err: `mamemop: unknown background "${name}" (use auto, dark, light)\n` })
     for (const name of ['auto', 'dark', 'light']) assert.match(run('tui', '--background', name).err, /needs an interactive terminal/)
     assert.match(run('tui', '--background').err, /--background needs a value/)

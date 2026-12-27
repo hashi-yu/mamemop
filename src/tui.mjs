@@ -1,7 +1,7 @@
-// Interactive view for `mamemop tui`: a list on the left to choose from, and on the right what the selected row really holds. Keyboard only.
+// Interactive view for `mamemop tui`: three columns, the kinds of things there are, the items of one kind, and what the selected item really holds. Keyboard only.
 // Read-only until a previewed change is confirmed; every write goes through mutate.mjs, which saves an undo copy first.
 // Every piece is drawn at an absolute position, so a terminal that disagrees about a character's width
-// can never shift its neighbours. Importing this file does nothing; runTui() owns the terminal until it exits.
+// can never shift its neighbours, and every cell gets its background as a blank before that. Importing this file does nothing; runTui() owns the terminal until it exits.
 import fs from 'node:fs'
 import os from 'node:os'
 import { loadPhase1, startPhase2, TOOL_SKILL_DIRS } from './tui-loader.mjs'
@@ -10,7 +10,7 @@ import { ORDER } from './capabilities.mjs'
 import { FIX_KINDS, planClean, planFix, planImpact, executePlan, restoreBackup } from './mutate.mjs'
 import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
 import { findScript, isMarkdown, outline } from './tui-preview.mjs'
-import { createTheme, nextTheme, saveTheme, startTheme, iconSet, colorDepth, isUtf8, startBackground, modeOf, THEMES, ICON, BOLD, RESET } from './tui-theme.mjs'
+import { surfaces, nextTheme, saveTheme, startTheme, themeTitle, THEMES, iconSet, isUtf8, startBackground, modeOf, symbol, meter, SLOT, beanImage, DELETE_IMAGES } from './tui-theme.mjs'
 import { createDecoder } from './tui-input.mjs'
 import * as T from './tui-copy.mjs'
 
@@ -18,10 +18,13 @@ const AMB = 2 // budget every East Asian Ambiguous character at its widest; safe
 const MIN_COLS = 110, MIN_ROWS = 24 // below this there is only a notice that asks for more room
 const WIDTH_PROBE = '\x1b[1;1H─\x1b[6n' // asks where the cursor is after one such character
 const ASK_CURSOR = '\x1b[1;1H\x1b[6n' // the same without the character, for a terminal without UTF-8
+const ASK_PLACE = '\x1b[6n' // where the cursor is. Answers come in the order of the questions, so this one says that nothing more comes
+const ASK_CELL = '\x1b[16t' // how many pixels a cell has
 const ASK_BACKGROUND = '\x1b]11;?\x1b\\', ASK_GRAPHICS = '\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\' // the background colour, and whether it can show images
 const ANSWER_MS = 80 // how long a question is open, and the first frame waits for the background colour
 // How long the rest of something may take. Esc may be the start of an answer: that is likely while a question is open, and later it is nearly always the key. Either way a key is answered in under 200 ms.
 const ESC_MS = 30, ESC_ASKED_MS = 60, PIECE_MS = 1000
+const LATE_MS = 200 // how long to wait at the end for answers that are still on their way, so that none is typed into the shell
 
 // ---- display width ----
 const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -137,13 +140,19 @@ function clean(s) {
  * For the tests only: MAMEMOP_TUI_STATE_FD=<n> writes one JSON line per frame to that file descriptor,
  * MAMEMOP_TUI_SIMULATE_CRASH=1 throws after the first frame.
  */
-export function runTui({ color = true, theme: wanted, icons, background } = {}) {
+export function runTui({ theme: wanted, icons, background } = {}) {
   const stateFd = Number(process.env.MAMEMOP_TUI_STATE_FD) || 0
-  const utf8 = isUtf8(process.env), depth = color ? colorDepth(process.env, process.stdout.getColorDepth?.() ?? 8) : 1
+  const utf8 = isUtf8(process.env), set = utf8 ? iconSet(process.env, icons) : 'ascii'
   const DOT = utf8 ? ' · ' : ', '
 
   // ---- data -> pages ----
-  let state = loadPhase1()
+  let state = withCursor(loadPhase1())
+  /** Cursor has no overview of its own: what is known about it are its MCP servers. Here it becomes a tool like the others. */
+  function withCursor(state) {
+    const files = new Map(state.mcp.filter(m => m.agent === 'cursor').map(m => [m.file, { path: m.file, scope: m.scope }]))
+    const found = files.size > 0 || fs.existsSync(`${os.homedir()}/.cursor`)
+    return { ...state, agents: [...state.agents, { id: 'cursor', name: T.TOOL.cursor }], overview: { ...state.overview, cursor: { found, caps: {}, settings: {}, files: [...files.values()] } } }
+  }
   let scope = 'global' // or 'repo': only what belongs to the project this was started in
   const memo = new Map() // what was worked out from `state`, until something in it changes
   function cached(key, make) {
@@ -190,20 +199,21 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
   }
 
   /**
-   * One row of a list: { id, name, facts, mark, note, dim, size, tool, find, go, read, fix, view, todo }.
-   * mark: 'secret' or 'attention' (note says what for), or 'off'. size: [text, share of the biggest]. tool: what its heading says, for the search. find: more words the search may match.
+   * One row of a list: { id, name, title, facts, mark, note, state, dim, size, tool, find, go, read, fix, view, todo }.
+   * mark: 'secret' or 'attention' (note says what for). state: 'on' or 'off', for what can be either. title: its name where there is more room. size: [text, share of the biggest]. tool: what its heading says, for the search. find: more words the search may match.
    * keep: its facts tell it from the next one, so its name gives way. apart: only what does that, for the search. go: { tab, sub, sel } or read: a file is where Enter leads. fix: what f would fix.
    * view() gives the blocks beside it, todo() what can only be done by hand.
    */
-  const row = (id, name, facts = '', more = {}) => ({ id, name: clean(name).trim() || T.LABEL.noName, facts: clean(facts), mark: null, note: '', dim: false, find: '', view: () => [], ...more })
-  const H = (head, icon = null) => ({ head: clean(head), icon }), GAP = { gap: true }, SAY = say => ({ say })
-  const grouped = groups => groups.filter(g => g[1].length).flatMap(([title, rows, icon], i) => [...(i ? [GAP] : []), ...(title ? [H(title, icon)] : []), ...rows])
+  const row = (id, name, facts = '', more = {}) => ({ id, name: clean(name).trim() || T.LABEL.noName, facts: clean(facts), mark: null, note: '', state: null, dim: false, find: '', view: () => [], ...more })
+  const H = head => ({ head: clean(head) }), GAP = { gap: true }, SAY = say => ({ say })
+  const grouped = groups => groups.filter(g => g[1].length).flatMap(([title, rows], i) => [...(i ? [GAP] : []), ...(title ? [H(title)] : []), ...rows])
   const itemsOf = rows => rows.filter(r => r.id)
-  const OFF = { mark: 'off', dim: true }
+  const OFF = { state: 'off', dim: true }
+  const statusFact = state => state ? [[T.FACT.status, T.TAG[state]]] : []
   const badges = list => list.length ? [{ badges: list }] : []
   /** The badges of an item: always on a page of all tools. On the page of one tool only when others have the item too, because its own badge says nothing there. */
   const ownBadges = (tab, list) => tab !== 'all' && list.every(b => b.tool === tab) ? [] : badges([...list].sort((a, b) => (b.tool === tab) - (a.tool === tab)))
-  const names = (list, items, icon = null) => items.length ? [{ list, items, icon }] : []
+  const names = (list, items) => items.length ? [{ list, items }] : []
   /** What a file is made of, under one heading. */
   function inside(id) {
     const { path } = parseFile(id.slice('file:'.length)), o = readable(path) && outlineOf(id)
@@ -220,44 +230,46 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
   const skillBadges = k => tools().flatMap(t => isOn(k, t) ? [{ tool: t }] : isOff(k, t) ? [{ tool: t, off: true }] : [])
   function skillRow(k, tab, facts, more = {}) {
     const V = T.VALUE, F = T.FACT, id = 'skill:' + k.path, size = measuredItem('skill', k.path), own = here() ? false : k.scope === 'repo'
-    const from = V.origin[k.source.kind]?.(k.source.ref)
-    return row(id, k.name, facts, { read: `file:${k.skillFile}`, find: k.description, ...more, view: () => [
+    const from = V.origin[k.source.kind]?.(k.source.ref), at = tab === 'all' ? tools() : [tab], state = at.some(t => isOn(k, t)) ? 'on' : at.some(t => isOff(k, t)) ? 'off' : null
+    return row(id, k.name, facts, { state, dim: state !== 'on', read: `file:${k.skillFile}`, find: k.description, ...more, view: () => [
       ...badges(skillBadges(k).sort((a, b) => (b.tool === tab) - (a.tool === tab))),
       ...(k.description ? [{ text: k.description, most: 4, description: true }] : []),
-      { facts: [[F.starts, k.mode !== 'user' ? V.auto : k.loaded.codex && isOn(k, 'codex') ? V.manualInCodex : V.manual], ...(k.uses ? [[F.used, V.times(k.uses, k.lastUsedAt)]] : []),
+      { facts: [[F.status, state ? T.TAG[state] : tab === 'all' ? T.TAG.notInAny : T.LABEL.notIn(agentName(tab))], [F.starts, k.mode !== 'user' ? V.auto : k.loaded.codex && isOn(k, 'codex') ? V.manualInCodex : V.manual], ...(k.uses ? [[F.used, V.times(k.uses, k.lastUsedAt)]] : []),
         ...(size ? [[F.memory, T.diskSize(size.bytes)]] : []), ...(from ? [[F.source, from]] : []), ...scopeFact(own || here()), [F.where, k.path]] },
       ...(more.fix && fixFor(more.fix) ? [{ text: T.SKILL.notLinked, quiet: true }] : []),
       ...inside(`file:${k.skillFile}`),
     ] })
   }
+  /** Shortcuts that lead nowhere, on top of the skills they were for. */
+  const brokenSkills = tab => itemsOf(page(tab, 'look').rows).filter(f => f.id.startsWith('find:shortcut:'))
   function skillsPage(tab) {
     const s = scoped(), L = T.LABEL, name = agentName(tab)
     if (tab === 'all') {
       const rows = s.skills.map(k => {
         const on = count(tools(), t => isOn(k, t)), off = tools().some(t => isOff(k, t))
-        return skillRow(k, tab, on ? T.TAG.tools(on) : off ? T.TAG.off : '', on ? {} : off ? OFF : { dim: true })
+        return skillRow(k, tab, on ? T.TAG.tools(on) : off ? T.TAG.off : T.TAG.notInAny)
       })
-      return [...rows, ...tools().flatMap(t => extraRows(t, 'skills', tab))]
+      return [...brokenSkills(tab), ...rows, ...tools().flatMap(t => extraRows(t, 'skills', tab))]
     }
     const used = k => tab === 'claude-code' && k.uses ? T.TAG.used(k.uses, k.lastUsedAt) : T.TAG.on
     const on = [...s.skills.filter(k => isOn(k, tab)).map(k => skillRow(k, tab, used(k))), ...extraRows(tab, 'skills', tab)]
-    const none = s.skills.filter(k => !isOn(k, tab) && !isOff(k, tab)).map(k => skillRow(k, tab, '', { dim: true, fix: tab === 'claude-code' ? 'skill:' + k.path : undefined }))
-    if (!on.length && !s.skills.length) return []
-    return grouped([[L.onIn(name), on.length ? on : [SAY(L.none)], 'on'], [L.offIn(name), s.skills.filter(k => isOff(k, tab)).map(k => skillRow(k, tab, T.TAG.off, OFF)), 'off'], [L.notIn(name), none]])
+    const none = s.skills.filter(k => !isOn(k, tab) && !isOff(k, tab)).map(k => skillRow(k, tab, '', { fix: tab === 'claude-code' ? 'skill:' + k.path : undefined }))
+    if (!on.length && !s.skills.length) return brokenSkills(tab)
+    return grouped([['', brokenSkills(tab)], [L.onIn(name), on.length ? on : [SAY(L.none)]], [L.offIn(name), s.skills.filter(k => isOff(k, tab)).map(k => skillRow(k, tab, T.TAG.off))], [L.notIn(name), none]])
   }
 
   // ── MCP servers, hooks, plugins and files: rows for one tool, or for every tool ──
   function mcpRow(m, tab, facts) {
     const F = T.FACT, places = [m, ...m.others.map(o => ({ ...state.mcp.find(x => x.id === o.id), different: o.differs }))]
-    const seen = new Map()
+    const seen = new Map(), keys = state.secretKeys.filter(k => k.server === m.name && k.file === m.file).map(k => clean(k.key)), told = { keys, project: m.scope === 'repo' }, W = T.FINDINGS.secret, status = m.enabled ? 'on' : 'off'
     for (const p of places) if (tools().includes(p.agent) || p.agent === 'cursor') seen.set(p.agent, { tool: p.agent, off: !p.enabled && seen.get(p.agent)?.off !== false })
-    return row('mcp:' + m.id, m.name, facts, { ...(m.enabled ? {} : OFF), on: m.enabled, tool: agentName(m.agent), keep: true, find: `${m.target} ${m.file}`,
+    return row('mcp:' + m.id, m.name, facts, { state: status, dim: !m.enabled, ...(keys.length ? { mark: 'secret', note: T.TAG.plainKeys(keys.length), todo: () => W.todo(told) } : {}), tool: agentName(m.agent), keep: true, find: `${m.target} ${m.file}`,
       read: m.canOpen && readable(m.file) ? `file:${m.file}${m.focus ? '#' + m.focus : ''}` : undefined,
-      view: () => [...ownBadges(tab, [...seen.values()]),
-        { facts: [...(m.target ? [[F.connects, m.target]] : []), ...(m.envKeys.length ? [[F.envNames, m.envKeys.join(', ')]] : []), ...scopeFact(m.scope === 'repo'), [F.where, m.file]] },
+      view: () => [...ownBadges(tab, [...seen.values()]), ...(keys.length ? [{ alert: 'secret', say: W.say(told), why: W.why(told) }] : []),
+        { facts: [...statusFact(status), ...(m.target ? [[F.connects, m.target]] : []), ...(m.envKeys.length ? [[F.envNames, m.envKeys.join(', ')]] : []), ...scopeFact(m.scope === 'repo'), [F.where, m.file]] },
         ...(m.canOpen ? [] : [{ text: T.MCP.neverOpened, quiet: true }]),
         ...(m.others.length ? names(T.MCP.heading, places.map(p => ({ name: agentName(p.agent), val: p.target,
-          sub: join(T.MCP.where(base(p.file), p.scope === 'repo', state.project.inRepo), !p.different ? '' : p.different.length ? T.MCP.different(p.different.map(x => T.MCP.parts[x]).join(', ')) : T.MCP.same) })), 'settings') : []),
+          sub: join(T.MCP.where(base(p.file), p.scope === 'repo', state.project.inRepo), !p.different ? '' : p.different.length ? T.MCP.different(p.different.map(x => T.MCP.parts[x]).join(', ')) : T.MCP.same) }))) : []),
       ] })
   }
   /** Servers as rows. Beside each: on or off, whether it is set up differently elsewhere, its project, and its file when only that tells it from the next one. */
@@ -274,30 +286,30 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
   const goneApp = app => state.apps.find(a => a.app === app)?.state === 'missing'
   function hookRow(h, tab) {
     const F = T.FACT, gone = goneApp(h.by), moment = T.hookMoment(h.event, h.unused), script = h.event === 'script' ? h.file : scriptOf(h), file = script && script !== h.file && readable(script) ? script : h.file
-    return row('hook:' + h.id, h.script, join(h.unused ? T.TAG.notUsed : moment || T.HOOK_KIND[h.event] || h.event, !here() && h.scope === 'repo' && projectName()), { ...(gone ? { mark: 'attention', note: T.TAG.leftover } : {}), on: !h.unused, tool: agentName(h.agent), fix: 'hook:' + h.id, find: `${h.by || ''} ${h.file} ${h.event} ${moment}`,
+    return row('hook:' + h.id, h.script, join(h.unused ? T.TAG.notUsed : moment || T.HOOK_KIND[h.event] || h.event, !here() && h.scope === 'repo' && projectName()), { ...(gone ? { mark: 'attention', note: T.TAG.leftover } : {}), state: h.unused ? 'off' : 'on', dim: !!h.unused, tool: agentName(h.agent), fix: 'hook:' + h.id, find: `${h.by || ''} ${h.file} ${h.event} ${moment}`,
       read: readable(file) ? `file:${file}${file === h.file && h.event !== 'script' ? '#hooks' : ''}` : undefined,
       todo: () => gone && !fixFor('hook:' + h.id) ? T.FINDINGS.hook.todo() : null,
       view: () => [...ownBadges(tab, [{ tool: h.agent }]), ...(gone ? [leftoverAlert(h.by, [h])] : []),
-        { facts: [...(h.event === 'script' ? [[F.runs, moment]] : [[F.event, h.event]]), ...(script ? [[F.script, script]] : []), ...(h.by ? [[F.addedBy, h.by]] : []), ...scopeFact(h.scope === 'repo'), ...(script === h.file ? [] : [[F.writtenIn, h.file]])] },
+        { facts: [...statusFact(h.unused ? 'off' : 'on'), ...(h.event === 'script' ? [[F.runs, moment]] : [[F.event, h.event]]), ...(script ? [[F.script, script]] : []), ...(h.by ? [[F.addedBy, h.by]] : []), ...scopeFact(h.scope === 'repo'), ...(script === h.file ? [] : [[F.writtenIn, h.file]])] },
         ...(script && readable(script) ? inside(`file:${script}`) : [])] })
   }
   const leftoverAlert = (app, wrote) => ({ alert: 'attention', say: T.FINDINGS.hook.say({ app }), why: T.FINDINGS.hook.why({ unused: wrote.every(h => h.unused) }) })
   function pluginRow(p, tab) {
     const F = T.FACT, gone = goneApp(p.by), off = p.enabled === false
     const from = p.project ? shortNames(state.plugins.filter(x => x.project).map(x => x.project)).get(p.project) : p.marketplace
-    return row('plugin:' + p.id, p.name, join(p.enabled === null ? T.TAG.notStated : off ? T.TAG.off : T.TAG.on, from, !here() && !p.project && p.scope === 'repo' && projectName()), { ...(off ? OFF : {}), ...(gone ? { mark: 'attention', note: T.TAG.leftover } : {}), on: !off, tool: agentName(p.agent), fix: 'plugin:' + p.id, find: `${p.marketplace || ''} ${p.project || ''} ${p.by || ''}`,
+    return row('plugin:' + p.id, p.name, join(p.enabled === null ? T.TAG.notStated : off ? T.TAG.off : T.TAG.on, from, !here() && !p.project && p.scope === 'repo' && projectName()), { ...(off ? OFF : p.enabled ? { state: 'on' } : {}), ...(gone ? { mark: 'attention', note: T.TAG.leftover } : {}), tool: agentName(p.agent), fix: 'plugin:' + p.id, find: `${p.marketplace || ''} ${p.project || ''} ${p.by || ''}`,
       read: readable(p.configFile) ? `file:${p.configFile}` : undefined,
       view: () => [...ownBadges(tab, [{ tool: p.agent, off }]), ...(gone ? [leftoverAlert(p.by, [p])] : []),
-        { facts: [...(p.by ? [[F.addedBy, p.by]] : []), ...(p.marketplace ? [[F.source, p.marketplace]] : []), ...(p.version ? [[F.version, p.version]] : []), ...(p.project ? [[F.project, p.project]] : scopeFact(p.scope === 'repo')), [F.where, p.configFile]] },
+        { facts: [[F.status, p.enabled === null ? T.TAG.notStated : off ? T.TAG.off : T.TAG.on], ...(p.by ? [[F.addedBy, p.by]] : []), ...(p.marketplace ? [[F.source, p.marketplace]] : []), ...(p.version ? [[F.version, p.version]] : []), ...(p.project ? [[F.project, p.project]] : scopeFact(p.scope === 'repo')), [F.where, p.configFile]] },
         ...(base(p.configFile) === p.name ? inside(`file:${p.configFile}`) : [])] }) // a file of its own, not the settings that list it
   }
   /** What only capabilities.mjs found of one capability: a file, or something a settings file lists. */
   function extraRows(tool, cap, tab) {
-    const items = (state.overview[tool].caps[cap]?.items || []).filter(i => !here() || i.scope === 'repo')
+    const items = (state.overview[tool].caps[cap]?.items || []).filter(i => !here() || i.scope === 'repo'), on = ['skills', 'mcp', 'hooks', 'plugins'].includes(cap) ? 'on' : null // the others are files, which are neither
     return items.map(i => {
-      if (!i.entry) { const f = fileRow(i.path, tab, { id: i.id, own: i.scope === 'repo' }); return cap === 'instructions' ? f : { ...f, name: clean(i.label), facts: clean(join(cap === 'skills' && T.TAG.on, !here() && i.scope === 'repo' && projectName())), tool: agentName(tool), on: true, view: () => [...ownBadges(tab, [{ tool }]), ...f.view().filter(b => !b.badges)] } }
-      return row(i.id, i.label, join(T.CAP.listedIn(base(i.path)), !here() && i.scope === 'repo' && projectName()), { tool: agentName(tool), on: true, find: i.path, read: readable(i.path) ? `file:${i.path}` : undefined,
-        view: () => [...ownBadges(tab, [{ tool }]), { facts: [...scopeFact(i.scope === 'repo'), [T.FACT.listedIn, i.path]] }] })
+      if (!i.entry) { const f = fileRow(i.path, tab, { id: i.id, own: i.scope === 'repo' }); return cap === 'instructions' ? f : { ...f, name: clean(i.label), facts: clean(join(cap === 'skills' && T.TAG.on, !here() && i.scope === 'repo' && projectName())), tool: agentName(tool), state: on, view: () => [...ownBadges(tab, [{ tool }]), ...(on ? [{ facts: statusFact(on) }] : []), ...f.view().filter(b => !b.badges)] } }
+      return row(i.id, i.label, join(T.CAP.listedIn(base(i.path)), !here() && i.scope === 'repo' && projectName()), { tool: agentName(tool), state: on, find: i.path, read: readable(i.path) ? `file:${i.path}` : undefined,
+        view: () => [...ownBadges(tab, [{ tool }]), { facts: [...statusFact(on), ...scopeFact(i.scope === 'repo'), [T.FACT.listedIn, i.path]] }] })
     })
   }
   const agentsOf = path => cached(`agents of ${path}`, () => {
@@ -310,8 +322,8 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
   const keyName = k => clean(k.key) + (state.secretKeys.some(o => o !== k && o.file === k.file && o.key === k.key) ? ` (${clean(k.server)})` : '')
   const secretsIn = path => state.secretKeys.filter(k => k.file === path).map(keyName)
   function fileRow(path, tab, { id = 'file:' + path, own = false } = {}) {
-    const keys = secretsIn(path), broken = brokenFiles().some(b => b.path === path), room = listWidth() - 22, F = T.FACT, dead = path === state.codexConfigFile ? scoped().deadProjects : []
-    const bad = keys.length ? { mark: 'secret', note: T.HEAD.keys(keys.length) } : broken ? { mark: 'attention', note: T.TAG.unreadable(1) } : {}
+    const keys = secretsIn(path), broken = brokenFiles().some(b => b.path === path), room = widths().items - 7, F = T.FACT, dead = path === state.codexConfigFile ? scoped().deadProjects : []
+    const bad = keys.length ? { mark: 'secret', note: T.TAG.plainKeys(keys.length) } : broken ? { mark: 'attention', note: T.TAG.unreadable } : {}
     const told = keys.length ? T.FINDINGS.secret : broken ? T.FINDINGS.broken : null, data = { keys, project: own }
     return row(id, pathEnd(own && inProject(path) || path, room), bad.note ? '' : T.fileKind(path), { ...bad, find: path, read: readable(path) ? `file:${path}` : undefined, fix: dead.length ? 'folders' : undefined, todo: () => told?.todo(data), view: () => {
       const size = measuredItem('instruction', path), p = readable(path) && preview('file:' + path)
@@ -361,9 +373,8 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
       const s = scoped(), ids = [...new Set([...tools(), ...(s[cap] || []).map(x => x.agent)])]
       return grouped(ids.map(t => [agentName(t), rowsFor(cap, t, tab)]))
     }
-    const rows = rowsFor(cap, tab, tab), on = rows.filter(r => r.on), off = rows.filter(r => !r.on)
-    if (cap === 'hooks') return off.length && on.length ? grouped([[T.LABEL.on, on, 'on'], [T.LABEL.notUsed, off]]) : rows
-    return grouped([[T.LABEL.on, on, 'on'], [T.LABEL.off, off, 'off']])
+    const rows = rowsFor(cap, tab, tab), on = rows.filter(r => r.state !== 'off'), off = rows.filter(r => r.state === 'off')
+    return grouped([[T.LABEL.on, on], [cap === 'hooks' ? T.LABEL.notUsed : T.LABEL.off, off]])
   }
 
   // ── Apps, Worktrees, Chat Memory: lists that only All has ──
@@ -374,7 +385,7 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
       todo: () => gone && !fixable() ? T.FINDINGS.hook.todo() : null, view: () => appView(a, gone) })
   }
   const appView = (a, gone) => [...badges(tools().filter(t => a.wrote.some(h => h.agent === t)).map(tool => ({ tool }))), ...(gone ? [leftoverAlert(a.app, a.wrote)] : []),
-    ...(a.dirs.length ? [{ facts: a.dirs.map((d, i) => [i ? '' : T.FACT.folder, d]) }] : []), ...names(T.LABEL.added, a.wrote.map(h => ({ name: h.script, val: `${agentName(h.agent)} ${T.HOOK_KIND[h.event] || 'hook'}` })), 'settings')]
+    ...(a.dirs.length ? [{ facts: a.dirs.map((d, i) => [i ? '' : T.FACT.folder, d]) }] : []), ...names(T.LABEL.added, a.wrote.map(h => ({ name: h.script, val: `${agentName(h.agent)} ${T.HOOK_KIND[h.event] || 'hook'}` })))]
   const unchecked = w => !w.exists || w.changedFiles == null || w.commits == null
   function worktreeTag(w) { // two facts at most: where the commits are, then what else could be lost, or how old it is
     const G = T.TAG
@@ -400,7 +411,7 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
     const s = scoped(), loss = w => w.commits + w.changedFiles, group = { onlyHere: [], synced: [], emptyProjects: [], unknown: [] }
     for (const w of s.worktrees) group[w.onlyHere ? 'onlyHere' : unchecked(w) ? 'unknown' : w.hasRemote ? 'synced' : 'emptyProjects'].push(w)
     group.onlyHere.sort((a, b) => a.throwaway - b.throwaway || loss(b) - loss(a)) // most to lose first
-    return grouped(Object.entries(group).map(([k, list]) => [k === 'unknown' && s.loading.worktrees ? T.GROUP.stillChecking : T.GROUP[k], list.map(worktreeRow), 'projects']))
+    return grouped(Object.entries(group).map(([k, list]) => [k === 'unknown' && s.loading.worktrees ? T.GROUP.stillChecking : T.GROUP[k], list.map(worktreeRow)]))
   }
   // What fills a chat of one tool at its start, in the active scope: what was measured, biggest first, then the servers, whose size nobody knows.
   const measuredItem = (kind, path) => state.memory?.[scope].find(x => x.kind === kind && x.path === path)
@@ -422,15 +433,15 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
     const m = memoryOf(tool), most = m.measured[0]?.bytes || 1, s = scoped()
     const rows = m.measured.map(x => {
       const skill = x.kind === 'skill' && s.skills.find(k => k.path === x.path), r = skill ? skillRow(skill, tab === 'all' ? tool : tab, '') : { ...fileRow(x.path, tab, { own: x.scope === 'repo' }), name: clean(memoryName(x, m.measured)) }
-      return { ...r, facts: '', note: '', mark: null, size: [T.diskSize(x.bytes), x.bytes / most] }
+      return { ...r, facts: '', note: '', mark: null, state: null, dim: false, size: [T.diskSize(x.bytes), x.bytes / most] }
     })
-    return [...memoryNote(), ...grouped([['', rows], [T.MEMORY.unknownSize, mcpRows(m.servers, tab)]])]
+    return [...memoryNote(), ...grouped([['', rows], [T.MEMORY.unknownSize, mcpRows(m.servers, tab).map(r => ({ ...r, mark: null, state: null }))]])]
   }
 
   // ── What is worth a look, and only that: a key in plain text, work that is only here, what a removed app left, a broken shortcut, a file nobody can read ──
   const findings = () => cached(`findings ${scope}`, () => {
     const s = scoped(), out = [], W = T.FINDINGS
-    const add = (key, id, data, facts, more) => out.push(row('find:' + id, W[key].title(data), facts, { mark: key === 'secret' ? 'secret' : 'attention', tools: [], ...more }))
+    const add = (key, id, data, tool, more) => out.push(row('find:' + id, W[key].name(data), W[key].sub(data, tool), { title: clean(W[key].title(data)), mark: key === 'secret' ? 'secret' : 'attention', tools: [], ...more }))
     const alert = (key, data = {}) => ({ alert: key === 'secret' ? 'secret' : 'attention', say: W[key].say(data), why: W[key].why(data) })
     for (const k of s.secretKeys) {
       const { key, file, agent, location } = k, own = k.scope === 'repo', name = keyName(k), data = { key: name, keys: [name], file: base(file), project: own }
@@ -438,34 +449,28 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
       add('secret', `secret:${key}:${file}${location ? '#' + location : ''}`, data, agentName(agent), { tools: [agent], read: `file:${file}${part ? `#${part}:${key}` : ''}`, find: file, todo: () => W.secret.todo(data), view: () => [...badges([{ tool: agent }]), alert('secret', data), { facts: [...scopeFact(own), [T.FACT.where, file], ...(location ? [[T.FACT.listedIn, clean(location)]] : [])] }] })
     }
     const risky = s.worktrees.filter(w => w.onlyHere), projects = new Set(risky.map(w => w.repoPath)).size
-    if (projects && !s.loading.worktrees) add('changes', 'changes', { n: projects, here: here() }, T.TAG.git, { go: { tab: 'all', sub: 'worktrees' }, view: () => [alert('changes'), ...names(T.LABEL.folders, risky.map(w => ({ name: worktreeName(w), val: worktreeTag(w) })), 'projects')] })
+    if (projects && !s.loading.worktrees) add('changes', 'changes', { n: projects, here: here() }, '', { go: { tab: 'all', sub: 'worktrees' }, view: () => [alert('changes'), ...names(T.LABEL.folders, risky.map(w => ({ name: worktreeName(w), val: worktreeTag(w) })))] })
     for (const a of s.apps) if (a.wrote.length && a.state === 'missing') {
       const r = appRow(a)
       add('hook', 'hook:' + a.app, { app: clean(a.app), n: a.wrote.length, plugins: count(a.wrote, h => h.plugin) }, '', { tools: [...new Set(a.wrote.map(h => h.agent))], go: r.go, fix: r.fix, todo: r.todo, view: () => appView(a, true) })
     }
-    for (const l of s.brokenLinks) add('shortcut', 'shortcut:' + l.path, { name: clean(l.name) }, '', { tools: tools().filter(t => TOOL_SKILL_DIRS[t].some(d => l.path.includes(`/${d}/`))).slice(0, l.path.includes('/.agents/') ? 9 : 1), link: l, fix: 'link:' + l.path, find: l.path, todo: () => fixFor('link:' + l.path) ? null : W.shortcut.todo(), view: () => [alert('shortcut'), { facts: [[T.FACT.where, l.path], [T.FACT.pointsTo, l.target]] }] })
+    for (const l of s.brokenLinks) add('shortcut', 'shortcut:' + l.path, { name: clean(l.name) }, '', { tools: tools().filter(t => TOOL_SKILL_DIRS[t]?.some(d => l.path.includes(`/${d}/`))).slice(0, l.path.includes('/.agents/') ? 9 : 1), link: l, fix: 'link:' + l.path, find: l.path, todo: () => fixFor('link:' + l.path) ? null : W.shortcut.todo(), view: () => [alert('shortcut'), { facts: [[T.FACT.where, l.path], [T.FACT.pointsTo, l.target]] }] })
     for (const b of brokenFiles()) add('broken', 'broken:' + b.path, { file: base(b.path.replace(/\/$/, '')) }, b.tools.length === 1 ? agentName(b.tools[0]) : '', { tools: b.tools, read: readable(b.path) ? `file:${b.path}` : undefined, find: b.path, todo: () => W.broken.todo(), view: () => [...badges(b.tools.map(tool => ({ tool }))), alert('broken'), { facts: [...scopeFact(b.scope === 'repo'), [T.FACT.where, b.path]] }] })
     return out.sort((a, b) => (b.mark === 'secret') - (a.mark === 'secret'))
   })
   const about = kind => findings().filter(f => f.id.startsWith(`find:${kind}:`))
   const totals = () => ({ keys: count(findings(), f => f.mark === 'secret'), check: count(findings(), f => f.mark !== 'secret') })
-  /** What a row that stands for many files says about them: its mark, what for, and why. */
-  function filesMark(tool = null) {
-    const own = f => !tool || f.tools.includes(tool), keys = about('secret').filter(own), broken = about('broken').filter(own)
-    if (!keys.length && !broken.length) return {}
-    return { mark: keys.length ? 'secret' : 'attention', note: keys.length ? T.HEAD.keys(keys.length) : T.TAG.unreadable(broken.length) }
-  }
 
-  // ── The page of one tool ──
-  const KEY_TWO = { 'claude-code': ['model', 'mode'], codex: ['model', 'sandbox'], pi: ['provider', 'model'], opencode: ['model', 'agent'], antigravity: ['model', 'mode'] }
+  // ── The kinds of things a tool has, or all of them together: the first column ──
+  const KEY_TWO = { 'claude-code': ['model', 'mode'], codex: ['model', 'sandbox'], pi: ['provider', 'model'], opencode: ['model', 'agent'], antigravity: ['model', 'mode'], cursor: [] }
   /** The settings that say most about a tool, as "opus, acceptEdits". Values were checked in capabilities.mjs. */
   const keySettings = tool => (state.overview[tool].settings[scope]?.rows || []).filter(r => KEY_TWO[tool].includes(r.id) && r.state === 'value').sort((a, b) => KEY_TWO[tool].indexOf(a.id) - KEY_TWO[tool].indexOf(b.id)).map(r => r.value).join(', ')
   function settingFacts(tool) {
     const from = state.overview[tool].settings[scope], S = T.SETTING
     return from ? [...from.rows.map(r => [S.name[r.id], r.state === 'value' ? r.value : S[r.state], r.state !== 'value']), ...from.files.map((f, i) => [i ? '' : S.writtenIn, f.state === 'ok' ? f.path : S.file[f.state](f.path)])] : []
   }
-  const SHARED = ['skills', 'mcp', 'hooks', 'plugins', 'files'] // lists that every tool has, so they stay open when the tool changes
-  const nameOfCap = (tool, cap) => T.CAP.ofTool[tool]?.[cap] || T.CAPABILITY[cap].name
+  const SHARED = ['skills', 'mcp', 'hooks', 'plugins', 'files'] // lists that every tool has
+  const nameOfCap = (tool, cap) => T.CAP.ofTool[tool]?.[cap] || (cap === 'files' ? T.CAPABILITY.files.name : T.CATEGORY[cap] || T.CAPABILITY[cap].name)
   /**
    * One capability of one tool in the active scope, or null when the tool has none: { rows, spec, state, doubts }. state: set, unset, unsure (something could not be read),
    * or global (set up, but not in this project). Only what every place was read for without trouble can be unset.
@@ -478,102 +483,95 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
     const mine = total(scoped(), spec.items.filter(i => !here() || i.scope === 'repo'))
     return { spec, total: mine, doubts: mine ? doubts.filter(d => d.broken) : doubts, state: mine ? 'set' : here() && total(state, spec.items) ? 'global' : doubts.length ? 'unsure' : 'unset' }
   }
-  function setUpRow(tool, cap, c) {
-    const id = `cap:${tool}/${cap}`, name = nameOfCap(tool, cap), partly = c.doubts.length ? [{ text: T.CAP.partly(c.doubts.map(d => d.path).join(', ')), quiet: true }] : []
-    const rows = SHARED.includes(cap) ? itemsOf(sharedPage(cap, tool)) : extraRows(tool, cap, tool)
-    if (rows.length === 1 && !SHARED.includes(cap)) { // one file: nothing to choose from, so it is read right here
-      const [only] = rows, item = c.spec.items.find(i => i.id === only.id), size = cap === 'instructions' && measuredItem('instruction', item.path)
-      return { ...only, id, name, facts: join(clean(item.label), size && T.diskSize(size.bytes)), view: () => [...only.view(), ...partly] }
-    }
-    const off = rows.filter(r => r.mark === 'off'), none = rows.filter(r => r.dim && r.mark !== 'off'), on = rows.filter(r => !r.dim), countOnly = !['skills', 'mcp', 'plugins'].includes(cap)
-    const links = cap === 'skills' ? about('shortcut').filter(f => f.tools.includes(tool)) : [], left = rows.filter(r => r.note === T.TAG.leftover), W = T.FINDINGS.shortcut
-    const list = (title, items, icon, mark) => names(title, items.map(r => ({ name: r.name, val: cap === 'hooks' ? r.facts : '', mark: r.mark === 'attention' ? r.mark : mark, dim: !!mark })), icon)
-    return row(id, name, countOnly ? String(rows.length) : T.CAP.onOff(on.length, off.length), { go: { tab: tool, sub: cap }, ...(links.length ? { mark: 'attention', note: T.TAG.brokenLinks(links.length), fix: 'links:' + tool } : left.length ? { mark: 'attention', note: T.TAG.leftovers(left.length) } : {}),
-      todo: () => links.length && !fixFor('links:' + tool) ? W.todo() : null,
-      view: () => [...(links.length ? [{ alert: 'attention', say: links.length === 1 ? W.title({ name: clean(links[0].link.name) }) : T.TAG.brokenLinks(links.length), why: W.why() }] : []),
-        ...(off.length ? [...list(T.LABEL.on, on, 'on'), ...list(T.LABEL.off, off, 'off', 'off')] : list(null, on)), ...(on.length || off.length || !none.length ? [] : [{ text: T.LABEL.none, quiet: true }]), ...partly] })
-  }
   function unsetRow(tool, cap, { spec: { main, example } }) {
     const C = T.CAP, place = here() && main.repo ? main.repo : main.global
     const told = T.explain('cap:' + cap, { tool: agentName(tool), state: 'unset', at: place + (example || ''), folder: !example && place.endsWith('/'), plugins: capability(tool, 'plugins')?.state === 'set' ? C.onePlugin(tool) : '', inProject: here() })
     const similar = tools().filter(t => t !== tool).map(t => [t, capability(t, cap)]).filter(([, c]) => c?.state === 'set').map(([t, c]) => ({ name: agentName(t), val: String(c.total) }))
-    return row(`cap:${tool}/${cap}`, nameOfCap(tool, cap), '', { dim: true, todo: () => [told.todo], todoTitle: T.LABEL.howTo, view: () => [{ text: told.means }, { text: told.matters, quiet: true },
-      { facts: [...(main.global ? [[C.forAllProjects, main.global]] : []), ...(main.repo ? [[C.forOneProject, C.inFolder(main.repo)]] : [])] }, ...names(T.LABEL.similar, similar, 'settings')] })
+    return row(`cap:${tool}/${cap}`, nameOfCap(tool, cap), '', { unset: true, todo: () => [told.todo], todoTitle: T.LABEL.howTo, view: () => [{ text: told.means }, { text: told.matters, quiet: true },
+      { facts: [...(main.global ? [[C.forAllProjects, main.global]] : []), ...(main.repo ? [[C.forOneProject, C.inFolder(main.repo)]] : [])] }, ...names(T.LABEL.similar, similar)] })
   }
-  function toolPage(tool) {
-    const C = T.CAP, set = [], unset = [], unsure = [], from = state.overview[tool].settings[scope], file = from?.files.find(f => f.state !== 'absent' && readable(f.path))
+  /** The mark of a row that stands for others: the strongest one of theirs. */
+  const strongest = rows => ['secret', 'attention'].find(m => rows.some(r => r.mark === m)) || null
+  /**
+   * One row of the first column: { id, key, name, count, mark, dim, list, item }. key: the kind, whichever tool it is of.
+   * list: the kind opens a list in the second column. If not, item is what there is to see about it.
+   */
+  const keyOf = id => id.split(/[:/]/).pop()
+  const alone = (id, item, more = {}) => ({ id, key: keyOf(id), name: item.name, count: '', mark: item.mark, dim: false, item, ...more })
+  function listed(tab, id, name, more = {}) {
+    const rows = page(tab, keyOf(id)).rows, items = itemsOf(rows)
+    if (!items.length) return alone(id, row(id, name, '', { view: () => [{ text: rows.find(r => r.say)?.say || (state.loading.worktrees && keyOf(id) === 'worktrees' ? T.VALUE.checking : here() ? T.SCOPE.none : T.SCOPE.emptyMac), quiet: true }, ...(here() ? [{ text: T.SCOPE.emptyHere, quiet: true }] : [])] }), { dim: true, count: more.count ?? '0' })
+    return { id, key: keyOf(id), name, count: String(items.length), mark: strongest(items), dim: false, list: true, ...more }
+  }
+  const looks = tab => itemsOf(page(tab, 'look').rows).length ? [listed(tab, 'look', T.LABEL.look)] : []
+  const pending = () => state.loading.codex ? T.LABEL.checkingCodex : state.loading.worktrees ? T.LABEL.checkingFolders : ''
+
+  function firstKind() {
+    const { keys, check } = totals(), F = T.FACT, scoping = here() ? T.SCOPE.short(state.project) : T.SCOPE.mac
+    return alone('mac', row('mac', scoping, '', { title: clean(scopeName()), view: () => {
+      const s = scoped(), p = state.project, tree = state.worktrees.find(w => w.path === p.path), sets = [[s.skills.length, 'skill'], [s.mcp.length, 'MCP server'], [s.hooks.length, 'hook'], [s.plugins.length, 'plugin'], [filesOf(null).length, 'file']].filter(([x]) => x)
+      const facts = here() ? [[F.folder, p.path], ...(tree ? [[F.branch, tree.branch]] : []), [T.SCOPE.setHere, sets.length ? T.VALUE.counts(sets) : T.SCOPE.emptyHere]]
+        : tools().map(t => t === 'cursor' ? [agentName(t), T.TAG.servers(count(s.mcp, m => m.agent === t)), true] : [agentName(t), keySettings(t) || T.SETTING.absent, !keySettings(t)])
+      const found = [...(keys ? [[F.keys, String(keys)]] : []), ...(check ? [[F.check, String(check)]] : [])]
+      return [...(facts.length ? [{ facts, short: true }] : []), ...(found.length ? [{ facts: found }] : [])]
+    } }))
+  }
+  function allKinds() {
+    const s = scoped(), most = Math.max(0, ...tools().map(t => memoryOf(t).bytes)), cat = (id, more) => listed('all', 'cat:' + id, T.CATEGORY[id], more)
+    return [firstKind(), ...looks('all'), GAP, cat('skills'), cat('mcp'), cat('hooks'), cat('plugins'), cat('apps'), cat('memory', { count: most ? T.MEMORY.short(most) : '' }), cat('files'),
+      GAP, cat('worktrees', s.loading.worktrees && !s.worktrees.length ? { count: '' } : {})]
+  }
+  function keyKind(tool) {
+    const from = state.overview[tool].settings[scope], file = from?.files.find(f => f.state !== 'absent' && readable(f.path))
+    return alone('set:key', row('set:key', T.LABEL.keySettings, keySettings(tool), { read: file && `file:${file.path}`, view: () => [...(from ? [{ facts: settingFacts(tool) }] : [{ text: tool === 'cursor' ? T.SETTING.cursor : T.SETTING.unchecked, quiet: true }]), ...(file?.state === 'ok' ? inside(`file:${file.path}`) : [])] }))
+  }
+  function setUpKind(tool, cap, c) {
+    const id = `cap:${tool}/${cap}`, name = nameOfCap(tool, cap), partly = c.doubts.length ? [{ text: T.CAP.partly(c.doubts.map(d => d.path).join(', ')), quiet: true }] : []
+    const rows = SHARED.includes(cap) ? [] : extraRows(tool, cap, tool)
+    if (rows.length === 1) { // one file: nothing to choose from, so it is shown right here
+      const [only] = rows, item = c.spec.items.find(i => i.id === only.id)
+      return alone(id, { ...only, id, name, facts: clean(item.label), view: () => [...only.view(), ...partly] })
+    }
+    const has = SHARED.includes(cap) ? itemsOf(page(tool, cap).rows).filter(r => !r.dim || r.state) : rows // a skill that this tool does not have is in the list, but not one of its own
+    return listed(tool, id, name, { count: String(has.length) })
+  }
+  function toolKinds(tool) {
+    const C = T.CAP, set = [], unset = [], unsure = []
     for (const cap of ORDER) {
       const name = nameOfCap(tool, cap), id = `cap:${tool}/${cap}`
-      if (cap === 'memory') { const m = memoryOf(tool); if (m.measured.length || m.servers.length) set.push(row(id, name, memoryFacts(m), { go: { tab: tool, sub: 'memory' }, view: () => memoryView(m) })); continue }
-      if (cap === 'files') {
-        const rows = itemsOf(sharedPage('files', tool)), bad = rows.filter(r => r.note), look = bad.find(r => r.mark === 'secret') || bad[0]
-        if (rows.length) set.push(row(id, name, String(rows.length), { go: { tab: tool, sub: 'files' }, ...filesMark(tool), todo: look?.todo, view: () => [...(look ? look.view().filter(b => b.alert) : []), ...names(null, rows.map(r => ({ name: r.name, mark: r.mark })))] }))
-        continue
-      }
+      if (cap === 'memory') { const m = memoryOf(tool); if (m.measured.length || m.servers.length) set.push(listed(tool, id, name, { count: m.bytes ? T.MEMORY.short(m.bytes) : '' })); continue }
+      if (cap === 'files') { if (itemsOf(page(tool, 'files').rows).length) set.push(listed(tool, id, name)); continue }
+      if (tool === 'cursor') { if (cap === 'mcp') set.push(listed(tool, id, name)); continue }
       const c = capability(tool, cap)
       if (!c) continue
-      if (c.state === 'set') set.push(setUpRow(tool, cap, c))
-      else if (c.state === 'global') set.push(row(id, name, C.forAll, { dim: true, view: () => [{ text: C.forAllLong }] }))
+      if (c.state === 'set') set.push(setUpKind(tool, cap, c))
+      else if (c.state === 'global') set.push(alone(id, row(id, name, C.forAll, { view: () => [{ text: C.forAllLong }] }), { dim: true }))
       else if (c.spec.old || here() && !c.spec.main.repo) continue // never suggested, or not a thing a project can have
-      else if (c.state === 'unsure') unsure.push(row(id, name, C.notRead, { dim: true, view: () => [{ facts: c.doubts.map(d => [d.broken ? C.broken : C.unknown, d.path]) }] }))
-      else unset.push(unsetRow(tool, cap, c))
+      else if (c.state === 'unsure') unsure.push(alone(id, row(id, name, C.notRead, { view: () => [{ facts: c.doubts.map(d => [d.broken ? C.broken : C.unknown, d.path]) }] }), { dim: true }))
+      else unset.push(alone(id, unsetRow(tool, cap, c), { dim: true }))
     }
-    const key = from ? [row('set:key', T.LABEL.keySettings, keySettings(tool), { read: file && `file:${file.path}`, view: () => [{ facts: settingFacts(tool) }, ...(file?.state === 'ok' ? inside(`file:${file.path}`) : [])] })] : []
-    return grouped([['', key], [C.setUp, set, 'settings'], [C.unsure, unsure], [here() ? C.notHere : C.notYet, unset]])
+    return grouped([['', [keyKind(tool), ...looks(tool)]], ['', set], [C.unsure, unsure], [here() ? C.notHere : C.notYet, unset]])
   }
+  const kinds = tab => cached(`kinds ${scope} ${tab} ${size().cols}`, () => tab === 'all' ? allKinds() : toolKinds(tab))
 
-  // ── The first page ──
-  function catRow(id, facts, more = {}) {
-    const go = { tab: 'all', sub: id }, bare = here() ? T.SCOPE.none : T.SCOPE.emptyMac
-    const shorten = r => ({ name: id === 'files' ? base(r.find) : r.name, val: id === 'hooks' || id === 'worktrees' ? r.facts : id === 'memory' ? r.size?.[0] || r.facts : '', mark: ['secret', 'attention'].includes(r.mark) ? r.mark : null })
-    return row('cat:' + id, T.CATEGORY[id], facts, { go, ...more, view: () => { // names only, and only of what is on: everything else is one Enter away
-      const rows = page('all', id).rows, out = []
-      for (const r of rows) {
-        if (r.head) out.push({ list: r.head, icon: r.icon, items: [] })
-        else if (r.id && !r.dim) { if (!out.length) out.push({ list: null, items: [] }); out.at(-1).items.push(shorten(r)) }
-      }
-      const shown = out.filter(b => b.items.length)
-      return shown.length ? shown : [{ text: rows.some(r => r.id) ? T.LABEL.allOff : rows.find(r => r.say)?.say || (id === 'worktrees' && state.loading.worktrees ? T.VALUE.checking : bare), quiet: true }]
-    } })
-  }
-  const pending = () => state.loading.codex ? T.LABEL.checkingCodex : state.loading.worktrees ? T.LABEL.checkingFolders : ''
-  const moodOf = ({ keys, check }) => keys ? 'secret' : check ? 'attention' : 'tidy'
-  function firstRow() {
-    const n = totals(), { keys, check } = n, mood = moodOf(n), wait = pending(), F = T.FACT
-    const [say, more] = mood === 'tidy' && wait ? T.MASCOT.waiting(wait) : T.MASCOT[mood](mood === 'tidy' ? here() : keys || check) // it is not all tidy before everything was looked at
-    return row('mac', scopeName(), [keys && T.HEAD.keys(keys), check && T.HEAD.check(check)].filter(Boolean).join(', ') || wait || T.HEAD.tidy, { view: () => {
-      const s = scoped(), p = state.project, tree = state.worktrees.find(w => w.path === p.path), sets = [[s.skills.length, 'skill'], [s.mcp.length, 'MCP server'], [s.hooks.length, 'hook'], [s.plugins.length, 'plugin'], [filesOf(null).length, 'file']].filter(([x]) => x)
-      const facts = here() ? [[F.folder, p.path], ...(tree ? [[F.branch, tree.branch]] : []), [T.SCOPE.setHere, sets.length ? T.VALUE.counts(sets) : T.SCOPE.emptyHere]] : tools().map(t => [agentName(t), keySettings(t) || T.SETTING.absent, !keySettings(t)])
-      const found = [...(keys ? [[F.keys, String(keys)]] : []), ...(check ? [[F.check, String(check)]] : [])]
-      return [{ bean: mood, say, more }, ...(facts.length ? [{ facts, short: true }] : []), ...(found.length ? [{ facts: found }] : [])]
-    } })
-  }
-  function allPage() {
-    const s = scoped(), n = id => String(itemsOf(page('all', id).rows).length), left = (id, own) => { const rows = itemsOf(page('all', id).rows).filter(r => r.note === T.TAG.leftover); return rows.length ? { mark: 'attention', note: T.TAG.leftovers(rows.length) } : own || {} }
-    const links = about('shortcut').length, risky = count(s.worktrees, w => w.onlyHere), most = Math.max(0, ...tools().map(t => memoryOf(t).bytes))
-    return [firstRow(), GAP, H(T.LABEL.settings, 'settings'),
-      catRow('skills', n('skills'), links ? { mark: 'attention', note: T.TAG.brokenLinks(links) } : {}), catRow('mcp', n('mcp')), catRow('hooks', n('hooks'), left('hooks')), catRow('plugins', n('plugins'), left('plugins')), catRow('apps', n('apps')),
-      catRow('memory', most ? T.MEMORY.most(most) : state.memory ? T.LABEL.none.toLowerCase() : memoryFacts({ measured: [] })), catRow('files', n('files'), filesMark()),
-      GAP, H(T.LABEL.projects, 'projects'), catRow('worktrees', s.loading.worktrees && !s.worktrees.length ? T.VALUE.checking : n('worktrees'), risky && !s.loading.worktrees ? { mark: 'attention', note: T.TAG.onlyHere(risky) } : {}),
-      ...(findings().length ? [GAP, H(T.LABEL.look, 'look'), ...findings()] : [])]
-  }
-  /** { title, crumbs, rows }. tab: 'all' or a tool. sub: the list open in it, or null. */
+  /** { title, rows } of one list. sub: a kind, 'look', or 'memory/' and a tool. */
   const page = (tab, sub) => cached(`page ${scope} ${tab} ${sub} ${size().cols}`, () => {
-    const root = tab === 'all' ? T.LABEL.all : agentName(tab)
-    if (!sub) return { title: root, crumbs: [root], rows: tab === 'all' ? allPage() : toolPage(tab), everything: tab === 'all' }
     const [list, tool] = sub.split('/')
-    if (tool) return { title: agentName(tool), crumbs: [root, T.CATEGORY.memory, agentName(tool)], rows: memoryOfTool(tool, tab) }
-    const title = clean(tab === 'all' ? T.CATEGORY[list] : SHARED.includes(list) ? T.OF_TOOL[list] || (list === 'plugins' ? nameOfCap(tab, list) : T.CATEGORY[list]) : nameOfCap(tab, list))
+    if (tool) return { title: agentName(tool), rows: memoryOfTool(tool, tab) }
+    if (list === 'look') return { title: T.LABEL.look, rows: tab === 'all' ? findings() : findings().filter(f => f.tools.includes(tab)).map(f => ({ ...f, view: () => f.view().filter(b => !b.badges?.every(g => g.tool === tab)) })) }
+    const title = clean(tab === 'all' ? T.CATEGORY[list] : nameOfCap(tab, list))
     const rows = SHARED.includes(list) ? sharedPage(list, tab) : list === 'memory' ? tab === 'all' ? memoryPage() : memoryOfTool(tab, tab) : list === 'apps' ? scoped().apps.map(appRow) : list === 'worktrees' ? worktreesPage() : extraRows(tab, list, tab)
-    return { title, crumbs: [root, title], rows }
+    return { title, rows }
   })
-  const hit = (r, q) => cached(`text ${scope} ${r.id} ${r.facts}`, () => clean([r.name, r.facts, r.note, r.tool || '', clean(r.find)].join('\n')).toLowerCase()).includes(q) // cleaned, so a hidden value cannot be guessed by searching
-  // One list over every category. A row stands alone here, so it says what its heading says elsewhere.
-  function searchAll(q) {
-    const seen = new Set(), groups = [[T.LABEL.look, findings(), 'look'], [T.LABEL.aiTools, tools().map(t => row('tab:' + t, agentName(t), keySettings(t), { go: { tab: t, sub: null }, view: () => [{ facts: settingFacts(t) }] }))],
-      ...['skills', 'mcp', 'hooks', 'plugins', 'files', 'apps', 'worktrees'].map(sub => [T.CATEGORY[sub], itemsOf(page('all', sub).rows).map(r => r.tool ? { ...r, facts: join(r.tool, r.apart || r.facts) } : r)])]
-    return grouped(groups.map(([title, rows, icon]) => [title, rows.filter(r => hit(r, q) && !seen.has(r.id) && seen.add(r.id)), icon]))
-  }
+  const hit = (r, q) => cached(`text ${scope} ${r.id} ${r.facts}`, () => clean([r.name, r.title || '', r.facts, r.note, r.tool || '', clean(r.find)].join('\n')).toLowerCase()).includes(q) // cleaned, so a hidden value cannot be guessed by searching
+  // One list over every kind of a tab. A row stands alone here, so it says what its heading says elsewhere.
+  const everything = tab => cached(`everything ${scope} ${tab} ${size().cols}`, () => {
+    const seen = new Set(), fresh = r => !seen.has(r.id) && seen.add(r.id), items = sub => itemsOf(page(tab, sub).rows)
+    if (tab === 'all') return grouped([[T.LABEL.look, findings()], [T.LABEL.aiTools, tools().map(t => row('tab:' + t, agentName(t), keySettings(t), { go: { tab: t }, view: () => [{ facts: settingFacts(t) }] }))],
+      ...['skills', 'mcp', 'hooks', 'plugins', 'files', 'apps', 'worktrees'].map(sub => [T.CATEGORY[sub], items(sub).map(r => r.tool ? { ...r, facts: join(r.tool, r.apart || r.facts) } : r)])].map(([title, rows]) => [title, rows.filter(fresh)]))
+    const all = itemsOf(kinds(tab))
+    return grouped([['', all.filter(k => !k.list).map(k => ({ ...k.item, id: 'kind:' + k.key, find: `${k.item.find} ${k.item.facts}`, go: k.item.read ? undefined : { tab, sub: k.key } }))], ...all.filter(k => k.list && k.key !== 'memory').map(k => [k.name, items(k.key)])].map(([title, rows]) => [title, rows.filter(fresh)]))
+  })
 
   // ---- changes: what f can fix, planned and carried out by mutate.mjs ----
   /** What f would fix for one id: { kind, wanted: the targets by name, total: how many items the id stands for }, or null. */
@@ -647,9 +645,10 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
       reload()
       return finish(false, T.RESULT.failed, [T.RESULT.failedWhy, !cleared && T.RESULT.copyKept(tilde(run.backupDir))])
     }
-    const last = { id: backupId, path: tilde(run.backupDir), from: view().row?.id, title: T.CHANGE[fix.kind].done(done) }
+    const last = { id: backupId, path: tilde(run.backupDir), from: { ...place(), id: current()?.id }, title: T.CHANGE[fix.kind].done(done) }
     undo.push(last)
     reload()
+    last.to = place()
     finish(true, last.title, [failed && `${T.RESULT.partly(failed)}. ${T.RESULT.failedWhy}`, T.RESULT.undoHint, change.impact.privateFiles.length && T.RESULT.privateKept], { undo: last })
   }
   function applyUndo(last, expect) {
@@ -658,38 +657,39 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
     if (back?.moved) return previewUndo(last, back, T.PREVIEW_CHANGE.moved)
     const lost = error?.code === 'BACKUP_UNUSABLE'
     if (back || lost) drop(last)
-    reload(last.from)
+    if (last.to && Object.keys(last.to).every(k => place()[k] === last.to[k])) ({ kind, drill, focus } = last.from) // back to where it was fixed, when nobody has moved since
+    reload(last.from?.id)
     if (lost) return finish(false, T.RESULT.undoImpossible, [T.PREVIEW_CHANGE.undoGone(last.path)])
     if (error) return undoFailed(last)
     finish(true, T.RESULT.undone, [`${T.PREVIEW_CHANGE.undoes}: ${last.title}.`, back.discarded ? T.RESULT.copyDeleted : T.RESULT.copyKept(last.path)])
   }
-  /** What a preview or a result says, as rows of [[x, text, style]]. */
+  /** What a preview or a result says, as rows of [[x, text, colour, bold]]. */
   function changeLines(w) {
     const P = T.PREVIEW_CHANGE, c = change, out = [], gap = () => out.push([])
-    const say = (text, s = '') => out.push(...wrap(clean(text), w).map(l => [[0, l, s]]))
-    const facts = list => { const all = list.flatMap(([k, values]) => values.map((v, i) => [i ? '' : k, v])), col = Math.max(...all.map(f => sw(f[0]))) + 3; gap(); for (const [k, v] of all) wrap(clean(v), w - col).forEach((l, i) => out.push([[0, i ? '' : k, theme.ink.quiet], [col, l, '']])) }
-    const warn = list => { if (list.length) { gap(); say(P.checkFirst, BOLD); for (const text of list) say(text) } }
+    const say = (text, ink = 'body', bold = false) => out.push(...wrap(clean(text), Math.min(w, 96)).map(l => [[0, l, ink, bold]]))
+    const facts = list => { const all = list.flatMap(([k, values]) => values.map((v, i) => [i ? '' : k, v])), col = Math.max(...all.map(f => sw(f[0]))) + 3; gap(); for (const [k, v] of all) wrap(clean(v), w - col).forEach((l, i) => out.push([[0, i ? '' : k, 'muted'], [col, l, 'body']])) }
+    const warn = list => { if (list.length) { gap(); say(P.checkFirst, 'body', true); for (const text of list) say(text) } }
     if (c.phase === 'result') {
-      say(c.title, BOLD)
+      say(c.title, 'body', true)
       for (const text of c.lines) { gap(); say(text) }
       if (c.undo) facts([[P.savedTo, [c.undo.path]]])
       return out
     }
-    say(c.undo ? P.undoHeading : P.heading, theme.ink.keys + BOLD)
+    say(c.undo ? P.undoHeading : P.heading, 'good', true)
     gap()
-    if (c.note) { say(c.note, BOLD); gap() }
+    if (c.note) { say(c.note, 'body', true); gap() }
     if (c.undo) {
-      if (!c.rows) { say(P.undoGone(c.undo.path), BOLD); return out }
-      say(P.undoTitle, BOLD); say(P.undoEffect)
+      if (!c.rows) { say(P.undoGone(c.undo.path), 'body', true); return out }
+      say(P.undoTitle, 'body', true); say(P.undoEffect)
       facts([[P.undoes, [c.undo.title]], [P.restores, c.rows.map(r => tilde(r.path))]])
       warn(c.rows.filter(r => r.changed).map(r => P.editedSince(tilde(r.path))))
       return out
     }
-    if (!c.actions.length) { say(P.nothing, BOLD); say(P.nothingWhy); return out }
+    if (!c.actions.length) { say(P.nothing, 'body', true); say(P.nothingWhy); return out }
     const kind = c.fix.kind, words = T.CHANGE[kind], targets = c.actions.map(nameOf), left = c.fix.total - targets.length
     const file = { 'dead-project': state.codexConfigFile, 'disabled-plugin': '~/.claude/settings.json' }[kind]
     const reads = { 'missing-link': ['claude-code'], 'disabled-plugin': ['claude-code'], 'broken-symlink': [...new Set(targets.flatMap(toolsReading))] }[kind] || ['codex']
-    say(words.title(targets.length), BOLD); say(words.effect)
+    say(words.title(targets.length), 'body', true); say(words.effect)
     facts([[words.items, targets], ...(file ? [[P.file, [file]]] : []), [P.tools, [reads.map(agentName).join(', ')]], [P.savedTo, ['~/.mamemop-backups']]])
     warn([
       ...c.impact.folders.map(f => [f, [f.hasRemote === false && P.noCopy, f.changed && P.unsaved(f.changed), f.commits && f.hasRemote && P.notSent(f.commits), [f.hasRemote, f.changed, f.commits].includes(null) && P.unknown].filter(Boolean)])
@@ -728,378 +728,510 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
     return found && tilde(found.replace(/^\$(?:\{HOME\}|HOME)(?=\/)/, '~').replace(/^\$(?:\{CLAUDE_PROJECT_DIR\}|CLAUDE_PROJECT_DIR)(?=\/)/, () => state.project.path))
   })
 
-  // ---- navigation state ----
-  let trail = [{ tab: 'all', sub: null, find: null }] // the pages from the first one of a tab to the open one. find: what is searched for on it, or null
-  let reader = null // the file that is open over the page: { id, scroll, ... }
+  // ---- where you are ----
+  let tab = 'all', kind = 'mac' // the open tab, and the key of the selected row of the first column
+  let drill = null // the tool whose part of Chat Memory is open in the second column
+  let focus = 0 // the column you move in: 0 is the kinds, 1 is the items
+  let find = null // the search: { q, all: over every kind of the tab, from: the column it was started in }
   let typing = false
-  const chosen = new Map() // page -> the id of its selected row
-  const top = () => trail.at(-1)
-  const keyOf = p => `${p.tab}:${p.sub || ''}${p.find != null ? '?' : ''}`
-  function rowsOf(p) {
-    const { rows, everything } = page(p.tab, p.sub), q = (p.find || '').trim().toLowerCase(), out = []
-    if (!q) return rows
-    if (everything) return searchAll(q)
+  let reader = null // the file that is open over the columns: { id, scroll, ... }
+  const chosen = new Map(), scrolls = new Map() // list -> the id of its selected item, and its first line on the screen
+  const place = () => ({ tab, kind, drill, focus })
+  const kindNow = () => { const all = itemsOf(kinds(tab)); return all.find(k => k.key === kind) || all[0] }
+  const listKey = () => `${tab}:${find?.all ? '' : drill ? `memory/${drill}` : kind}${find ? '?' : ''}`
+  /** Loading in the background, a refresh or a fix can take away what was selected. */
+  function settle() {
+    const now = kindNow()
+    if (now.key !== kind) { kind = now.key; focus = 0; drill = null; if (find && !find.all) { find = null; typing = false } }
+    if (!now.list && !find) { focus = 0; drill = null }
+  }
+  function rowsNow() {
+    const all = find?.all ? everything(tab) : kindNow().list ? page(tab, drill ? `memory/${drill}` : kind).rows : [], q = (find?.q || '').trim().toLowerCase(), rows = []
+    if (!q) return { all, rows: find?.all ? [] : all }
     let head = null
-    for (const r of rows) {
+    for (const r of all) {
       if (r.head) head = r
-      else if (r.id && hit(r, q)) { if (head) out.push(...(out.length ? [GAP] : []), head); head = null; out.push(r) }
+      else if (r.id && hit(r, q)) { if (head) rows.push(...(rows.length ? [GAP] : []), head); head = null; rows.push(r) }
     }
-    return out
+    return { all, rows }
   }
   function view() {
-    const p = top(), rows = rowsOf(p), items = itemsOf(rows), key = keyOf(p), at = items.findIndex(r => r.id === chosen.get(key))
+    settle()
+    const { all, rows } = rowsNow(), items = itemsOf(rows), key = listKey(), at = items.findIndex(r => r.id === chosen.get(key))
     if (!chosen.has(key) && items.length) chosen.set(key, items[0].id) // tracked by id: background loading reorders rows under the cursor
-    return { ...page(p.tab, p.sub), rows, items, at: Math.max(0, at), row: items[Math.max(0, at)] || null, searching: p.find != null }
+    return { all, rows, items, at: Math.max(0, at), row: items[Math.max(0, at)] || null }
   }
+  /** What the third column is about. */
+  const current = () => { const { row: r } = view(), k = kindNow(); return find || k.list ? r : k.item }
   const fixable = r => !!(r?.fix && canStart() && fixFor(r.fix))
+  const canFix = () => { const r = current(); return (focus === 1 || !kindNow().list) && fixable(r) }
 
   // ---- rendering ----
-  let theme
-  const wear = name => { theme = createTheme({ name, color, depth, utf8, icons: iconSet(process.env, icons) }) }
-  wear(startTheme(wanted))
-  let themePicked = false // until the next key, the row of the tabs names the theme that t just picked
+  let theme = startTheme(wanted)
+  let said = null // what just happened, until the next key: 'theme' or 'fresh'
+  let refreshing = false // r was pressed, and not everything has answered yet
   let ambiguous = 2 // cells the terminal gives to a character like "─": 2 is safe until it has answered WIDTH_PROBE
   const asked = startBackground(background)
-  let mode = asked === 'auto' ? 'dark' : asked, images = false // what the terminal has told: its background, and whether it can show images. No screen depends on them yet
+  let mode = asked === 'auto' ? 'dark' : asked, images = false, cell = null // what the terminal has told: its background, whether it can show images, and how many pixels a cell has
   const size = () => ({ cols: process.stdout.columns || MIN_COLS, rows: process.stdout.rows || MIN_ROWS }) // a terminal that does not say must not be stuck on the notice
   const tooSmall = ({ cols, rows } = size()) => cols < MIN_COLS || rows < MIN_ROWS
-  const listWidth = () => Math.max(52, Math.min(68, Math.floor(size().cols * 0.4 / 8) * 8 - 4)) // one width per terminal size, never per screen
-  const M = 2
-  let frameNo = 0, forceClear = false, lastPage = 10 // lastPage: how far PageUp and PageDown go
-  /** As many lines as wrap() gives, but about equally long: "A key is sitting / out in the open.", not "A key is sitting out in / the open." */
-  function even(t, w) {
-    let lines = wrap(t, w)
-    for (let n = w - 1; n > 0; n--) { const less = wrap(t, n); if (less.length > lines.length) break; lines = less }
-    return lines
+  const clamp = (least, n, most) => Math.max(least, Math.min(n, most))
+  function widths() { // one set for each size of the terminal, never for a screen
+    const { cols } = size(), kinds = clamp(25, Math.floor(cols * 0.18), 28), items = clamp(35, Math.floor(cols * 0.32), 52)
+    return { kinds, items, detail: cols - kinds - items }
+  }
+  const PAD = 3, VALUE = 13 // blanks beside the words of the third column, and where its values start
+  const TOP = 3 // the first row of a list
+  let frameNo = 0, lastPage = 10 // lastPage: how far PageUp and PageDown go
+  const BEAN_W = 10 // cells from the left of the bean to what it says. In no terminal is the picture wider
+
+  /** What the bean says now: { mood, icon, words: [first words, the rest] }. */
+  function speech() {
+    const S = T.SPEECH, phase = change.phase, say = (words, icon = null, mood = 'tidy') => ({ words, icon, mood })
+    if (refreshing) return say(S.waiting(pending() || T.LABEL.checkingFolders))
+    if (said === 'theme') return say(S.theme(themeTitle(theme), THEMES.indexOf(theme) + 1, THEMES.length))
+    if (phase === 'help') return say(S.help)
+    if (phase === 'preview') return change.undo ? say(S.undoPreview) : say(S.preview)
+    if (phase === 'result') return !change.ok ? say(S.failed, null, 'attention') : say(change.undo ? S.fixed : S.undone)
+    if (reader) return say(preview(reader.id).redactedCount ? S.hiddenFile : S.file)
+    if (said === 'fresh') return say(state.codexFailed ? S.almostFresh : S.fresh)
+    const r = current(), k = kindNow()
+    if (find && !find.q.trim()) return say(S.search)
+    if (!r) return say(S.noMatch)
+    if (!find && k.key === 'mac') {
+      const { keys, check } = totals(), wait = pending()
+      return keys ? say(S.secrets(keys), 'secret', 'secret') : check ? say(S.checks(check), 'attention', 'attention') : wait ? say(S.waiting(wait)) : say(S.tidy(here()), 'tidy') // it is not all tidy before everything was looked at
+    }
+    if (!find && k.key === 'worktrees' && state.loading.worktrees && !k.list) return say(S.waiting(T.LABEL.checkingFolders))
+    if (r.mark) return say(S[r.mark], r.mark, r.mark)
+    if (r.state === 'off') return say(S.off, 'off')
+    if (r.unset) return say(S.unset, 'off')
+    return say(S.fine, r.state)
   }
 
-  function draw() { // { out: [{ row, x, t, s }], info: what the tests are told }
-    const { cols, rows } = size(), out = [], ink = theme.ink, ascii = !utf8, small = tooSmall({ cols, rows }), phase = change.phase
-    const info = { theme: theme.name, set: ascii ? 'ascii' : iconSet(process.env, icons), ascii, cols, rows, ambiguous, background: mode, images, scope, small, mode: 'two', phase, frames: [], bubble: null, paint: [], icons: [], tabs: [], list: [], foot: [], said: null, crumb: '', sel: null, typing, summary: null, ready: !Object.values(state.loading).some(Boolean) }
-    const put = p => { if (p.row >= 0 && p.row < rows && p.t) out.push(p) }
+  /**
+   * One screen: { back: the background of every cell, pieces: [{ row, x, t, ink, bold }], bean: { mood, x, y } or null, info: what the tests are told }.
+   * A piece has the background of the cell it starts in.
+   */
+  function draw() {
+    const { cols, rows } = size(), C = surfaces(tab, theme, mode), W = widths(), small = tooSmall({ cols, rows }), phase = change.phase, ascii = !utf8
+    const v = view(), k = kindNow(), split = !!(find || k.list) // split: there is a second column
+    const back = Array.from({ length: rows }, () => Array(cols).fill(C.bg)), pieces = []
+    const info = { theme, set, ascii, cols, rows, ambiguous, background: mode, images, cell, scope, small, mode: 'columns', phase, widths: W, tab, kind, focus, split, page: focus || find ? listKey() : `${tab}:`, sel: focus || find ? v.row?.id || null : k.id, item: v.row?.id || null, index: 0, items: 0, filter: find ? find.q : null, typing, icons: [], tabs: [], kinds: [], list: [], heads: [], facts: [], foot: [], area: null, speech: null, detail: null, density: 0, position: '', summary: null, title: '', ready: !refreshing && !Object.values(state.loading).some(Boolean) }
+    const fill = (x, y, w, h, c) => { for (let r = Math.max(0, y); r < Math.min(rows, y + h); r++) back[r].fill(c, Math.max(0, x), Math.min(cols, x + w)) }
+    const put = (row, x, t, ink = 'body', bold = false) => { if (row >= 0 && row < rows && x < cols && t) pieces.push({ row, x, t, ink: C[ink] || ink, bold }) }
     /** Words, cut to w cells. Gives the cell after them. raw: lines of a file, which the gate has already cleaned. */
-    const words = (row, x, w, t, s = '', raw = false) => { t = raw ? plain(String(t ?? '')) : clean(t); if (w > 0 && t) put({ row, x, t: cut(t, w), s }); return x + Math.min(Math.max(0, w), sw(t)) }
-    const icon = (row, x, name) => { const m = theme.icon(name); if (!m.t) return x; put({ row, x, t: m.t, s: m.s }); info.icons.push({ name, row, x }); return x + ICON } // gives where its words start
-    /** A heading and its line. Its words start at `from`: in the list always after the cells of the cursor, elsewhere right after its icon if it has one. */
-    const heading = (row, x, w, t, name, from) => { const after = name ? icon(row, x, name) : x; from ??= after; const at = words(row, from, x + w - from - 2, t, ink.head + BOLD) + 1; if (at < x + w) put(theme.rule(row, at, x + w - at, ambiguous)) }
-    const box = o => { const title = cut(clean(o.title), o.w - 10); info.frames.push({ x: o.x, y: o.y, w: o.w, h: o.h, tx: o.x + (o.here ? 5 : 3), title, here: !!o.here }); theme.frame({ ...o, title, countCells: sw(o.count || ''), ambiguous }).forEach(put) }
-    const pill = (row, x, t, of, kind) => { const p = theme.pill(t, of), w = sw(t) + 2; put({ row, x, ...p }); if (theme.fills) info.paint.push({ kind, x, y: row, w, h: 1 }); return x + w }
-    const beans = (row, x, share, room, on) => { const b = theme.bar(share, room, { row: on }), step = ascii ? 1 : 2; for (let k = 0; k < b.n; k++) { const p = k < b.full ? b.on : b.off; put({ row, x: x + k * step, t: [...p.t][0], s: p.s }) } } // each at its own place, since terminals disagree about how wide it is
-    const footer = keys => {
-      const F = T.FOOTER, keyW = k => /^[↑↓←→]+$/.test(k) && !ascii ? theme.room(k.length, ambiguous) : theme.key(k).length + 1
-      const fits = l => l.reduce((n, [k, label]) => n + 3 + keyW(k) + F[label].length, M - 3) <= cols - 1
-      if (!color || !fits(keys)) keys = keys.filter(([k]) => k !== 't') // without colour it changes nothing you can see. And it is the first to go when there is no room for all: ? still names it
-      let x = M
-      for (const [i, [k, label]] of keys.entries()) {
-        const kw = keyW(k), text = F[label]
-        if (x + (i ? 3 : 0) + kw + text.length > cols - 1) { info.footCut = true; break }
-        if (i) { put({ row: rows - 1, x: x + 1, t: theme.sign('dot'), s: ink.quiet }); x += 3 }
-        put({ row: rows - 1, x, t: theme.key(k), s: ink.keys + BOLD }); put({ row: rows - 1, x: x + kw, t: text, s: ink.quiet })
-        info.foot.push({ key: k, label: text, x, w: kw + text.length }); x += kw + text.length
+    const words = (row, x, w, t, ink = 'body', bold = false, raw = false) => { t = raw ? plain(String(t ?? '')) : clean(t); if (w <= 0 || !t) return x; t = cut(t, w); put(row, x, t, ink, bold); return x + sw(t) }
+    const atRight = (row, end, t, ink = 'muted', bold = false) => { const x = end - shownWidth(t); put(row, x, t, ink, bold); return x }
+    /** The cells these words really take, for what must end in one column. sw() keeps two for a character that some terminals draw one cell wide. */
+    const shownWidth = t => ambiguous === 1 ? [...seg.segment(t)].reduce((n, { segment: g }) => n + (g.length === 1 && inR(AMBIG, g.codePointAt(0)) ? 1 : gw(g)), 0) : sw(t)
+    /** A symbol in its slot of 3 cells. Gives where its words start, which is the same when there is none. */
+    const icon = (row, x, name, ink = null) => {
+      const s = name && symbol(name, set)
+      if (s?.t) { put(row, x, s.t + ' ', ink || s.role, set !== 'nerd' && name in { secret: 1, attention: 1 }); info.icons.push({ name, row, x, plain: !!ink }) }
+      return x + SLOT
+    }
+    /** A share of the biggest as beans, and its size after them. */
+    const measure = (row, x, share, text) => {
+      const { n, step } = meter(set, ambiguous), full = clamp(1, Math.round(share * n), n) // never empty, so a small share is still seen
+      for (let i = 0; i < n; i++) { const s = symbol(i < full ? 'bean' : 'off', set); put(row, x + i * step, ascii && i >= full ? '-' : s.t + (set === 'nerd' ? ' ' : ''), s.role) } // each at its own place, since terminals disagree about how wide it is
+      info.icons.push({ name: 'meter', row, x, full, n, step })
+      atRight(row, x + n * step + 1 + 7, clean(text).replace(/ bytes?$/, ' B')) // 7 cells, up to '99.9 KB'
+    }
+    const keyText = t => utf8 ? t : ({ '↑↓': 'Up/Down', '↑': 'Up', '↓': 'Down', '←': 'Left', '→': 'Right' })[t] || t
+    const keyWidth = t => /^[↑↓←→]+$/.test(t) && utf8 ? (ambiguous === 2 ? 2 * t.length : t.length + 1) : keyText(t).length + 1 // the blank after it included
+    function footer(keys) {
+      const F = T.FOOTER, wide = l => l.reduce((n, [t, label]) => n + keyWidth(t) + F[label].length + 3, 2) - 3
+      for (const t of ['t', 'p']) if (wide(keys) > cols - 1) keys = keys.filter(x => x[0] !== t) // the first to go when there is no room for all: ? still names them
+      let x = 2
+      for (const [t, label] of keys) {
+        const w = keyWidth(t) + F[label].length
+        if (x + w > cols) { info.footCut = true; break }
+        put(rows - 1, x, keyText(t), 'body', true); put(rows - 1, x + keyWidth(t), F[label], 'muted')
+        info.foot.push({ key: t, label: F[label], x, w }); x += w + 3
       }
     }
-    /** The bean, and beside it what it says. Gives the rows this takes. */
-    const speak = (row, x, w, mood, say, more) => {
-      const b = theme.bean(row, x, mood, ambiguous), bx = x + b.w + 1, lines = even(more, w - b.w - 7), room = Math.max(...[say, ...lines].map(sw)) + 6, y = row + (b.h > 4 ? 1 : 0), h = lines.length + 3
-      b.pieces.forEach(put)
-      if (b.filled) info.paint.push({ kind: 'bean', x, y: row, w: b.w, h: b.h })
-      info.bubble = { x: bx, y, w: room, h, tail: y + 2 }
-      theme.bubble({ ...info.bubble, ambiguous }).forEach(put)
-      words(y + 1, bx + 3, room - 6, say, ink.keys + BOLD); lines.forEach((l, i) => words(y + 2 + i, bx + 3, room - 6, l))
-      return Math.max(b.h, y - row + h)
-    }
-    const frameY = 2, h = rows - 3, y0 = frameY + 1, bodyH = rows - 5, listW = listWidth(), div = M + listW + 3, wall = ascii ? 1 : ambiguous // wall: the cells a frame takes on its right side
+    const areaH = rows >= 30 ? 5 : 3, areaY = rows - 2 - areaH, floor = areaY - TOP // floor: rows for the third column, and for everything that takes the whole width
+    let bean = null
 
     if (small) notice()
     else {
-      const v = view(), title = phase === 'idle' ? null : T.DIALOG[phase === 'help' ? 'help' : change.undo && phase === 'preview' || change.title === T.RESULT.undone ? 'undo' : 'fix']
-      Object.assign(info, { page: keyOf(top()), index: v.at, items: v.items.length, filter: top().find, sel: v.row?.id || null })
-      header([...v.crumbs, ...(title ? [title] : reader ? [base(parseFile(reader.id).path)] : [])])
-      tabs()
-      if (title) dialog(title)
-      else if (reader) file()
-      else two(v)
+      top()
+      if (phase !== 'idle') { whole(); phase === 'help' ? help() : dialog() }
+      else if (reader) { whole(); file() }
+      else columns()
+      speak()
     }
-    return { out, info }
+    return { back, pieces, bean, info }
 
-    // Where you are and what stands out, right on top of the frames.
-    function header(crumbs) {
-      const n = totals(), say = [...(n.keys ? [['secret', T.HEAD.keys(n.keys)]] : []), ...(n.check ? [['attention', T.HEAD.check(n.check)]] : [])], place = cut(clean(scopeName()), 28), wait = pending() || (state.codexFailed && !here() ? T.LABEL.codexFailed : '')
-      if (!say.length && !pending()) say.push(['tidy', T.HEAD.tidy])
-      const right = say.reduce((sum, [, t]) => sum + ICON + sw(t) + 5, say.length ? -1 : 0) + sw(place), from = cols - M - right
-      let x = icon(0, M, 'brand')
-      for (const { t, s } of theme.brand) x = words(0, x, 9, t, s)
-      for (const c of crumbs) { put({ row: 0, x: x + 1, t: theme.sign('step'), s: ink.mark }); x = words(0, x + 3, from - x - 6, c) }
-      info.crumb = cut(clean(crumbs.at(-1)), 60)
-      if (wait && from - sw(wait) - 4 > x + 2) words(0, from - sw(wait) - 4, 60, wait, ink.quiet)
-      x = from
-      say.forEach(([m, t], i) => { x = icon(0, x, m); x = words(0, x, 40, t, theme.icon(m).ink + (m === 'tidy' ? '' : BOLD)); if (i < say.length - 1) { put({ row: 0, x: x + 2, t: theme.sign('dot'), s: ink.quiet }); x += 5 } else x += 4 })
-      words(0, x, 40, place, ink.quiet)
-    }
-    function tabs() {
-      const open = top().tab
-      let x = M - 1 // so the name of the first tab starts right below the name of the app
-      for (const [i, id] of ['all', ...tools()].entries()) {
-        const own = findings().filter(f => f.tools.includes(id)), name = id === 'all' ? T.LABEL.all : agentName(id)
-        if (own.length) x = icon(1, x + 1, own.some(f => f.mark === 'secret') ? 'secret' : 'attention') // beside the tab, never on its colour
-        const from = x
-        if (id === open) x = pill(1, x, name, id, 'tab')
-        else { words(1, x + 1, 20, name); x += sw(name) + 2 }
-        info.tabs.push({ id, x: from, w: x - from, open: id === open })
-        if (!i && tools().length) { put({ row: 1, x: x + 1, t: theme.sign('dot'), s: ink.quiet }); x += 3 } else x += 1
+    // The tabs, and at the right end what this is and where it looks.
+    function top() {
+      let x = 1
+      for (const id of ['all', ...tools()]) {
+        const own = findings().filter(f => f.tools.includes(id)), name = id === 'all' ? T.LABEL.all : agentName(id), open = id === tab, w = sw(name) + 2 + (own.length ? SLOT : 0)
+        fill(x, 0, w, 1, open ? C.tab.bg : C.kinds)
+        if (own.length) icon(0, x + 1, strongest(own), open ? C.tab.fg : null)
+        put(0, x + 1 + (own.length ? SLOT : 0), name, open ? C.tab.fg : 'body', open)
+        info.tabs.push({ id, x, w, open, mark: strongest(own) }); x += w + 1
       }
-      if (!themePicked) return
-      // At the right end, where there is always room for the name at least. Nothing moves for it.
-      const [lead, name] = T.HEAD.theme(theme.name), more = color ? T.HEAD.themeOf(THEMES.indexOf(name) + 1, THEMES.length) : T.HEAD.noColors, free = cols - M - x - 1
-      const parts = [[lead, name, more], [lead, name, ''], ['', name, '']].find(p => p.join('').length <= free)
-      if (!parts) return
-      let at = cols - M - parts.join('').length
-      info.said = { x: at, w: parts.join('').length }
-      parts.forEach((t, i) => { put({ row: 1, x: at, t, s: i === 1 ? ink.keys + BOLD : ink.quiet }); at += t.length })
+      fill(0, 1, cols, 1, C.tab.bg)
+      const free = cols - 2 - x - 1, app = T.APP_NAME, whole = clean(scopeName()), named = app.length + 2 + sw(whole) <= free, name = named ? whole : cut(whole, free)
+      const from = atRight(0, cols - 2, name)
+      info.scopeText = name
+      if (!named) return
+      const at = from - app.length - 2
+      put(0, at, app.slice(0, 4), 'good', true); put(0, at + 4, app.slice(4), 'body', true)
+      if (at - SLOT > x) icon(0, at - SLOT, 'brand')
     }
+    function whole() { fill(0, 2, cols, rows - 4, C.detail); info.detail = { x: 0, y: 2, w: cols, h: areaY - 2 } }
 
-    function two(v) {
-      const r = v.row, rx = div + 3, rw = cols - div - 4 - wall, L = T.LABEL, q = top().find, F = here() ? 'mac' : state.project.inRepo ? 'project' : 'folder'
-      lastPage = Math.max(1, bodyH - 2)
-      const search = v.searching ? cut(`${v.everything ? L.searchAll : `${L.search} ${v.title}`}: ${plain(q)}`, div - 13) + (typing ? '_' : '') : ''
-      box({ here: true, x: 0, y: frameY, w: div - 1, h, title: search || v.title, count: v.items.length > 1 ? L.position(v.at + 1, v.items.length) : '' })
-      if (v.rows.some(x => x.id || x.say || x.head)) list(v)
-      else words(y0, M + ICON + 1, listW - 5, q ? L.noMatch(plain(q)) : L.empty, ink.quiet)
-      box({ x: div, y: frameY, w: cols - div, h, title: r ? r.name : v.searching ? L.noMatchTitle : v.title })
-      if (r) detail(r, rx, rw)
-      else words(y0, rx, rw, v.searching ? L.hiddenNeverFound : here() ? T.SCOPE.emptyHere : T.SCOPE.emptyMac, ink.quiet)
-      footer(typing ? [['Type', 'toSearch'], ['Enter', 'done'], ['Esc', 'clear']] : [
-        ...(v.items.length > 1 ? [['↑↓', 'move']] : []), ...(r?.go ? [['Enter', 'open']] : r?.read ? [['Enter', 'read']] : []),
-        ...(v.searching ? [['Esc', 'clear']] : trail.length > 1 ? [['←', 'back']] : []), ...(fixable(r) ? [['f', 'fix']] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
-        ...(tools().length ? [['Tab', 'tool']] : []), ['/', v.everything ? 'searchAll' : 'search'], ['p', F], ['t', 'theme'], ['?', 'keys'], ['q', 'quit'],
+    function columns() {
+      const itemX = W.kinds, detailX = split ? W.kinds + W.items : W.kinds, room = rows - 2 - TOP
+      fill(0, 2, W.kinds, rows - 4, C.kinds)
+      if (split) fill(itemX, 2, W.items, rows - 4, C.items)
+      fill(detailX, 2, cols - detailX, rows - 4, C.detail)
+      info.detail = { x: detailX, y: 2, w: cols - detailX, h: areaY - 2 }
+      kindList(room)
+      if (split) itemList(itemX, room)
+      const r = current(), x = detailX + PAD, w = cols - detailX - PAD * 2
+      if (r) detail(r, x, w)
+      else words(TOP, x, w, find?.q.trim() ? T.LABEL.hiddenNeverFound : find ? T.LABEL.typeToSearch : here() ? T.SCOPE.emptyHere : T.SCOPE.emptyMac, 'muted')
+      lastPage = focus ? Math.max(1, Math.floor(room / Math.max(1, info.density)) - 1) : 10
+      const F = here() ? 'mac' : state.project.inRepo ? 'project' : 'folder'
+      footer(typing ? [['Type', 'toSearch'], ...(v.items.length ? [['Enter', 'done']] : []), ['Esc', 'clear']] : [
+        ...(find ? [['Esc', 'clear']] : focus ? [['←', drill ? 'back' : 'column']] : k.list ? [['→', 'column']] : k.item.read ? [['Enter', 'read']] : []),
+        ...(!focus || v.items.length > 1 ? [['↑↓', 'move']] : []),
+        ...(focus && r?.go ? [['Enter', 'open']] : focus && r?.read ? [['Enter', 'read']] : []),
+        ...(canFix() ? [['f', 'fix']] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
+        ...(tools().length ? [['Tab', 'agent']] : []), ['/', find ? find.all ? 'searchAll' : 'search' : focus || tab !== 'all' ? 'search' : 'searchAll'], ['p', F], ['t', 'theme'], ['?', 'keys'], ['q', 'quit'],
       ])
     }
-    function list({ rows: all, row: sel }) {
-      const marks = all.some(r => r.mark) ? ICON : 0, px = M + ICON + marks, pw = M + listW - 1 - px, w = pw - 2, nameX = px + 1 // nameX is the same on every row, selected or not
-      const from = Math.max(0, all.indexOf(sel)), start = Math.max(0, Math.min(from - bodyH + 1 + (from < all.length - 1 ? 1 : 0), all.length - bodyH)), shown = all.slice(start, start + bodyH)
-      if (all.length > bodyH) info.cut = { above: start, below: Math.max(0, all.length - start - bodyH) }
-      const BEANS = 20, sized = all.filter(r => r.size), sizeW = Math.max(0, ...sized.map(r => sw(r.size[0]))), sizeX = Math.min(Math.max(0, ...sized.map(r => sw(r.name))), w - 2 - BEANS - 1 - sizeW)
-      const group = i => { let a = i, b = i; while (a > 0 && all[a - 1].id) a--; while (b < all.length && all[b].id) b++; return all.slice(a, b).filter(r => !r.size) }
-      const factsOf = r => sw(r.facts) + (r.note ? sw(r.note) + (r.facts ? 2 : 0) : 0)
-      let near = null
-      shown.forEach((r, i) => {
-        const y = y0 + i
-        if (!r.id) near = null
-        if (r.head) return heading(y, M, listW - 1, r.head, r.icon, M + ICON)
-        if (r.say) return words(y, nameX, w, r.say, ink.quiet)
+    /** The selected row takes the colour of the column it leads to. The column you move in has a mark at its left edge. */
+    function select(x, y, w, h, c, active) { fill(x, y, w, h, c); if (active) { fill(x, y, 1, h, C.mark); info.cursor = { x, y, h } } }
+    function kindList(room) {
+      const all = kinds(tab), at = all.indexOf(k), end = W.kinds - 2, start = at <= 2 ? 0 : clamp(0, at - room + 2, Math.max(0, all.length - room))
+      if (all.length > room) atRight(rows - 2, end, info.kindPosition = T.LABEL.position(itemsOf(all).indexOf(k) + 1, itemsOf(all).length))
+      all.slice(start, start + room).forEach((r, i) => {
+        const y = TOP + i
+        if (r.head) { words(y, 2, end - 2, r.head, 'muted'); return void info.heads.push({ row: y, x: 2, text: r.head }) }
         if (!r.id) return
-        if (!near) { const told = group(start + i).filter(factsOf); near = Math.max(0, Math.min(w - 2 - Math.max(0, ...told.map(factsOf)), Math.max(0, ...told.map(g => sw(g.name))))) } // facts stand in a column with room for all of them. Beside a longer name they start right after it
-        const on = r === sel, R_ = theme.row, nameS = on ? R_.name : r.dim ? ink.quiet : '', factS = on ? R_.facts : ink.quiet
-        info.list.push({ row: y, id: r.id, x: M, w: listW, nameX, name: r.name, facts: r.size ? r.size[0] : r.facts, note: r.note, mark: r.mark, dim: r.dim, on })
-        if (r.mark) icon(y, M + ICON, r.mark)
-        if (on) {
-          icon(y, M, 'cursor'); put({ row: y, x: px, t: ' '.repeat(pw), s: R_.bar })
-          if (theme.fills) info.paint.push({ kind: 'row', x: px, y, w: pw, h: 1 })
-        }
-        if (r.size) {
-          words(y, nameX, sizeX, r.name, nameS)
-          beans(y, nameX + sizeX + 2, r.size[1], BEANS, on)
-          return void words(y, nameX + sizeX + 2 + BEANS + 1, sizeW, r.size[0], factS)
-        }
-        const factsW = factsOf(r) ? 2 + factsOf(r) : 0, nameW = Math.min(sw(r.name), Math.max(w - factsW, r.keep ? 8 : Math.ceil(w * 0.6))), end = nameX + w
-        words(y, nameX, nameW, r.name, nameS)
-        const noteW = r.note ? sw(r.note) + 2 : 0, fx = nameX + Math.max(near, nameW) + 2, after = words(y, fx, end - fx - (r.facts ? noteW : 0), r.facts, factS) // when there is not room for both, the quiet facts give way
-        if (r.note) words(y, r.facts ? after + 2 : fx, noteW, r.note, on ? R_.name : theme.icon(r.mark).ink)
+        const on = r === k && !find?.all, count = r.count, x = icon(y, 2, r.mark)
+        if (on) select(0, y, W.kinds, 1, split ? C.items : C.detail, !focus && !find)
+        words(y, x, end - x - (count ? sw(count) + 1 : 0), r.name, r.dim && !on ? 'muted' : 'body', on)
+        if (count) atRight(y, end, count, 'muted', on)
+        info.kinds.push({ row: y, id: r.id, key: r.key, name: r.name, count, mark: r.mark, dim: r.dim, on, nameX: x })
       })
     }
-    function detail(r, x, w) {
-      const blocks = r.view().filter(b => !b.facts || b.facts.length), todo = (r.todo?.() || []).flatMap(t => wrap(clean(t), w)), end = y0 + bodyH - (todo.length ? todo.length + 2 : 0)
-      const lose = n => { info.lost = (info.lost || 0) + n }, factCol = b => Math.max(...b.facts.map(f => sw(clean(f[0])))) + 3
-      // First how many rows each block needs. What says something about the item is shown whole. Lists share the rows that are left.
-      const lines = new Map(), subOf = it => it.sub ? wrap(clean(it.sub), w - ICON - 2).slice(0, 3) : [], rowsOfItem = it => 1 + subOf(it).length
-      for (const b of blocks) {
-        if (b.badges) { let bx = 0, n = 1; for (const g of b.badges) { const bw = sw(badgeText(g)) + 2; if (bx && bx + bw > w) { bx = 0; n++ } bx += bw + 1 } lines.set(b, n) }
-        else if (b.bean) { const probe = theme.bean(0, 0, b.bean, ambiguous), n = even(b.more, w - probe.w - 7).length + 3; lines.set(b, Math.max(probe.h, n + (probe.h > 4 ? 1 : 0))) }
-        else if (b.alert) { b.lines = wrap(clean(b.why), w - ICON); lines.set(b, 1 + b.lines.length) }
-        else if (b.text) { const full = clean(b.text); b.lines = b.most ? summarize(full, w, b.most) : wrap(full, w); if (b.description) info.summary = { full, lines: b.lines, w }; lines.set(b, b.lines.length) }
-        else if (b.facts) { const col = factCol(b); b.lines = b.facts.flatMap(([label, value, quiet]) => { const all = b.short ? [cut(clean(value), w - col)] : wrap(clean(value), w - col); if (all.length > 3) { all.length = 3; all[2] = cut(all[2] + ELL.repeat(w), w - col) } return all.map((l, i) => [i ? '' : label, l, quiet]) }); lines.set(b, b.lines.length) }
+    function itemList(x, room) {
+      const end = x + W.items - 2, nameX = x + 2 + SLOT, w = end - nameX, all = v.all.filter(r => !r.gap), list = v.rows.filter(r => !r.gap)
+      if (find) {
+        const label = (find.all ? T.LABEL.searchAll : T.LABEL.search) + ': ', n = find.q.trim() ? String(v.items.length) : '', from = words(2, x + 2, w, label.trim(), 'muted') + 1, space = end - from - 1 - (n ? n.length + 2 : 0)
+        let q = plain(find.q)
+        if (sw(q) > space) { const all = [...seg.segment(q)].map(s => s.segment); while (all.length && sw(ELL + all.join('')) > space) all.shift(); q = ELL + all.join('') } // the end is what is being typed
+        put(2, from, q, 'body', true); if (typing) put(2, from + sw(q), '_', 'muted'); if (n) atRight(2, end, n)
+      } else if (drill) { put(2, x + 2, keyText('←')[0], 'muted'); words(2, words(2, nameX, w, T.CATEGORY.memory, 'muted') + 2, w, agentName(drill), 'body', true) }
+      info.items = v.items.length; info.index = v.at
+      if (!list.length) return words(TOP, x + 2, end - x - 2, find?.q.trim() ? T.LABEL.noMatch(plain(find.q)) : find ? '' : T.LABEL.empty, 'muted')
+      const h = info.density = all.length * 3 <= room ? 3 : all.length * 2 <= room ? 2 : 1 // from the whole list, so that no row changes its height during a search
+      const heights = list.map((r, i) => r.head ? h === 3 || h === 2 && i ? 2 : 1 : r.id ? h : 1), tops = []
+      const total = heights.reduce((sum, n) => { tops.push(sum); return sum + n }, 0), at = Math.max(0, list.indexOf(v.row)), key = listKey()
+      const first = at && list[at - 1].head ? tops[at - 1] : tops[at], last = tops[at] + h + (at < list.length - 1 && total > room ? 1 : 0)
+      let start = Math.min(scrolls.get(key) || 0, first)
+      if (last > start + room) start = last - room
+      scrolls.set(key, start = clamp(0, start, Math.max(0, total - room)))
+      if (total > room) atRight(rows - 2, end, info.position = T.LABEL.position(v.at + 1, v.items.length))
+      // One line has room for the name only. What stands at its right end: a size, and what tells it from another row with the same name.
+      const twins = new Set(), names = new Set()
+      let group = 0
+      for (const r of all) { if (r.head) group++; else if (r.id) { const key = `${group} ${r.name} ${r.tool || ''}`; names.has(key) ? twins.add(key) : names.add(key); r.twin = key } }
+      const hint = r => {
+        if (r.size) return r.size[0]
+        const tool = find?.all && tab === 'all' ? r.tool || '' : '', own = !twins.has(r.twin) ? '' : r.apart || r.facts.split(' · ').filter(p => ![T.TAG.on, T.TAG.off, T.MCP.differs, r.tool].includes(p)).join(' · '), room = w - sw(r.name) - 2
+        return [own, own && ELL + [...own].slice(-Math.max(1, room - 2)).join(''), tool].find((t, i) => t && sw(t) <= room && (i !== 1 || room >= 8)) || ''
       }
-      const open = blocks.filter(b => !lines.has(b)), needs = b => b.code ? 1 + b.lines.length : (b.list ? 1 : 0) + b.items.reduce((n, it) => n + rowsOfItem(it), 0), least = b => (b.code || b.list ? 2 : 1)
-      let room = bodyH - (todo.length ? todo.length + 2 : 0) - (blocks.length - 1) - [...lines.values()].reduce((a, b) => a + b, 0)
-      const given = new Map(open.map(b => [b, Math.min(needs(b), least(b))]))
-      room -= [...given.values()].reduce((a, b) => a + b, 0)
-      for (let more = true; room > 0 && more;) { more = false; for (const b of open) if (room > 0 && given.get(b) < needs(b)) { given.set(b, given.get(b) + 1); room--; more = true } }
-      let y = y0
-      for (const [i, b] of blocks.entries()) {
-        if (i) y++
-        if (y + (given.has(b) ? least(b) : 1) > end) { if (!given.has(b)) lose(1); else { info.more = (info.more || 0) + (b.items || b.lines).length; if (i) y-- } continue } // a list without room for a single row goes as a whole
-        if (b.badges) {
-          let bx = x
-          for (const g of b.badges) {
-            const text = badgeText(g), bw = sw(text) + 2
-            if (bx > x && bx + bw > x + w) { bx = x; y++ }
-            if (g.off) { put({ row: y, x: bx, ...theme.offTag(text) }); bx += bw } else bx = pill(y, bx, text, g.tool, 'badge')
-            bx++
-          }
-          y++
-        } else if (b.bean) y += speak(y, x, w, b.bean, b.say, b.more)
-        else if (b.alert) {
-          const at = icon(y, x, b.alert)
-          words(y++, at, x + w - at, b.say, theme.icon(b.alert).ink + BOLD)
-          for (const l of b.lines) words(y++, at, x + w - at, l)
-        } else if (b.text) for (const l of b.lines) { if (y < end) words(y, x, w, l, b.quiet ? ink.quiet : ''); else lose(1); y++ }
-        else if (b.facts) {
-          const col = factCol(b)
-          for (const [label, value, quiet] of b.lines) { if (y < end) { words(y, x, col - 1, label, ink.quiet); words(y, x + col, w - col, value, quiet ? ink.quiet : '') } else lose(1); y++ }
-        } else block(b, Math.min(given.get(b), end - y))
-      }
-      if (todo.length) { const at = y0 + bodyH - todo.length; heading(at - 1, x, w, r.todoTitle || T.LABEL.toDo); todo.forEach((t, i) => words(at + i, x, w, t)) }
+      list.forEach((r, i) => {
+        const y = TOP + tops[i] - start, two = h > 1 && y + 1 < TOP + room
+        if (y < TOP || y >= TOP + room) return
+        if (r.head) { const line = y + (h === 2 && i ? 1 : 0); if (line >= TOP + room) return; words(line, x + 2, end - x - 2, r.head, 'muted'); return void info.heads.push({ row: line, x: x + 2, text: r.head }) }
+        if (r.say) return void words(y, nameX, w, r.say, 'muted')
+        const on = r === v.row, sub = join(r.note, r.facts), right = h > 1 ? '' : hint(r)
+        if (on) select(x, y, W.items, two ? 2 : 1, C.detail, focus === 1)
+        icon(y, x + 2, r.mark || r.state)
+        words(y, nameX, w - (right ? sw(right) + 2 : 0), r.name, r.dim && !on ? 'muted' : 'body', on)
+        if (right) atRight(y, end, right, 'muted', on)
+        if (two) r.size ? measure(y + 1, nameX, r.size[1], r.size[0]) : words(y + 1, nameX, w, sub, 'muted', on)
+        info.list.push({ row: y, id: r.id, name: r.name, facts: r.size ? r.size[0] : r.facts, note: r.note, mark: r.mark, state: r.state, dim: !!r.dim, on, right, nameX, h: two ? 2 : 1 })
+      })
+    }
 
-      function block(b, room) { // a list, or the parts of a file, in `room` rows
-        const left = n => { words(y++, b.code ? x + 6 : ix, w - ICON, T.LABEL.more(n), ink.quiet); info.more = (info.more || 0) + n }, stop = y + room, ix = x + (!b.code && (b.list && b.icon && theme.icon(b.icon).t || b.items.some(it => it.mark)) ? ICON : 0)
-        if (b.code || b.list) heading(y++, x, w, b.code || b.list, b.icon)
-        if (b.code) {
-          const nowhere = Math.max(...b.lines.map(l => sw(l[2])))
-          for (const [n, [line, t, meta]] of b.lines.entries()) {
-            if (y === stop - 1 && n < b.lines.length - 1) return left(b.lines.length - n)
-            words(y, x, 4, String(line).padStart(4), ink.quiet); words(y, x + 6, w - 7 - nowhere - (nowhere ? 1 : 0), t)
-            words(y, x + w - sw(meta), sw(meta), meta, ink.quiet)
-            y++
+    /** The third column: the name, why it is worth a look, what is known, what is in it, and what you can do. When there is little room the blanks go first, then the ends of the lists, then whole lists, then the ends of long texts. */
+    function detail(r, x, full) {
+      const w = Math.min(full, 96), view = r.view().filter(b => !b.facts || b.facts.length), todo = (r.todo?.() || []).flatMap(t => wrap(clean(t), w))
+      const title = r.title || r.name, col = Math.max(VALUE, ...view.flatMap(b => b.facts || []).map(f => sw(clean(f[0])) + 2)) // one column for the values of an item, further right when one of its labels is long
+      info.title = title
+      const line = (...parts) => parts // [cells from the left, words, colour, bold, { icon } or { badge } or { share }]
+      const cutAt = (all, n, w) => all.length <= n ? all : [...all.slice(0, n - 1), cut(all[n - 1] + ELL.repeat(w), w)]
+      function build(most, each) { // most: lines of a description. each: lines of one value
+        const out = [], names = cutAt(wrap(clean(title), w), 2, w).map(l => line([0, l, 'body', true]))
+        const [first, ...rest] = view[0]?.badges ? view : [null, ...view]
+        if (first) {
+          let bx = names.length === 1 ? sw(names[0][0][1]) + 2 : 0
+          const all = first.badges.map(g => ({ g, w: sw(badgeText(g)) + 2 }))
+          if (names.length > 1 || bx + all.reduce((n, b) => n + b.w + 1, -1) > w) { names.push(line()); bx = 0 }
+          for (const { g, w: bw } of all) { if (bx && bx + bw > w) { names.push(line()); bx = 0 } names.at(-1).push([bx, badgeText(g), null, false, { badge: g }]); bx += bw + 1 }
+        }
+        out.push({ lines: names })
+        for (const b of rest) {
+          if (b.alert) out.push({ near: true, lines: [line([0, '', null, false, { icon: b.alert }], [SLOT, cut(clean(b.say), w - SLOT), symbol(b.alert, set).role, true]), ...wrap(clean(b.why), w - SLOT).map(l => line([SLOT, l]))] })
+          else if (b.text) {
+            const text = clean(b.text), lines = b.most ? summarize(text, w, Math.min(b.most, most)) : wrap(text, w)
+            if (b.description) info.summary = { full: text, lines, w, most: Math.min(b.most, most) }
+            out.push({ lines: lines.map(l => line([0, l, b.quiet ? 'muted' : 'body'])) })
+          } else if (b.facts) out.push({ lines: b.facts.flatMap(([label, value, quiet]) => {
+            const text = clean(value), room = full - col, sign = label === T.FACT.status && ['on', 'off'].includes(text) && text
+            return (b.short ? [cut(text, room)] : cutAt(wrap(text, Math.min(room, 110)), each, Math.min(room, 110))).map((l, i) => line(...(i ? [] : [[0, clean(label), 'muted']]), [col, l, quiet ? 'muted' : 'body'], ...(sign ? [[col + sw(l) + 2, '', null, false, { icon: sign }]] : [])))
+          }) })
+          else if (b.code) {
+            const cw = Math.min(full, 90), meta = Math.max(...b.lines.map(l => sw(l[2])))
+            out.push({ head: clean(b.code), units: b.lines.map(([n, t, m]) => [line([0, String(n).padStart(4), 'muted'], [6, cut(clean(t), cw - 6 - (meta ? meta + 2 : 0))], [cw - sw(m), m, 'muted'])]) })
+          } else {
+            const all = b.items.map(it => ({ ...it, name: clean(it.name), val: clean(it.val || '') })), bars = all.some(it => it.bar), { n, step } = meter(set, ambiguous)
+            const nameW = Math.min(Math.max(...all.map(it => sw(it.name))), Math.max(VALUE - 2, w - (bars ? n * step + 10 : 22))), vx = bars ? nameW + 2 : Math.max(col, nameW + 2)
+            out.push({ head: b.list && clean(b.list), units: all.map(it => [line([0, cut(it.name, it.val || it.bar ? nameW : w)], ...(it.bar ? [[vx, it.val, null, false, { share: it.bar }]] : it.val ? [[vx, cut(it.val, w - vx), 'muted']] : [])), ...(it.sub ? wrap(clean(it.sub), w - 2).slice(0, 3).map(l => line([2, l, 'muted'])) : [])]) })
           }
-          return
         }
-        const texts = b.items.map(it => ({ name: clean(it.name), val: clean(it.val || '') })), valW = Math.max(0, ...texts.map(t => sw(t.val))), inner = x + w - ix, bars = b.items.some(it => it.bar)
-        const cells = bars ? Math.min(20, Math.floor((inner - 12 - valW - 3) / 2) * 2) : 0, col = Math.min(Math.max(...texts.map(t => sw(t.name))), Math.max(Math.floor(inner / 3), inner - 2 - valW - (bars ? cells + 1 : 0)))
-        for (const [n, it] of b.items.entries()) {
-          const size = rowsOfItem(it), others = b.items.length - n
-          if (y + size > stop - (others > 1 ? 1 : 0)) return left(others)
-          if (it.mark) icon(y, ix - ICON, it.mark)
-          words(y, ix, texts[n].val || bars ? col : inner, texts[n].name, it.dim ? ink.quiet : '')
-          if (bars) beans(y, ix + col + 2, it.bar, cells, false)
-          if (texts[n].val) words(y, ix + col + 2 + (bars ? cells + 1 : 0), inner - col - 2 - (bars ? cells + 1 : 0), texts[n].val, ink.quiet)
-          subOf(it).forEach((l, i) => words(y + 1 + i, ix + 2, inner - 2, l, ink.quiet))
-          y += size
-        }
+        if (todo.length) out.push({ todo: true, lines: [line([0, r.todoTitle || T.LABEL.toDo, 'body', true]), ...todo.map(l => line([0, l]))] })
+        return out
       }
+      const least = b => b.lines ? b.lines.length : (b.head ? 1 : 0) + Math.min(3, b.units.flat().length), sum = (l, f) => l.reduce((n, b, i) => n + f(b, i), 0)
+      const gap = (b, i, tight) => !i || b.near ? 0 : tight === 0 ? 1 : tight === 1 ? +!!(b.todo || b.units || i === 1) : 0, need = (l, tight) => sum(l, least) + sum(l, (b, i) => gap(b, i, tight))
+      let blocks
+      for (const [most, each] of [[4, 3], [3, 3], [2, 2], [1, 1]]) { blocks = build(most, each); if (sum(blocks.filter(b => b.lines), least) <= floor) break }
+      let hidden = 0
+      while (need(blocks, 2) > floor && blocks.some(b => b.units)) { const last = blocks.findLast(b => b.units); hidden += last.units.length; blocks = blocks.filter(b => b !== last) }
+      const tight = [0, 1, 2].find(t => need(blocks, t) <= floor) ?? 2
+      let spare = floor - need(blocks, tight), y = TOP
+      if (spare < 0) info.lost = -spare
+      blocks.forEach((b, i) => {
+        y += gap(b, i, tight)
+        let lines = b.lines
+        if (!lines) {
+          const units = b.units, all = units.flat().length, more = clamp(0, all - Math.min(3, all), spare), room = Math.min(3, all) + more
+          spare -= more; lines = b.head ? [line([0, b.head, 'body', true])] : []
+          let used = 0, n = 0
+          while (n < units.length && used + units[n].length + (n < units.length - 1 ? 1 : 0) <= room) { lines.push(...units[n]); used += units[n].length; n++ }
+          if (n < units.length) { lines.push(line([b.units[0][0][0][0] === 0 && b.head && /^ *\d+$/.test(b.units[0][0][0][1]) ? 6 : 0, T.LABEL.more(units.length - n), 'muted'])); hidden += units.length - n }
+        }
+        for (const parts of lines) {
+          if (y < areaY) for (const [dx, t, ink, bold, extra] of parts) {
+            if (extra?.icon) icon(y, x + dx, extra.icon)
+            else if (extra?.share) measure(y, x + dx, extra.share, t)
+            else if (extra?.badge) badge(y, x + dx, extra.badge)
+            else put(y, x + dx, t, ink || 'body', !!bold)
+          }
+          if (parts[0]?.[2] === 'muted' && parts[1]?.[0] === col) info.facts.push({ row: y, x: x + col, label: parts[0][1] })
+          y++
+        }
+      })
+      if (hidden) info.more = hidden
     }
     function badgeText(g) { const name = agentName(g.tool); return g.off ? T.TAG.offTag(name) : name }
+    function badge(y, x, g) {
+      const t = badgeText(g)
+      if (g.off) return put(y, x, `[${t}]`, 'muted')
+      const { bg, fg } = surfaces(g.tool, theme, mode).tab
+      fill(x, y, sw(t) + 2, 1, bg); put(y, x, ` ${t} `, fg); (info.badges ||= []).push({ tool: g.tool, x, y, w: sw(t) + 2 })
+    }
+
+    // Under the third column, on every screen in the same place, and nothing else ever goes in there.
+    function speak() {
+      const x = W.kinds + W.items, s = speech(), y = areaY + (areaH - 3 >> 1), at = x + PAD + BEAN_W, from = at + SLOT, w = cols - PAD - from, more = wrap(clean(s.words[1]), w).slice(0, 2)
+      fill(x, areaY, W.detail, areaH, C.items)
+      icon(y, at, s.icon)
+      words(y, from, w, s.words[0], 'good', true)
+      more.forEach((l, i) => words(y + 1 + i, from, w, l, 'muted'))
+      info.area = { x, y: areaY, w: W.detail, h: areaH }; info.speech = { icon: s.icon, say: s.words[0], more: more.join(' '), x: from, y, mood: s.mood }
+      bean = { mood: s.mood, x: x + PAD, y }
+    }
 
     function file() {
-      const f = reader, { path, focus, mark } = parseFile(f.id.slice('file:'.length)), p = preview(f.id), P = T.PREVIEW, w = cols - M - 1 - wall, room = bodyH - 2
-      info.mode = 'reader'; info.page = f.id
+      const f = reader, { path, focus: part, mark } = parseFile(f.id.slice('file:'.length)), p = preview(f.id), P = T.PREVIEW, x = PAD, w = cols - PAD * 2, y0 = TOP + 2, room = areaY - y0, textX = x + 5 + SLOT
+      info.mode = 'reader'; info.page = f.id; info.sel = null
       if (f.wrapW !== w || !f.lines) { // long lines go on in the next row
         const at = f.lines?.[f.scroll]?.at
         f.wrapW = w
-        f.lines = !p.ok ? [] : p.lines.flatMap((l, i) => wrap(plain(l), w - 7).map((t, j) => ({ t, n: j ? '' : String(i + 1), at: i + 1, bold: /^#+\s/.test(l) && isMarkdown(path), mark: !!mark && l.includes(`"${mark}"`) })))
+        f.lines = !p.ok ? [] : p.lines.flatMap((l, i) => wrap(plain(l), cols - PAD - textX).map((t, j) => ({ t, n: j ? '' : String(i + 1), at: i + 1, bold: /^#+\s/.test(l) && isMarkdown(path), mark: !!mark && l.includes(`"${mark}"`) })))
         if (at) f.scroll = Math.max(0, f.lines.findIndex(l => l.at === at))
       }
       const last = Math.max(0, f.lines.length - room)
       if (f.scroll == null) { const m = f.lines.findIndex(l => l.mark); f.scroll = m >= room ? m - Math.floor(room / 2) : 0 } // a key that was pointed at is in view
-      f.scroll = Math.max(0, Math.min(f.scroll, last)); lastPage = Math.max(1, room - 1)
-      Object.assign(info, { scroll: f.scroll, lines: f.lines.length })
-      box({ here: true, x: 0, y: frameY, w: cols, h, title: base(path), count: last ? P.position(f.lines[f.scroll].at, p.totalLines) : '' })
-      const notes = [p.redactedCount && P.hidden(p.redactedCount), focus && P.part(focus), p.truncated && P.short(p.lines.length)].filter(Boolean).join('   '), at = words(y0, M, w - (notes ? sw(notes) + 3 : 0), pathEnd(path, w - (notes ? sw(notes) + 3 : 0)), ink.quiet)
-      if (notes) words(y0, at + 3, w, notes, ink.quiet)
-      if (!p.ok) words(y0 + 2, M, w, P.missing)
-      f.lines.slice(f.scroll, f.scroll + room).forEach((l, i) => { words(y0 + 2 + i, M, 4, l.n.padStart(4), l.mark ? ink.keys + BOLD : ink.quiet, true); words(y0 + 2 + i, M + 6, w - 6, l.t, l.bold || l.mark ? BOLD : '', true) })
-      footer([...(last ? [['↑↓', 'scroll']] : []), ['←', 'back'], ['t', 'theme'], ['?', 'keys'], ['q', 'quit']])
+      f.scroll = clamp(0, f.scroll, last); lastPage = Math.max(1, room - 1)
+      const position = last ? P.position(f.lines[f.scroll].at, p.totalLines) : '', nameEnd = words(2, x, w - sw(position) - 3, info.title = base(path), 'body', true)
+      Object.assign(info, { scroll: f.scroll, lines: f.lines.length, position })
+      const free = cols - PAD - nameEnd - 3 - (position ? sw(position) + 3 : 0)
+      if (free > 8) words(2, nameEnd + 3, free, pathEnd(path, free), 'muted')
+      if (position) atRight(2, cols - PAD, position)
+      words(3, x, w, [p.redactedCount && P.hidden(p.redactedCount), part && P.part(part), p.truncated && P.short(p.lines.length)].filter(Boolean).join('   '), 'muted')
+      if (!p.ok) words(y0, x, w, P.missing)
+      f.lines.slice(f.scroll, f.scroll + room).forEach((l, i) => {
+        const y = y0 + i
+        put(y, x, l.n.padStart(4), l.mark ? 'exposed' : 'muted', l.mark); if (l.mark) icon(y, x + 5, 'secret')
+        words(y, textX, cols - PAD - textX, l.t, 'body', l.bold || l.mark, true)
+      })
+      footer([...(last ? [['↑↓', 'scroll']] : []), ['←', 'back'], ...(tools().length ? [['Tab', 'agent']] : []), ['t', 'theme'], ['?', 'keys'], ['q', 'quit']])
     }
-    function dialog(title) {
-      const w = cols - M - 1 - wall
-      info.mode = 'dialog'; info.page = phase === 'help' ? 'help' : 'change:' + phase
-      box({ here: true, x: 0, y: frameY, w: cols, h, title })
-      if (phase === 'help') {
-        T.KEYS.forEach(([k, text], i) => {
-          let kx = M
-          for (const part of k.split(' ')) { put({ row: y0 + i, x: kx, t: theme.key(part), s: ink.keys + BOLD }); kx += ascii ? theme.key(part).length + 1 : /^[↑↓←→]$/.test(part) ? 2 : part.length + 1 }
-          words(y0 + i, M + 13, w - 13, text + (k !== 't' ? '' : color ? T.KEYS_THEME.now(theme.name) : T.KEYS_THEME.off))
-        })
-        const y = y0 + T.KEYS.length + 1
-        heading(y, M, w, T.MARKS.heading)
-        T.MARKS.rows.forEach(([m, text], i) => { const mx = M + (i % 2) * 26, my = y + 1 + Math.floor(i / 2); words(my, icon(my, mx, m), 22, text) })
-        if (T.ICON_HELP[info.set]) words(y + 4, M, w, T.ICON_HELP[info.set], ink.quiet)
-        return footer([['t', 'theme'], ['?', 'close'], ['q', 'quit']])
-      }
-      const done = phase === 'result', from = done ? ICON : 0, all = changeLines(w - from)
-      change.more = Math.max(0, all.length - bodyH); change.scroll = Math.max(0, Math.min(change.scroll, change.more)); lastPage = Math.max(1, bodyH - 1)
-      all.slice(change.scroll, change.scroll + bodyH).forEach((pieces, i) => pieces.forEach(([x, t, s]) => words(y0 + i, M + from + x, w - from - x, t, s)))
-      if (done && !change.scroll) icon(y0, M, change.ok ? 'on' : 'attention')
+    function help() {
+      const x = PAD, textX = x + 11, legend = 84
+      info.mode = 'dialog'; info.page = 'help'; info.sel = null
+      words(2, x, 40, info.title = T.DIALOG.help, 'body', true)
+      T.KEYS.forEach(([t, text], i) => {
+        let kx = x
+        for (const part of t.split(' ')) { put(TOP + i, kx, keyText(part), 'body', true); kx += keyWidth(part) }
+        words(TOP + i, Math.max(kx + 1, ascii ? textX + 4 : textX), legend - textX - 2, text + (t === 't' ? T.KEYS_THEME(themeTitle(theme)) : ''))
+      })
+      words(2, legend, cols - legend, T.MARKS.heading, 'body', true)
+      T.MARKS.rows.forEach(([m, text], i) => words(TOP + i, icon(TOP + i, legend, m), cols - legend - SLOT - 1, text))
+      if (T.ICON_HELP[set]) words(TOP + T.KEYS.length + 1, x, cols - PAD * 2, T.ICON_HELP[set], 'muted')
+      footer([['t', 'theme'], ['?', 'close'], ['q', 'quit']])
+    }
+    function dialog() {
+      const done = phase === 'result', x = PAD, from = done ? SLOT : 0, w = cols - PAD * 2 - from, all = changeLines(w)
+      info.mode = 'dialog'; info.page = 'change:' + phase; info.sel = null
+      words(2, x, w, info.title = T.DIALOG[done && change.title === T.RESULT.undone || !done && change.undo ? 'undo' : 'fix'], 'muted')
+      change.more = Math.max(0, all.length - floor); change.scroll = clamp(0, change.scroll, change.more); lastPage = Math.max(1, floor - 1)
+      all.slice(change.scroll, change.scroll + floor).forEach((parts, i) => parts.forEach(([dx, t, ink, bold]) => words(TOP + i, x + from + dx, w - dx, t, ink, bold)))
+      if (done && !change.scroll) icon(TOP, x, change.ok ? 'on' : 'attention')
       footer([...(done ? [['Enter', 'close'], ...(change.undo ? [['u', 'undo']] : [])] : [...(confirmable() ? [['Enter', 'apply']] : []), ['Esc', 'cancel']]), ...(change.more ? [['↑↓', 'scroll']] : []), ['q', 'quit']])
     }
-    function notice() { // all there is until the window is large enough. The page below it stays as it is
-      const N = T.SMALL, now = N.size(cols, rows), least = N.least(MIN_COLS, MIN_ROWS)
-      Object.assign(info, { mode: 'notice', page: keyOf(top()), filter: top().find, sel: chosen.get(keyOf(top())) || null })
+    function notice() { // all there is until the window is large enough. What was open stays as it is
+      const N = T.SMALL, now = N.size(cols, rows), least = N.least(MIN_COLS, MIN_ROWS), M = 2
+      fill(0, 0, cols, rows, C.detail)
+      Object.assign(info, { mode: 'notice', split: false })
       if (cols < 42 || rows < 11) {
         const lines = wrap(N.short(MIN_COLS, MIN_ROWS, cols, rows), Math.max(8, cols - M * 2)), y = Math.max(0, Math.floor(rows / 2) - 1)
-        lines.slice(0, Math.max(1, rows - 1 - y)).forEach((l, i) => words(y + i, M, cols - M, l, BOLD))
+        lines.slice(0, Math.max(1, rows - 1 - y)).forEach((l, i) => words(y + i, M, cols - M, l, 'body', true))
         return footer([['q', 'quit']])
       }
-      const ask = cols >= MIN_COLS ? N.taller : rows >= MIN_ROWS ? N.wider : N.bigger
-      let x = icon(0, M, 'brand')
-      for (const { t, s } of theme.brand) x = words(0, x, 9, t, s)
-      if (cols < 64 || rows < 14) {
-        words(2, M, cols - M - 1, ask, ink.keys + BOLD)
-        ;[[N.now, now], [N.needed, least]].forEach(([a, b], i) => { words(3 + i, M, 8, a, ink.quiet); words(3 + i, M + 9, cols - M - 10, b) })
-        words(6, M, cols - M - 1, N.opens)
-        words(8, M, cols - M - 1, N.noRoom, ink.quiet); words(9, M, cols - M - 1, N.command, ink.good + BOLD)
-        return footer([['q', 'quit']])
-      }
-      const w = Math.min(cols - M * 2, 64), bx = Math.floor((cols - w) / 2), y = 2 + Math.floor((rows - 3 - 11) / 2), used = speak(y, bx, w, 'attention', ask, N.opens)
-      const line = (row, parts) => { let lx = bx + 1; for (const [t, s] of parts) lx = words(row, lx, bx + w - lx, t, s) + 1 }
-      line(y + used + 1, [[N.now, ink.quiet], [now, ''], [' ', ''], [N.needed, ink.quiet], [least, '']])
-      line(y + used + 2, [[N.noRoomShort, ink.quiet], [N.command, ink.good + BOLD], [N.prints, ink.quiet]])
+      const ask = cols >= MIN_COLS ? N.taller : rows >= MIN_ROWS ? N.wider : N.bigger, x = Math.max(M, Math.floor((cols - 44) / 2)), y = 1 + Math.floor((rows - 10) / 2)
+      put(0, M, T.APP_NAME.slice(0, 4), 'good', true); put(0, M + 4, T.APP_NAME.slice(4), 'body', true)
+      words(y, x, cols - x - 1, ask, 'good', true); words(y + 1, x, cols - x - 1, N.opens)
+      ;[[N.now, now], [N.needed, least]].forEach(([a, b], i) => { words(y + 3 + i, x, 8, a, 'muted'); words(y + 3 + i, x + 9, cols - x - 10, b) })
+      words(y + 6, x, cols - x - 1, N.noRoom, 'muted'); words(y + 7, x, cols - x - 1, N.command, 'good', true)
       footer([['q', 'quit']])
     }
   }
+
+  let shown = [], repaint = true // the rows as they are on the screen, and whether the screen must be cleared first
+  let drawn = null // the image on the screen, by what it was made from
+  let sent = false // whether any image was ever sent: a terminal without images must not be asked to delete one
+  const SGR = {}
+  const rgb = hex => SGR[hex] ||= [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(';')
   function render() {
-    const { rows } = size(), { out, info } = draw()
+    if (leaving) return
+    const { back, pieces, bean, info } = draw(), byRow = back.map(() => [])
+    for (const p of pieces) byRow[p.row].push(p)
     let bytes = '\x1b[?2026h' // synchronized update: one atomic frame
-    if (forceClear) { bytes += '\x1b[2J'; forceClear = false }
-    for (let r = 0; r < rows; r++) bytes += `\x1b[${r + 1};1H\x1b[2K`
-    for (const p of out) bytes += `\x1b[${p.row + 1};${p.x + 1}H${p.s}${p.t}${RESET}` // every piece is placed on its own, so a width disagreement can never shift its neighbour
+    if (repaint) { bytes += (drawn ? DELETE_IMAGES : '') + '\x1b[0m\x1b[2J'; shown = []; drawn = null; repaint = false }
+    const picture = images && bean ? { ...bean, key: [bean.mood, mode, cell?.w, cell?.h, bean.x, bean.y].join() } : null, stays = !!picture && picture.key === drawn?.key
+    back.forEach((line, r) => {
+      // Every cell gets its own background as a blank: what erasing does with colours differs between terminals.
+      const under = picture && r >= picture.y && r < picture.y + 3 ? line[picture.x] : null, skip = under && stays && drawn.under === under // where the picture stays, nothing is printed over it: some terminals would cut it out
+      let row = ''
+      for (let x = 0; x < line.length;) {
+        if (skip && x === picture.x) { x += BEAN_W - 1; continue }
+        let end = x + 1
+        while (end < line.length && line[end] === line[x] && !(skip && end === picture.x)) end++
+        row += `\x1b[${r + 1};${x + 1}H\x1b[0;48;2;${rgb(line[x])}m${' '.repeat(end - x)}`
+        x = end
+      }
+      for (const p of byRow[r]) row += `\x1b[${r + 1};${p.x + 1}H\x1b[0;${p.bold ? '1;' : ''}38;2;${rgb(p.ink)};48;2;${rgb(line[p.x])}m${p.t}` // every piece is placed on its own, so a width disagreement can never shift its neighbour
+      const same = row.replaceAll(`\x1b[${r + 1};`, '\x1b[')
+      if (shown[r] !== same || under && !skip && !stays) { bytes += row; shown[r] = same }
+    })
+    bytes += '\x1b[0m'
+    if (!stays) {
+      if (drawn) bytes += DELETE_IMAGES
+      drawn = null
+      if (picture) { bytes += `\x1b[${picture.y + 1};${picture.x + 1}H${beanImage(bean.mood, mode, cell)}`; drawn = picture; sent = true }
+    }
+    if (drawn) drawn.under = back[drawn.y][drawn.x]
     process.stdout.write(bytes + '\x1b[?2026l')
     change.seen = change.phase !== 'idle' && !info.small // only what was really on screen can be confirmed, and a notice in between takes that back
-    if (stateFd) try { fs.writeSync(stateFd, JSON.stringify({ f: ++frameNo, seen: change.seen, ...info }) + '\n') } catch {}
+    if (stateFd) try { fs.writeSync(stateFd, JSON.stringify({ f: ++frameNo, seen: change.seen, picture: drawn?.key || null, ...info }) + '\n') } catch {}
   }
-  const update = () => { memo.clear(); render() } // something in `state` has changed
+  function update() { // something in `state` has changed
+    memo.clear()
+    if (refreshing && !Object.values(state.loading).some(Boolean)) { refreshing = false; said = 'fresh' }
+    render()
+  }
 
   // ---- input ----
+  const between = (list, at, d) => list[clamp(0, at + d, list.length - 1)]
   function move(d) {
     if (reader) { reader.scroll += d; return }
+    if (!focus && !find) { const all = itemsOf(kinds(tab)); kind = between(all, all.indexOf(kindNow()), d).key; drill = null; return }
     const { items, at } = view()
-    if (items.length) chosen.set(keyOf(top()), items[Math.max(0, Math.min(items.length - 1, at + d))].id)
+    if (items.length) chosen.set(listKey(), between(items, at, d).id)
   }
+  const openFile = id => { reader = { id, scroll: null } }
   function open() {
-    const { row: r } = view()
-    if (reader || !r) return
+    if (reader) return
     typing = false
-    if (r.go) {
-      trail.push({ tab: r.go.tab, sub: r.go.sub, find: null })
-      if (r.go.sel) chosen.set(keyOf(top()), r.go.sel)
-    } else if (r.read) reader = { id: r.read, scroll: null }
+    const k = kindNow()
+    if (!focus && !find) { if (k.list) focus = 1; else if (k.item.read) openFile(k.item.read); return }
+    const { row: r } = view()
+    if (r?.go) follow(r.go)
+    else if (r?.read) openFile(r.read)
+  }
+  function follow(go) { // to another list: of the open tab when that has it, or else of the one that surely does
+    const [list, tool] = (go.sub || '').split('/')
+    const has = list && itemsOf(kinds(tab)).some(k => k.key === list) && (!go.sel || page(tab, list).rows.some(r => r.id === go.sel))
+    find = null; drill = null
+    if (!has) tab = go.tab
+    if (!list) { kind = itemsOf(kinds(tab))[0].key; focus = 0; return }
+    kind = list; drill = tool || null; focus = kindNow().list ? 1 : 0
+    if (go.sel) chosen.set(listKey(), go.sel)
+  }
+  function startSearch() {
+    if (!find) { find = { q: '', all: !focus, from: focus }; focus = 1 }
+    typing = true
   }
   function endSearch() { // the row that was found stays selected, when the whole list has it too
-    const p = top(), found = chosen.get(keyOf(p))
-    chosen.delete(keyOf(p))
-    p.find = null; typing = false
-    if (found && page(p.tab, p.sub).rows.some(r => r.id === found)) chosen.set(keyOf(p), found)
+    const found = chosen.get(listKey()), { from, all } = find
+    chosen.delete(listKey()); find = null; typing = false; focus = from
+    if (!all && found && page(tab, drill ? `memory/${drill}` : kind).rows.some(r => r.id === found)) chosen.set(listKey(), found)
   }
-  function back() {
+  function goBack() {
     if (reader) reader = null
-    else if (top().find != null) endSearch()
-    else if (trail.length > 1) trail.pop()
+    else if (find) endSearch()
+    else if (drill) drill = null
+    else focus = 0
   }
-  function nextTab(d) { // the same list, of the next tool
-    const ids = ['all', ...tools()], { tab, sub } = top(), id = ids[(ids.indexOf(tab) + d + ids.length) % ids.length]
-    trail = [{ tab: id, sub: null, find: null }, ...(SHARED.includes(sub) ? [{ tab: id, sub, find: null }] : [])]
-    reader = null; typing = false
+  function nextTab(d) { // the same kind, of the next tool
+    const ids = ['all', ...tools()]
+    if (find) endSearch()
+    tab = ids[(ids.indexOf(tab) + d + ids.length) % ids.length]; drill = null; reader = null
+    const all = itemsOf(kinds(tab)), same = all.find(k => k.key === kind)
+    if (!same) kind = all[0].key
+    if (!same?.list) focus = 0
   }
   function switchTheme() { // only this key ever saves a theme. Where that is not possible, the theme still holds until the end
-    wear(nextTheme(theme.name))
-    saveTheme(theme.name)
-    themePicked = true
+    theme = nextTheme(theme)
+    saveTheme(theme)
+    said = 'theme'
+  }
+  function switchScope() {
+    scope = here() ? 'global' : 'repo'
+    if (drill && !memoryPage().some(r => r.id === 'memory:' + drill)) drill = null
+    settle()
   }
   let stopLoading = () => {}
   const knownApps = new Map() // what was found out about each app, even about one whose last file was just deleted: an undo brings it back
   function refresh() {
     if (state.loading.codex) return
+    refreshing = true; shown = []
     reload(undefined, { runCodex: true })
-    if (asked === 'auto') ask(ASK_BACKGROUND, 'background')
+    ask({ all: true })
   }
   // Read everything again. The cursor goes to `want`, or stays on its row, or moves to the nearest row that is left.
   function reload(want, options) { load(want, options); startLoading(options) }
@@ -1108,71 +1240,88 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
     const { items, at } = view(), ids = items.map(r => r.id)
     stopLoading()
     const old = state
-    state = loadPhase1()
+    state = withCursor(loadPhase1())
     Object.assign(state, { worktrees: old.worktrees, memory: old.memory }) // keep showing what we have until the new answers arrive
     if (!runCodex) state.codexFailed = old.codexFailed
     for (const a of old.apps) if (a.state !== 'checking') knownApps.set(a.app, a.state)
     for (const a of state.apps) if (a.state === 'checking') a.state = knownApps.get(a.app) || a.state
     memo.clear(); previews.clear()
     if (reader) { reader.lines = null; if (!onDisk(parseFile(reader.id.slice('file:'.length)).path)) reader = null } // the file went away
-    if (![top().tab, top().sub?.split('/')[1] || 'all'].every(t => t === 'all' || tools().includes(t))) { trail = [{ tab: 'all', sub: null, find: null }]; typing = false; return } // so did the tool
-    const left = new Set(itemsOf(rowsOf(top())).map(r => r.id)), next = [want, ...ids.slice(at), ...ids.slice(0, at).reverse()].find(id => left.has(id))
-    if (next) chosen.set(keyOf(top()), next)
+    if (![tab, drill || 'all'].every(t => t === 'all' || tools().includes(t))) { tab = 'all'; kind = 'mac'; drill = null; focus = 0; find = null; typing = false; return } // so did the tool
+    const left = new Set(itemsOf(rowsNow().rows).map(r => r.id)), next = [want, ...ids.slice(at), ...ids.slice(0, at).reverse()].find(id => left.has(id))
+    if (next) chosen.set(listKey(), next)
   }
   const KEYS = { '[A': 'up', '[B': 'down', '[C': 'right', '[D': 'left', '[5~': 'pageUp', '[6~': 'pageDown', '[Z': 'backTab' }
+  const LETTERS = { j: 'down', k: 'up' } // for hands that know them from elsewhere. In a search they are letters
   const STEP = { up: () => -1, down: () => 1, pageUp: () => -lastPage, pageDown: () => lastPage }
   function handleChange(k, nav) { // while the help, a preview or a result is open, no other key does anything
     const c = change, yes = k === '\r' || k === 'y'
     if (STEP[nav]) c.scroll = (c.scroll || 0) + STEP[nav]()
     else if (k === 'q') quit(0)
     else if (k === '\x1b' || k === '\x7f' || nav === 'left' || c.phase === 'result' && k === '\r' || c.phase === 'help' && k === '?') change = { phase: 'idle' }
-    else if (c.phase === 'help' && k === 't') switchTheme() // the marks it explains change with the theme
+    else if (c.phase === 'help' && k === 't') switchTheme()
     else if (c.phase === 'preview' && yes && c.seen && confirmable()) c.undo ? applyUndo(c.undo, c.expect) : applyFix()
     else if (c.phase === 'result' && k === 'u' && c.undo && c.seen) startUndo(c.undo, true)
   }
   function handle(k) {
-    if (k === '\x03') quit(130)
+    if (k === '\x03') return quit(130)
     if (tooSmall()) { if (k === 'q') quit(0); return } // no key may act on a page that nobody sees
-    themePicked = false
-    const nav = k[0] === '\x1b' ? KEYS[k.slice(1).replace('O', '[')] : null
-    if (change.phase !== 'idle') return handleChange(k, nav)
+    said = null
+    settle()
+    let nav = k[0] === '\x1b' ? KEYS[k.slice(1).replace('O', '[')] : null
+    if (change.phase !== 'idle') return handleChange(k, nav || LETTERS[k])
     if (typing) {
-      const p = top(), before = p.find
+      const before = find.q
       if (k === '\x1b' || nav === 'left') return endSearch()
-      if (k === '\r') { typing = false; if (!p.find.trim()) endSearch(); return }
+      if (k === '\r') { typing = false; if (!find.q.trim()) endSearch(); return }
       if (nav || k === '\t') typing = false
       else {
-        if (k === '\x7f') p.find = [...seg.segment(p.find)].slice(0, -1).map(x => x.segment).join('')
-        else if (!k.startsWith('\x1b') && k >= ' ') p.find += k
-        if (p.find !== before) chosen.delete(keyOf(p)) // the best match, not whatever was selected before
+        if (k === '\x7f') find.q = [...seg.segment(find.q)].slice(0, -1).map(x => x.segment).join('')
+        else if (!k.startsWith('\x1b') && k >= ' ') find.q += k
+        if (find.q !== before) { chosen.delete(listKey()); scrolls.delete(listKey()) } // the best match, not whatever was selected before
         return
       }
     }
+    nav ||= LETTERS[k]
     if (STEP[nav]) return move(STEP[nav]())
     if (nav === 'right' || k === '\r') return open()
-    if (nav === 'left' || k === '\x1b' || k === '\x7f') return back()
+    if (nav === 'left' || k === '\x1b' || k === '\x7f') return goBack()
     if (k === '\t' || nav === 'backTab') return nextTab(nav ? -1 : 1)
     if (k === '?') { change = { phase: 'help', scroll: 0 }; return }
     if (k === 't') return switchTheme()
     if (k === 'r') return refresh()
-    if (k === 'q') quit(0)
-    if (reader) return // the other keys are about the list below it
-    if (k === 'p') scope = here() ? 'global' : 'repo'
-    else if (k === '/') { top().find ??= ''; typing = true }
-    else if (k === 'f') { const { row: r } = view(); if (fixable(r)) previewFix(proposal(r.fix)) }
+    if (k === 'q') return quit(0)
+    if (reader) return // the other keys are about the columns below it
+    if (k === 'p') switchScope()
+    else if (k === '/') startSearch()
+    else if (k === 'f') { if (canFix()) previewFix(proposal(current().fix)) }
     else if (k === 'u' && canStart() && undo.length) startUndo(undo.at(-1))
   }
+
+  // ---- what the terminal is asked ----
   const decoder = createDecoder()
-  let waiting = null, question = null // question: the answer that comes last, and how long to expect it
-  function ask(questions, last) { question = { last, until: Date.now() + ANSWER_MS }; process.stdout.write(questions) }
+  const outer = !(process.env.TMUX || process.env.STY || process.env.ZELLIJ) // tmux and screen take the question about images for a new title of the window
+  let waiting = null
+  const questions = [] // when each round of questions was asked that is not over yet. A round ends with the answer where the cursor is
+  const due = ms => questions.some(at => Date.now() - at < ms)
+  /** all: also the background, and whether there are images. width: also how wide "─" is, which needs the first cell of the screen, so only before there is anything on it. */
+  function ask({ all = false, width = false } = {}) {
+    questions.push(Date.now())
+    process.stdout.write(ASK_CELL + (all && asked === 'auto' ? ASK_BACKGROUND : '') + (all && outer ? ASK_GRAPHICS : '') + (width ? utf8 ? WIDTH_PROBE : ASK_CURSOR : ASK_PLACE))
+  }
+  let measured = false // whether the answer about the width is in
   function take(events) {
     for (const e of events) {
-      if (e.type === question?.last) question = null
+      if (e.type === 'cursor') questions.shift()
+      if (leaving) continue
       if (e.type === 'key') { start(); handle(e.key) } // whoever is typing does not wait for an answer
       else if (e.type === 'background' && asked === 'auto') { mode = modeOf(e.rgb); start() }
-      else if (e.type === 'graphics') images = e.ok
+      else if (e.type === 'graphics') images = e.ok && outer
+      else if (e.type === 'cell') cell = { w: e.w, h: e.h }
+      else if (e.type === 'focus') { if (e.on && outer && (!images || !cell) && !due(1000)) ask({ all: true }) } // some terminals answer only while they can be seen
       else if (e.type === 'cursor') { // answers come in the order of the questions, so a terminal that skipped the background does not know it
-        if (e.row === 1 && (e.col === 2 || e.col === 3)) ambiguous = e.col - 1
+        if (!measured && e.row === 1 && (e.col === 2 || e.col === 3)) ambiguous = e.col - 1
+        measured = true
         start()
       }
     }
@@ -1181,18 +1330,25 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
   function onData(s) {
     clearTimeout(waiting)
     take(decoder.feed(s))
-    if (decoder.open) waiting = setTimeout(() => take(decoder.flush()), decoder.open === 'answer' ? PIECE_MS : Date.now() < question?.until ? ESC_ASKED_MS : ESC_MS)
+    if (decoder.open) waiting = setTimeout(() => take(decoder.flush()), decoder.open === 'answer' ? PIECE_MS : due(ANSWER_MS) ? ESC_ASKED_MS : ESC_MS)
   }
 
   // ---- terminal lifecycle ----
   let restored = true // until the alternate screen is entered
-  function cleanup() {
+  let leaving = false
+  function leaveScreen() {
     if (restored) return
     restored = true
-    try { process.stdin.setRawMode(false) } catch {}
-    try { process.stdout.write('\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l') } catch {}
+    try { process.stdout.write((sent ? DELETE_IMAGES : '') + '\x1b[?1004l\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l') } catch {} // images belong to the alternate screen, so they go first
   }
-  function quit(code) { cleanup(); process.exit(code) }
+  function cleanup() { leaveScreen(); try { process.stdin.setRawMode(false) } catch {} }
+  function quit(code) {
+    if (leaving) process.exit(code)
+    leaving = true
+    leaveScreen()
+    const until = Date.now() + LATE_MS
+    ;(function wait() { due(PIECE_MS) && Date.now() < until ? setTimeout(wait, 5) : process.exit(code) })() // in raw mode, where nobody reads them
+  }
   process.on('exit', cleanup)
   for (const [sig, n] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]]) process.on(sig, () => quit(128 + n))
   const crash = e => { cleanup(); console.error(T.LABEL.crashed, String(e?.stack || e).split('\n').map(redactInline).join('\n')); process.exit(1) }
@@ -1203,10 +1359,14 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
   process.stdin.setRawMode(true)
   process.stdin.setEncoding('utf8') // keeps characters split across reads whole
   process.stdin.on('data', onData)
-  process.stdout.on('resize', () => { forceClear = true; memo.clear(); if (started) render() })
-  process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J')
-  const outer = !(process.env.TMUX || process.env.STY || process.env.ZELLIJ) // tmux and screen take the question about images for a new title of the window
-  ask((asked === 'auto' ? ASK_BACKGROUND : '') + (outer ? ASK_GRAPHICS : '') + (utf8 ? WIDTH_PROBE : ASK_CURSOR), 'cursor')
+  process.stdout.on('resize', () => {
+    if (leaving) return
+    repaint = true; memo.clear()
+    if (outer) ask({ all: !images || !cell }) // a cell can have another size now
+    if (started) render()
+  })
+  process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1004h\x1b[2J')
+  ask({ all: true, width: true })
   let started = false
   const patience = setTimeout(start, ANSWER_MS)
   if (asked !== 'auto') start()

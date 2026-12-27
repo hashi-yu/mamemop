@@ -29,14 +29,15 @@ test('--version is an option of mamemop itself, takes no value and hides no typi
   }
 })
 
-test('--help mentions --version, and where --theme and --icons are explained', () => {
+test('--help mentions --version, and where --theme, --icons and --background are explained', () => {
   const { status, stdout } = run('--help')
   assert.equal(status, 0)
   assert.match(stdout, /^ {2}--version\s+print the version/m)
-  assert.match(stdout, /--theme and --icons .*mamemop tui --help/)
+  assert.match(stdout, /--theme, --icons and --background .*mamemop tui --help/)
   const tui = run('tui', '--help').stdout
   assert.match(tui, /--theme/)
   assert.match(tui, /--icons/)
+  assert.match(tui, /--background/)
   assert.match(tui, /\$XDG_CONFIG_HOME\/mamemop\/theme when XDG_CONFIG_HOME is an absolute path/)
 })
 

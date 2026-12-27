@@ -18,19 +18,19 @@ mamemop is a fast, zero-dependency CLI and interactive TUI for macOS. It shows w
 The name combines *mame* (豆, a tiny bean, and *まめ*, taking steady care of small details) with *mop*.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/tui.svg" alt="mamemop tui home screen: a list on the left, and what is behind the selected row on the right" width="100%">
+  <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/tui.svg" alt="mamemop tui in three columns: kinds of things, what is worth a look, and the details of an exposed key, with the bean below" width="100%">
 </p>
 
 ## Features
 
 - **Everything in one place:** Skills, hooks, plugins, MCP servers, config files, and Git worktrees.
-- **All tools or one at a time:** A list on the left, what is behind it on the right. `Tab` goes from tool to tool.
+- **Three calm columns:** Pick a kind, pick an item, read the details. `Tab` goes from agent to agent, and a tiny bean tells you how things look.
 - **Catches what you miss:** Exposed keys, bloated chat memory, and Git work you never pushed.
 - **Safe cleanup:** Preview with `f`, confirm to apply, undo with `u`. Nothing changes until you confirm.
 - **Fast and tiny:** Plain Node.js. No install step, and secrets are hidden in everything it shows.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/memory.svg" alt="mamemop Chat Memory screen: instructions and skills ranked by size, with bars" width="80%">
+  <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/memory.svg" alt="mamemop Chat Memory screen: each AI tool with a bar for its size, and its instructions and skills beside it" width="80%">
   <br>
   <sub>What fills a chat before you type anything.</sub>
 </p>
@@ -44,7 +44,7 @@ npx mamemop          # browse interactively
 npx mamemop status   # quick health check
 ```
 
-In an interactive terminal, `mamemop` on its own opens the TUI, the same as `mamemop tui`. It needs a window of at least 110 x 24; every other command works at any size. When piped, run without a terminal, or given `--json`, it prints the `status` health check instead, so scripts keep working.
+In an interactive terminal, `mamemop` on its own opens the TUI, the same as `mamemop tui`. It needs a window of at least 110 x 24 and a terminal with 24-bit color, such as Ghostty, WezTerm, kitty or iTerm2; every other command works anywhere. Does yours have 24-bit color, but mamemop does not see it? Start it with `COLORTERM=truecolor mamemop`. When piped, run without a terminal, or given `--json`, it prints the `status` health check instead, so scripts keep working.
 
 Or run it from source:
 
@@ -55,11 +55,11 @@ node mamemop/mamemop.mjs
 
 ## More
 
-**Keys:** `↑` `↓` move, `Enter` open or read, `←` back, `Esc` close, `Tab` next tool, `p` this project or all Mac, `/` search, `f` preview fix, `u` undo, `t` next theme, `r` refresh, `?` all keys, `q` quit.
+**Keys:** `↑` `↓` move, `→` or `Enter` next column or read, `←` back, `Esc` close, `Tab` next agent, `p` this project or all Mac, `/` search, `f` preview fix, `u` undo, `t` next theme, `r` refresh, `?` all keys, `q` quit.
 
-**Themes:** `bean` (the default), `berry`, `citrus`, `peach`, `matcha`, `playdate`, `honey`, `strawberry`, `arcade` and `sand`. Press `t` to switch; only that saves the name, in `$XDG_CONFIG_HOME/mamemop/theme` when `XDG_CONFIG_HOME` is an absolute path, otherwise `~/.config/mamemop/theme`. `npx mamemop --theme berry` or `MAMEMOP_THEME=berry` picks one for a single start and saves nothing.
+**Themes:** `green` bean (the default) and `gray` bean, each for dark and light terminals. Press `t` to switch; only that saves the name, in `$XDG_CONFIG_HOME/mamemop/theme` when `XDG_CONFIG_HOME` is an absolute path, otherwise `~/.config/mamemop/theme`. `npx mamemop --theme gray` or `MAMEMOP_THEME=gray` picks one for a single start and saves nothing. Names of earlier themes give `green`. mamemop asks your terminal whether it is dark or light; `--background dark` or `--background light` (or `MAMEMOP_BACKGROUND`) decides it yourself.
 
-**Icons:** Ghostty, WezTerm, kitty and Orca get Nerd Font icons outside tmux, screen and zellij; other terminals, or any inside those, get plain ones. `--icons nerd` or `--icons plain` (or `MAMEMOP_ICONS`) decides it yourself.
+**Icons:** Ghostty, WezTerm, kitty and Orca get Nerd Font icons outside tmux, screen and zellij; other terminals, or any inside those, get plain ones. The bean itself shows up in terminals that can draw kitty images, such as Ghostty and kitty. `--icons nerd` or `--icons plain` (or `MAMEMOP_ICONS`) decides it yourself.
 
 **Commands:** inspect with `status`, `skills`, `mcp`, or `worktrees`. Diagnose with `audit` or `bloat`. Tidy with `clean` or `fix`, which only preview unless you add `--apply`. See them all with `npx mamemop --help`.
 

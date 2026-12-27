@@ -69,7 +69,8 @@ ${Object.entries({ ...LIST_FLAGS, ...TOP_FLAGS }).map(flagLine).join('\n')}
   With any of them, it prints a table. --json prints data.
   --apply is not a global flag: it is accepted by clean, fix and backup only.
   ${CONFIG_SCOPE_NOTE}
-  --theme and --icons change how the interactive view looks: see mamemop tui --help.
+  --theme, --icons and --background change how the interactive view looks: see mamemop tui --help.
+  It needs a terminal with 24-bit color.
 
 ${bold('Examples')}
   mamemop                               browse it all interactively

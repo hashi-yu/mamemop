@@ -10,7 +10,8 @@ import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMc
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
 import { PARTS } from './mcp.mjs'
 import { runTui } from './tui.mjs'
-import { THEMES, BACKGROUNDS, themeCalled } from './tui-theme.mjs'
+import { THEMES, BACKGROUNDS, themeCalled, colorDepth } from './tui-theme.mjs'
+import { GUIDE } from './tui-copy.mjs'
 import { dim, bold, red, green, yellow, cyan, pad, human, plural, num, clip, table, title, heading, bar, stat, grid, finding, footer, note, field, tree } from './render.mjs'
 
 // Mask complete values before clipping or adding colour. Selection and mutations use the originals.
@@ -1025,28 +1026,36 @@ export const COMMANDS = {
   tui: {
     summary: 'browse everything interactively, all tools or one at a time',
     flags: {
-      theme: { arg: '<name>', help: 'start in this theme, without saving it' },
+      theme: { arg: `<${THEMES.join('|')}>`, help: 'start in this theme, without saving it' },
       icons: { arg: `<${ICON_SETS.join('|')}>`, help: 'nerd draws Nerd Font icons, plain works in every font' },
-      background: { arg: `<${BACKGROUNDS.join('|')}>`, help: 'the background of your terminal' },
+      background: { arg: `<${BACKGROUNDS.join('|')}>`, help: 'the colors for a dark or a light terminal; auto asks it' },
     },
-    hiddenOptions: ['json', 'background'], // --json is rejected by tui, so its help must not offer it. --background changes nothing on screen yet
+    hiddenOptions: ['json'], // --json is rejected by tui, so its help must not offer it
     notes: [
-      'Needs a terminal of at least 110 x 24. The other commands work at any size.',
-      '↑ ↓ move, Enter or → opens, ← goes back, Tab and Shift+Tab switch tools, p shows this project or all of this Mac, / searches, q quits.',
+      'Needs a terminal of at least 110 x 24 with 24-bit color, such as Ghostty, WezTerm, kitty or iTerm2. The other commands work in any.',
+      'If yours has 24-bit color and mamemop does not see it, start it with COLORTERM=truecolor mamemop.',
+      '↑ ↓ move, → or Enter goes to the next column or opens, ← goes back, Tab and Shift+Tab switch agents, p shows this project or all of this Mac, / searches, q quits.',
       'Read-only until you confirm a change. f previews a fix, Enter or y applies it (Esc cancels), u undoes the last change.',
       'r refreshes and asks Codex what it loads; Codex is never started otherwise.',
       't switches the theme and saves its name in ~/.config/mamemop/theme, or in $XDG_CONFIG_HOME/mamemop/theme when XDG_CONFIG_HOME is an absolute path.',
-      `Themes: ${THEMES.join(', ')}.`,
-      'The theme comes from --theme, then MAMEMOP_THEME, then the saved one, then bean.',
+      `Themes: ${THEMES.join(', ')}. The names of earlier themes, such as bean or berry, give green.`,
+      'The theme comes from --theme, then MAMEMOP_THEME, then the saved one, then green.',
+      'The background comes from --background, then MAMEMOP_BACKGROUND (auto, dark or light). auto takes dark when the terminal does not answer.',
       'The icons come from --icons, then MAMEMOP_ICONS. Otherwise nerd in Ghostty, WezTerm, kitty and Orca outside tmux, screen and zellij, and plain elsewhere.',
     ],
     run(args, opts) {
       if (opts.json) fail('tui has no JSON output (use mamemop json)')
-      if (opts.theme !== undefined && themeCalled(opts.theme) === null) fail(`unknown theme "${opts.theme}" (use ${THEMES.join(', ')})`)
+      if (opts.theme !== undefined && themeCalled(opts.theme) === null) fail(`unknown theme "${opts.theme}" (use ${THEMES.join(' or ')})`)
       if (opts.icons !== undefined && !ICON_SETS.includes(opts.icons)) fail(`unknown icons "${opts.icons}" (use ${ICON_SETS.join(' or ')})`)
       if (opts.background !== undefined && !BACKGROUNDS.includes(opts.background)) fail(`unknown background "${opts.background}" (use ${BACKGROUNDS.join(', ')})`)
       if (!process.stdin.isTTY || !process.stdout.isTTY) fail('tui needs an interactive terminal (TTY)')
-      runTui({ color: !opts['no-color'] && !process.env.NO_COLOR, theme: opts.theme, icons: opts.icons, background: opts.background })
+      const off = opts['no-color'] || process.env.NO_COLOR
+      if (off || colorDepth(process.env, process.stdout.getColorDepth()) < 24) {
+        process.stderr.write(`${off ? GUIDE.off : GUIDE.depth}\n${GUIDE.instead}\n`)
+        process.exitCode = 1
+        return
+      }
+      runTui({ theme: opts.theme, icons: opts.icons, background: opts.background })
     },
   },
   here: list('here', here),

@@ -5,7 +5,7 @@ import { modeOf } from '../src/tui-theme.mjs'
 
 const ST = '\x1b\\', BEL = '\x07'
 const DARK = `\x1b]11;rgb:1212/1818/1212${ST}`, LIGHT = `\x1b]11;rgb:fafa/fafa/fafa${ST}`
-const IMAGES = `\x1b_Gi=31;OK${ST}`, NO_IMAGES = `\x1b_Gi=31;ENOTSUP:query/for quiet jars${ST}`, CURSOR = '\x1b[1;2R', DEVICE = '\x1b[?62;22;52c'
+const IMAGES = `\x1b_Gi=31;OK${ST}`, NO_IMAGES = `\x1b_Gi=31;ENOTSUP:query/for quiet jars${ST}`, CURSOR = '\x1b[1;2R', CELL = '\x1b[6;34;17t', DEVICE = '\x1b[?62;22;52c'
 /** Feeds the pieces and says what came out: keys as they are, everything else by its type. */
 function decode(...pieces) {
   const d = createDecoder(), events = pieces.flatMap(p => d.feed(p))
@@ -30,8 +30,8 @@ test('answers that are not one of ours are no keys, and no background', () => {
 })
 
 test('answers in any two pieces, or one character at a time, with keys around them: no key too many and none lost', () => {
-  const all = [LIGHT, `\x1b]11;rgb:00/00/00${BEL}`, IMAGES, NO_IMAGES, DEVICE, CURSOR].join('')
-  const want = { keys: ['j', '\x1b[A', 'q'], types: ['background', 'background', 'graphics', 'graphics', 'other', 'cursor'] }, text = `j\x1b[A${all}q`
+  const all = [LIGHT, `\x1b]11;rgb:00/00/00${BEL}`, IMAGES, NO_IMAGES, DEVICE, CELL, '\x1b[I', CURSOR].join('')
+  const want = { keys: ['j', '\x1b[A', 'q'], types: ['background', 'background', 'graphics', 'graphics', 'other', 'cell', 'focus', 'cursor'] }, text = `j\x1b[A${all}q`
   const check = (...pieces) => { const { keys, types, open, events } = decode(...pieces); assert.deepEqual({ keys, types }, want, JSON.stringify(pieces)); assert.equal(open, null); assert.deepEqual(modes(events), ['light', 'dark']) }
   check(text)
   for (let i = 1; i < text.length; i++) check(text.slice(0, i), text.slice(i))
@@ -60,12 +60,32 @@ test('an answer that never ends cannot take Ctrl+C, Enter or an arrow with it', 
 })
 
 test('when Esc was taken for a key too early, the rest of that answer is still none', () => {
-  for (const [answer, type] of [[LIGHT, 'background'], [IMAGES, 'graphics'], [CURSOR, 'cursor']]) {
+  for (const [answer, type] of [[LIGHT, 'background'], [IMAGES, 'graphics'], [CURSOR, 'cursor'], [CELL, 'cell'], ['\x1b[I', 'focus'], ['\x1b[O', 'focus']]) for (const at of [2, 3, 4, 7]) {
     const { d } = decode('\x1b')
     d.flush()
-    assert.deepEqual([...d.feed(answer.slice(1, 7)), ...d.feed(answer.slice(7) + 'j')].map(e => e.key ?? e.type), [type, 'j'])
-    d.feed('\x1b'); d.flush()
-    assert.deepEqual(d.feed(']1').map(e => e.key), [']', '1'])
-    assert.deepEqual(d.feed(']11;').map(e => e.key), [...']11;']) // only right behind it
+    assert.deepEqual([...d.feed(answer.slice(1, at)), ...d.feed(answer.slice(at) + 'j')].map(e => e.key ?? e.type), [type, 'j'], JSON.stringify([answer, at]))
+    assert.equal(d.open, null)
   }
+})
+
+test('one character right behind that Esc is held for a moment, and is a key when nothing more comes', () => {
+  for (const text of [']', '_', '[', ']1', '_G', '[6;']) {
+    const { d } = decode('\x1b')
+    d.flush()
+    assert.deepEqual([d.feed(text), d.open], [[], 'escape'], text)
+    assert.deepEqual(d.flush().map(e => e.key), [...text])
+    assert.equal(d.open, null)
+    assert.deepEqual(d.feed('j'), [{ type: 'key', key: 'j' }])
+    assert.deepEqual(d.feed(text).map(e => e.key), [...text]) // only right behind it
+  }
+  const { d } = decode('\x1b[') // the pause came after the second character
+  assert.deepEqual(d.flush().map(e => e.key), ['\x1b', '['])
+  assert.deepEqual(d.feed('1;2Rj').map(e => e.key ?? e.type), ['cursor', 'j'])
+  for (const text of ['j', ']x', '\x03', 'q', '\x1b[A']) { const { d } = decode('\x1b'); d.flush(); assert.deepEqual(d.feed(text).map(e => e.key), text === ']x' ? [']', 'x'] : [text]) }
+})
+
+test('the size of a cell and the focus are no keys', () => {
+  assert.deepEqual(decode(CELL, '\x1b[I', '\x1b[O').events, [{ type: 'cell', h: 34, w: 17 }, { type: 'focus', on: true }, { type: 'focus', on: false }])
+  for (const text of ['\x1b[6;0;0t', '\x1b[4;800;1200t', '\x1b[t']) assert.deepEqual(decode(text).events, [{ type: 'other' }], JSON.stringify(text))
+  assert.deepEqual(decode('\x1bOA').keys, ['\x1bOA'])
 })

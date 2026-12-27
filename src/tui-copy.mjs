@@ -14,6 +14,7 @@ const longAge = ms => age(ms, plural)
 export const SCOPE = {
   mac: 'This Mac',
   here: p => `This ${p.inRepo ? 'project' : 'folder'}: ${p.name}`,
+  short: p => `This ${p.inRepo ? 'project' : 'folder'}`,
   fact: p => `This ${p.inRepo ? 'project' : 'folder'} (${p.name})`,
   none: 'None in this project.',
   setHere: 'Set up here',
@@ -21,16 +22,40 @@ export const SCOPE = {
   emptyMac: 'Nothing is set up here.',
 }
 
-// ── The header, and what the bean says ──
-export const HEAD = {
-  keys: n => plural(n, 'key'), check: n => `${n} to check`, tidy: 'all tidy',
-  theme: name => ['Theme: ', name], themeOf: (n, all) => ` (${n} of ${all})`, noColors: ' (colors are off)',
-}
-export const MASCOT = {
-  secret: n => ['Oops!', n === 1 ? 'A key is sitting out in the open.' : `${n} keys are sitting out in the open.`],
-  attention: n => ['Psst!', n === 1 ? '1 little spot is worth a quick look.' : `${n} little spots are worth a quick look.`],
+// ── What the bean says, on every screen: [its first words, the rest]. ──
+export const SPEECH = {
+  // This Mac, or this project
+  secrets: n => ['Oops!', n === 1 ? 'A key is sitting out in the open.' : `${n} keys are sitting out in the open.`],
+  checks: n => ['Psst!', n === 1 ? '1 little spot is worth a quick look.' : `${n} little spots are worth a quick look.`],
   tidy: here => ['All tidy!', here ? 'Nothing here needs a look.' : 'Everything looks sparkly.'],
-  waiting: text => ['One moment!', text],
+  // the selected item
+  secret: ['Oops!', 'This key is sitting out in the open.'],
+  attention: ['Psst!', 'This one is worth a quick look.'],
+  fine: ['Looking good.', 'Nothing to do here.'],
+  off: ['Fast asleep.', 'It is off, and does nothing.'],
+  unset: ['Nothing planted yet.', 'You can leave it like that.'],
+  // what just happened, or what is open
+  search: ['Looking for something?', 'Names, tools and files all work.'],
+  noMatch: ['No luck.', 'Hidden values are never searched.'],
+  waiting: text => ['One moment.', text],
+  fresh: ['Fresh!', 'This is how it is right now.'],
+  almostFresh: ['Almost fresh!', 'Codex could not be checked.'],
+  theme: (name, n, all) => ['New colors!', `${name}, ${n} of ${all}`],
+  file: ['Take your time.', 'Nothing here can change by reading.'],
+  hiddenFile: ['Shh.', 'I covered the private part.'],
+  help: ['Need a hand?', 'These are all the keys.'],
+  preview: ['Just a preview.', 'Nothing has changed yet.'],
+  undoPreview: ['Just a preview.', 'Nothing has been undone yet.'],
+  fixed: ['All done!', 'You can still undo it.'],
+  undone: ['All done!', 'It is back as it was.'],
+  failed: ['That did not work.', 'The reason is on this page.'],
+}
+
+// ── What a terminal without 24-bit colour gets in place of the screen ──
+export const GUIDE = {
+  depth: 'mamemop needs a terminal with 24-bit color, such as Ghostty, WezTerm, kitty or iTerm2.',
+  off: 'mamemop needs color, and it is turned off here.',
+  instead: 'For a short summary here, run: mamemop status',
 }
 
 // ── The notice in a window that is too small. Nothing here may read like a result of looking around. ──
@@ -52,20 +77,20 @@ export const SMALL = {
 
 export const LABEL = {
   all: 'All',
-  settings: 'Settings', projects: 'Projects', look: 'Worth a look', aiTools: 'AI tools', keySettings: 'Key settings',
+  look: 'Worth a look', aiTools: 'AI tools', keySettings: 'Key settings',
   on: 'On', off: 'Off', notUsed: 'Not used', none: 'None',
   onIn: name => `On in ${name}`, offIn: name => `Off in ${name}`, notIn: name => `Not in ${name}`,
   inFile: name => `In ${name}`,
   toDo: 'What you can do', howTo: 'How to set it up',
   similar: 'Similar in your other tools', added: 'Added to your AI tools', folders: 'Folders', remembered: 'Deleted folders it remembers',
   noName: '(no name)',
-  empty: 'Nothing here', allOff: 'All of them are off.',
+  empty: 'Nothing here',
   crashed: 'mamemop crashed (terminal restored):',
-  codexFailed: 'Could not check Codex',
   checkingFolders: 'Checking folders…',
   checkingCodex: 'Checking Codex…',
   search: 'Search', searchAll: 'Search all',
-  noMatch: q => `Nothing matches "${q}"`, noMatchTitle: 'No match',
+  noMatch: q => `Nothing matches "${q}"`,
+  typeToSearch: 'Type a word, a tool or a file name.',
   hiddenNeverFound: 'Hidden values are never searched.',
   position: (i, n) => `${i} of ${n}`,
   more: n => `and ${n} more`,
@@ -140,7 +165,7 @@ export const RESULT = {
 
 // ── Footer: what each key does right now ──
 export const FOOTER = {
-  move: 'move', scroll: 'scroll', open: 'open', read: 'read', back: 'back', clear: 'clear', fix: 'fix', undo: 'undo', tool: 'tool', search: 'search', searchAll: 'search all',
+  move: 'move', scroll: 'scroll', open: 'open', read: 'read', back: 'back', column: 'column', clear: 'clear', fix: 'fix', undo: 'undo', agent: 'agent', search: 'search', searchAll: 'search all',
   project: 'project', folder: 'folder', mac: 'all Mac', theme: 'theme', keys: 'keys', quit: 'quit', apply: 'apply', cancel: 'cancel', close: 'close', toSearch: 'to search', done: 'done',
 }
 
@@ -148,12 +173,12 @@ export const FOOTER = {
 export const DIALOG = { help: 'Keys', fix: 'Fix', undo: 'Undo' }
 export const KEYS = [
   ['↑ ↓', 'Move, or scroll a file. PageUp and PageDown go further'],
-  ['Enter →', 'Open a list, or read a file'],
-  ['←', 'Back to the page before'],
+  ['→ Enter', 'Next column, open a list, or read a file'],
+  ['←', 'The column or the list before'],
   ['Esc', 'Close, clear the search, or go back'],
-  ['Tab', 'Next tool. Shift+Tab goes to the one before'],
+  ['Tab', 'Next agent. Shift+Tab goes to the one before'],
   ['p', 'Only this project, or all of this Mac'],
-  ['/', 'Search the list you are in, or everything from All'],
+  ['/', 'Search the list you are in, or everything from the first column'],
   ['f', 'Preview a fix. Nothing changes until you confirm'],
   ['u', 'Undo the last fix'],
   ['t', 'Next theme, saved for next time'],
@@ -161,8 +186,8 @@ export const KEYS = [
   ['?', 'Close this'],
   ['q', 'Quit'],
 ]
-export const KEYS_THEME = { now: name => `. Now: ${name}`, off: '. Colors are off now' }
-export const MARKS = { heading: 'Marks', rows: [['on', 'On'], ['off', 'Off'], ['attention', 'Worth a look'], ['secret', 'Key in plain text']] }
+export const KEYS_THEME = name => `. Now: ${name}`
+export const MARKS = { heading: 'Marks', rows: [['secret', 'Key in plain text'], ['attention', 'Worth a look'], ['on', 'On'], ['off', 'Off, or not used'], ['bean', 'A share of the biggest'], ['tidy', 'All tidy']] }
 export const ICON_HELP = { nerd: 'Seeing boxes instead of icons? Start it with --icons plain.', plain: 'Does your terminal use a Nerd Font? Start it with --icons nerd for nicer icons.' }
 
 // ── Lists ──
@@ -172,7 +197,7 @@ export const OF_TOOL = { files: 'Settings files' } // its name on the page of on
 // ── Chat memory: what is already in a chat when it starts ──
 export const diskSize = bytes => bytes < 1000 ? plural(bytes, 'byte') : bytes < 99950 ? `${(bytes / 1000).toFixed(1)} KB` : `${Math.round(bytes / 1000)} KB`
 export const MEMORY = {
-  most: bytes => `up to ${diskSize(bytes)}`,
+  short: bytes => `${Math.max(1, Math.round(bytes / 1000))} KB`,
   servers: 'MCP servers',
   notMeasured: 'not measured',
   serversCount: n => `${n}, not measured`,
@@ -189,12 +214,13 @@ export const SETTING = {
   name: { model: 'Model', provider: 'Provider', effort: 'Reasoning', thinking: 'Thinking', mode: 'Starting mode', approval: 'Approvals', sandbox: 'Sandbox', agent: 'Starting agent', theme: 'Theme' },
   absent: 'not set here', custom: 'custom value set', env: 'from an environment variable', unchecked: 'could not check',
   writtenIn: 'Written in',
+  cursor: 'mamemop looks at the MCP servers of Cursor, and at no other setting of it.',
   file: { absent: path => `${path} (not created yet)`, broken: path => `${path} (could not be read)` },
 }
 export const CAP = {
   setUp: 'Set up',
   notYet: 'Not set up yet',
-  notHere: 'Not set up in this project',
+  notHere: 'Not in this project',
   unsure: 'Could not check',
   forAll: 'set for all projects',
   forAllLong: 'It is set up for all projects, and not in this one.',
@@ -203,7 +229,6 @@ export const CAP = {
   notRead: 'not fully read', broken: 'Could not read', unknown: 'Not recognized',
   partly: paths => `Some of it could not be checked: ${paths}`,
   listedIn: file => `in ${file}`,
-  onOff: (on, off) => [on || !off ? `${on} on` : '', off ? `${off} off` : ''].filter(Boolean).join(', '),
   onePlugin: tool => tool === 'pi' ? 'An extension' : 'A plugin',
   ofTool: { pi: { plugins: 'Extensions', prompts: 'Prompt templates' }, codex: { prompts: 'Custom prompts' }, antigravity: { prompts: 'Workflows' } }, // the tool's own word
 }
@@ -250,13 +275,12 @@ export const TAG = {
   offTag: name => `${name}: off`,
   notStated: 'on or off not stated',
   leftover: 'leftover',
+  plainKeys: n => `${plural(n, 'key')} in plain text`,
   notUsed: 'not used',
   tools: n => plural(n, 'tool'),
-  onlyHere: n => `${n} only here`,
-  leftovers: n => plural(n, 'leftover'),
-  brokenLinks: n => plural(n, 'broken shortcut'),
-  unreadable: n => n === 1 ? "can't be read" : `${n} can't be read`,
-  git: 'Git',
+  servers: n => plural(n, 'MCP server'),
+  notInAny: 'not in any tool',
+  unreadable: "can't be read",
 }
 
 // ── The same MCP server in several places. `parts`: what can differ, by the names mcp.mjs gives them. ──
@@ -298,7 +322,7 @@ export const HOOK_KIND = { script: 'script file', extension: 'extension', plugin
 export const hookMoment = (event, unused) => event === 'script' ? (unused ? 'no setting uses it' : 'when a setting calls it') : HOOK_MOMENT[event] || ''
 
 export const FACT = {
-  starts: 'Starts', used: 'Used', memory: 'Chat memory', source: 'Source', scope: 'Scope', where: 'Where', event: 'Event', runs: 'Runs', script: 'Script', addedBy: 'Added by', writtenIn: 'Written in', version: 'Version', project: 'Project',
+  status: 'Status', starts: 'Starts', used: 'Used', memory: 'Chat memory', source: 'Source', scope: 'Scope', where: 'Where', event: 'Event', runs: 'Runs', script: 'Script', addedBy: 'Added by', writtenIn: 'Written in', version: 'Version', project: 'Project',
   connects: 'Connects to', envNames: 'Env names', length: 'Length', folder: 'Folder', branch: 'Branch', edits: 'Unsaved edits', online: 'Online copy', lastEdit: 'Last edit', copyOf: 'Copy of', keys: 'Keys in plain text', check: 'To check', pointsTo: 'Points to', listedIn: 'Listed in',
 }
 export const VALUE = {
@@ -347,9 +371,10 @@ export const VIEW = {
 /** One or two words for what a file holds, beside its path. */
 export const fileKind = p => /\.md$/.test(p) ? 'instructions' : /mcp[\w-]*\.json$|^~\/\.claude\.json$/.test(p) ? 'MCP servers' : /\.sh$/.test(p) ? 'script' : /skill-lock\.json$/.test(p) ? 'skill record' : /\/hooks\.json$/.test(p) ? 'hooks' : 'settings'
 
-// ── What is worth a look: the name of its row, then beside it what it is, why, and what can be done by hand when no key does it. ──
+// ── What is worth a look: its name and what stands below it in the list, its title beside the list, what it is, why, and what can be done by hand when no key does it. ──
 export const FINDINGS = {
   secret: {
+    name: d => d.key || 'API key', sub: (d, tool) => `${tool}, ${d.file}`,
     // The name goes first, so a narrow row cuts the file name. "API key: NAME" would be hidden as if NAME were the value.
     title: d => d.key ? `${d.key} is plaintext in ${d.file || 'settings.json'}` : `Plaintext API key in ${d.file || 'settings.json'}`,
     say: d => d.keys.length === 1 ? `${d.keys[0]} in plain text` : `${d.keys.length} keys in plain text`,
@@ -357,24 +382,28 @@ export const FINDINGS = {
     todo: d => [d.keys.length === 1 ? `Move ${d.keys[0]} to a password manager.` : 'Move these keys to a password manager.', `Then replace ${d.keys.length === 1 ? 'it' : 'them'} here with an environment variable.`],
   },
   changes: {
+    name: () => 'Work only on this Mac', sub: d => `Git, ${plural(d.n, 'project')}`,
     title: d => d.here ? 'Work exists only on this Mac' : `Work in ${plural(d.n, 'project')} exists only here`,
     say: () => 'Only on this Mac',
     why: () => 'If this Mac breaks, this work is gone.',
     todo: d => [d.noRemote ? 'Create a repository online, then push.' : d.commits ? 'Push it from its folder: git push' : 'Commit the edits you want to keep, then push.'],
   },
   hook: {
+    name: d => d.app, sub: d => `${d.n} leftover ${!d.plugins ? d.n === 1 ? 'hook' : 'hooks' : d.plugins === d.n ? d.n === 1 ? 'plugin' : 'plugins' : 'items'}`,
     title: d => (d.n === 1 ? `Leftover ${d.plugins ? 'plugin' : 'hook'} from removed app (${d.app})` : `${d.n} leftover ${!d.plugins ? 'hooks' : d.plugins === d.n ? 'plugins' : 'items'} from ${d.app}`),
     say: d => `${d.app} is not installed anymore`,
     why: d => d.unused ? 'What it added is still here, but no setting uses it.' : 'What it added is still here, and your AI tools may still try to run it.',
     todo: () => ['If you no longer use the app, delete what it added.'],
   },
   shortcut: {
+    name: d => d.name || 'Skill shortcut', sub: () => 'broken skill shortcut',
     title: d => d.name ? `Broken skill shortcut: ${d.name}` : 'Skill shortcut points to nothing',
     say: () => 'It points to a skill that is gone',
     why: () => 'Your AI tools skip it.',
     todo: () => ['You can delete the shortcut if you do not need the skill.'],
   },
   broken: {
+    name: d => d.file, sub: (d, tool) => ['can\'t be read', tool].filter(Boolean).join(', '),
     title: d => `${d.file} can't be read`,
     say: () => 'This file could not be read',
     why: () => 'It may hold a typo, so what is set in it may not work.',
