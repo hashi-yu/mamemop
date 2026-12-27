@@ -737,7 +737,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (!plan.ok) {
       gap(); say(W.cannot, 'body', true); say(sentence(plan.why))
       facts([...about, ...(plan.file ? [[W.inFile, [tilde(plan.file)]]] : [])])
-      gap(); say(plan.elsewhere ? W.pickScope : plan.breaks ? W.turnOff : W.pickTab, 'muted')
+      gap(); say(plan.elsewhere ? W.pickScope : plan.turnOff ? W.turnOff : W.pickTab, 'muted')
       return
     }
     if (request.action === 'delete') {

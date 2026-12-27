@@ -19,9 +19,8 @@ export function dirsBetween(cwd, root) {
   }
 }
 
-/** The folders where Claude Code and Codex look for skills: [{ agent, scope, dir }]. `project` is what findProject(cwd) gives. */
-export function skillRoots({ home, cwd, project }) {
-  const roots = [
+function allSkillRoots({ home, cwd, project }) {
+  return [
     { agent: 'claude-code', scope: 'user', dir: path.join(claudeConfigDir(home), 'skills') },
     { agent: 'codex', scope: 'user', dir: path.join(home, '.agents/skills') },
     { agent: 'codex', scope: 'user', dir: path.join(codexHome(home), 'skills') },
@@ -31,8 +30,11 @@ export function skillRoots({ home, cwd, project }) {
       { agent: 'codex', scope: 'repo', dir: path.join(dir, '.codex/skills') },
     ]),
   ]
+}
+/** The folders where Claude Code and Codex look for skills: [{ agent, scope, dir }]. `project` is what findProject(cwd) gives. */
+export function skillRoots(where) {
   const seen = new Set()
-  return roots.filter(({ agent, dir }) => { // in the home folder, a project folder can be the user's own
+  return allSkillRoots(where).filter(({ agent, dir }) => { // in the home folder, a project folder can be the user's own
     const key = `${agent}:${realOf(dir) ?? dir}`
     return !seen.has(key) && seen.add(key)
   })
@@ -62,6 +64,16 @@ function otherRoots({ home, project }) {
 const spelled = process.platform === 'darwin' ? p => p.normalize('NFC').toLowerCase() : p => p
 /** Is p this folder, or in it? Both are real paths. */
 export const within = (p, root) => { p = spelled(p); root = spelled(root); return p === root || p.startsWith(root + path.sep) }
+/**
+ * Is this skills folder really one of those that Claude Code and Codex look in? Not when it, or a folder above it, is a link to somewhere else, such as dotfiles: what is
+ * there belongs to somebody else. How the home folder and the project themselves are reached does not count.
+ */
+export function isOwnRoot(dir, where) {
+  const bases = [where.project.root, where.home].sort((a, b) => b.length - a.length)
+  const plain = p => { const base = bases.find(b => p.startsWith(b + path.sep)) ?? path.dirname(p); return spelled(path.join(realOf(base) ?? base, path.relative(base, p))) }
+  const real = realOf(dir)
+  return real !== null && allSkillRoots(where).some(root => plain(root.dir) === spelled(real))
+}
 /** Follows links one at a time, so that every place on the way is seen: passes(p, roots) tells whether p or anything it leads through is one of these or in one. */
 function walker() {
   const links = new Map() // where each path leads, or null: thousands of skills share the folders above them

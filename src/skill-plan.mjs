@@ -12,12 +12,12 @@ import { backupRootOf, codexRules, entryOf, identityOf, refusalOf, UNREADABLE_TO
 import { codexCommand, editCodexSkills } from './codex-app.mjs'
 import { tomlBool, tomlGet } from './mcp.mjs'
 import { isBlockedCredentialFile, safeReadPreview } from './redact.mjs'
-import { claudeLayers, claudeState, claudeStateIf, dirsBetween, hasRelativeSkillRule, readOverrides, skillPlaces, usersOf, within } from './skill-state.mjs'
+import { claudeLayers, claudeState, claudeStateIf, dirsBetween, hasRelativeSkillRule, isOwnRoot, readOverrides, skillPlaces, usersOf, within } from './skill-state.mjs'
 
 /**
  * @typedef {{ action: 'on'|'off'|'delete', scope: 'user'|'repo', who: 'both'|'claude-code'|'codex', folder: string }} Request   folder: the name on disk, letter by letter
  * @typedef {{ ok: true, label: string, changes: object[], notes: { kind: string }[], seen: any, codex: object|null }} Plan   changes: for applyChanges. codex: pass it on as `known`
- * @typedef {{ ok: false, why: string, file: string|null, elsewhere?: boolean, breaks?: string[] }} Refused   elsewhere: the skill is there, but in the other scope. breaks: places that need what was to be deleted
+ * @typedef {{ ok: false, why: string, file: string|null, elsewhere?: boolean, turnOff?: boolean, breaks?: string[] }} Refused   elsewhere: the skill is there, but in the other scope. turnOff: turning it off is the way. breaks: places that need what was to be deleted
  */
 
 const NAMES = { 'claude-code': 'Claude Code', codex: 'Codex' }
@@ -42,13 +42,21 @@ function privateNote(c, file) {
   return seen && (!seen.ok || seen.blocked || seen.truncated || seen.redactedCount) ? [{ kind: 'private', file: c.show(file) }] : []
 }
 
+/** The shared settings of this project that `file` really is, or null. A link is followed when it is written, and what others share must not change through it. */
+function sharedAs({ project, cwd }, file) {
+  const known = unique([project.root, project.mainReal, ...dirsBetween(cwd, project.root)].filter(Boolean)).map(dir => path.join(dir, '.claude/settings.json')).find(p => isSame(p, file))
+  if (known) return known
+  const real = realOf(file), inProject = [project.root, project.mainReal].filter(Boolean).some(dir => within(real, realOf(dir)))
+  return inProject && within(real, path.join(path.dirname(real), 'settings.json')) && path.basename(path.dirname(real)) === '.claude' ? real : null
+}
+
 // ---- Claude Code: a word for the folder name, in the settings of the user or in the project's own that are not shared ----
 function planClaude(c) {
-  const { action, scope, folder, project, refuse, show } = c, layers = claudeLayers(c.where)
+  const { action, scope, folder, refuse, show } = c, layers = claudeLayers(c.where)
   const file = scope === 'user' ? path.join(claudeConfigDir(c.home), 'settings.json') : path.join(c.project.root, '.claude/settings.local.json')
   if (folder === '__proto__') refuse(file, 'cannot hold this folder name: Claude Code passes over it')
-  if (scope === 'repo') { // a link is followed when it is written, and what others share must not change through it
-    const shared = unique([project.root, project.mainReal, ...dirsBetween(c.cwd, project.root)].filter(Boolean)).map(dir => path.join(dir, '.claude/settings.json')).find(p => isSame(p, file))
+  if (scope === 'repo') {
+    const shared = sharedAs(c, file)
     if (shared) refuse(file, `is the same file as ${show(shared)}, which everyone in this project shares. Please make it a file of its own first`)
   }
   const layer = layers.find(l => scope === 'user' ? l.kind === 'user' : l.kind !== 'user' && l.file === file)
@@ -164,11 +172,16 @@ function rulesFor(c) {
 }
 /** Would a rule that stays turn the skill off again, if it came back? Without asking Codex. */
 function staysOff(c, rest, mds) {
-  const rules = codexRules(rest).map(b => b.split('\n')).filter(l => tomlBool(l, 'enabled') === false), names = mds.flatMap(md => [path.basename(path.dirname(md)), /^name:\s*["']?(.*?)["']?\s*$/m.exec(headOf(md))?.[1]])
+  const rules = codexRules(rest).map(b => b.split('\n')).filter(l => tomlBool(l, 'enabled') === false), names = c.of('codex').filter(p => mds.includes(mdOf(p))).flatMap(p => [path.basename(path.dirname(mdOf(p))), /^name:\s*["']?(.*?)["']?\s*$/m.exec(headOf(p))?.[1]])
   const inline = /^\s*(skills\s*\.\s*)?config\s*=/m.test(rest) && mds.some(md => rest.includes(JSON.stringify(md)) || rest.includes(`'${md}'`))
   return inline || rules.some(l => { const p = tomlGet(l, 'path'), name = tomlGet(l, 'name'); return typeof p === 'string' && p.startsWith('~') ? mds.includes(realOf(path.join(c.home, p.slice(1)))) : name !== null && names.includes(name) })
 }
-const headOf = file => { try { return isFile(file) ? fs.readFileSync(file, 'utf8').slice(0, 4096) : '' } catch { return '' } }
+/** The first lines of a SKILL.md. It can be a link to a file with passwords, and that is not opened. */
+function headOf(p) {
+  const file = mdOf(p)
+  if ([path.join(p.entry, 'SKILL.md'), file].some(isBlockedCredentialFile)) return ''
+  try { return isFile(file) ? fs.readFileSync(file, 'utf8').slice(0, 4096) : '' } catch { return '' }
+}
 
 function deleteRules(c) {
   const { refuse, show } = c, { file, text, mds, rest, blocks, shared } = rulesFor(c), changes = blocks.map(block => ({ via: 'codex-rule', file, block })), notes = []
@@ -194,11 +207,11 @@ function deleteRules(c) {
 function deleteOverride(c, twins) {
   const { scope, folder, project, show } = c, file = scope === 'user' ? path.join(claudeConfigDir(c.home), 'settings.json') : path.join(project.root, '.claude/settings.local.json')
   const others = claudeLayers(c.where).filter(l => !isSame(l.file, file) && l.file !== file && Object.hasOwn(l.overrides, folder) && l.overrides[folder] === 'off').map(l => ({ kind: 'setting-stays', file: show(l.file) }))
-  const { status, why, overrides } = readOverrides(file), sharedFile = path.join(project.root, '.claude/settings.json')
+  const { status, why, overrides } = readOverrides(file), shared = scope === 'repo' ? sharedAs(c, file) : null
   if (status === 'ignored') return { changes: [], notes: [{ kind: 'setting-unread', file: show(file), why }] }
   if (folder === '__proto__' || !Object.hasOwn(overrides, folder)) return { changes: [], notes: twins.length ? [] : others }
   if (twins.length) return { changes: [], notes: overrides[folder] === 'off' ? [{ kind: 'setting-kept', file: show(file) }] : [] }
-  if (scope === 'repo' && isSame(file, sharedFile)) return { changes: [], notes: [{ kind: 'setting-stays', file: show(sharedFile) }] }
+  if (shared) return { changes: [], notes: overrides[folder] === 'off' ? [{ kind: 'setting-stays', file: show(shared) }] : [] }
   const change = { via: 'json', file, path: ['skillOverrides', folder], before: overrides[folder], after: undefined }, wrong = refusalOf(change)
   if (wrong) throw new Refusal(file, wrong)
   return { changes: [change], notes: [...others, ...privateNote(c, file)] }
@@ -206,11 +219,14 @@ function deleteOverride(c, twins) {
 /** Skills with this name in the other folders that Git has checked out from the same project. */
 function inOtherWorktrees({ project, folder }) {
   const main = project.mainReal, here = realOf(project.root)
-  const roots = [main, ...listOf(path.join(main, '.git/worktrees')).flatMap(name => { try { return path.dirname(fs.readFileSync(path.join(main, '.git/worktrees', name, 'gitdir'), 'utf8').trim()) } catch { return [] } })]
+  const roots = [main, ...listOf(path.join(main, '.git/worktrees')).flatMap(name => { const file = path.join(main, '.git/worktrees', name, 'gitdir'); try { return isFile(file) ? path.dirname(fs.readFileSync(file, 'utf8').trim()) : [] } catch { return [] } })]
   return unique(roots.map(realOf)).filter(dir => dir !== here).map(dir => path.join(dir, '.claude/skills', folder)).filter(p => isFile(path.join(p, 'SKILL.md')))
 }
 function planDelete(c, agents) {
   const { scope, folder, project, places, show, refuse } = c, { chosen, targets } = targetsOf(c, agents), notes = [], goes = new Set(chosen.map(p => `${p.agent}:${p.entry}`)), root = backupRootOf(c.home)
+  // What is reached through a link above it is not a copy of ours: moving it would take it away from wherever that leads.
+  const away = targets.find(t => !isOwnRoot(path.dirname(t.entry), c.where))
+  if (away) refuse(away.entry, `is really ${show(away.at)}, because a folder above it is a link that leads out of the skill folders. Deleting it would take away the original. You can turn it off instead`, { turnOff: true })
   const changes = targets.map(({ entry }) => {
     try { return { via: 'tree', from: entry, identity: identityOf(entry) } } catch (err) { if (!err.code) throw err; return refuse(entry, 'cannot be read completely, so it cannot be moved safely') }
   })
@@ -220,7 +236,7 @@ function planDelete(c, agents) {
   const users = usersOf(targets.map(t => t.at), c.where), hurt = users.filter(p => p.scope !== 'other' && !goes.has(`${p.agent}:${p.entry}`))
   if (hurt.length) {
     const breaks = unique(hurt.map(p => `${show(p.entry)} (${NAMES[p.agent]})`))
-    refuse(targets[0].entry, `cannot be deleted alone, because this would stop working: ${breaks.join(', ')}. You can turn it off instead`, { breaks })
+    refuse(targets[0].entry, `cannot be deleted alone, because this would stop working: ${breaks.join(', ')}. You can turn it off instead`, { turnOff: true, breaks })
   }
   for (const change of changes) { const why = refusalOf(change, { homeDir: c.home }); if (why) throw new Refusal(change.from, why) }
 

@@ -416,6 +416,48 @@ test('nested, otheragents: what goes with it and what will lead nowhere is said'
   assert.deepEqual(noteOf(deletes(l, () => {}, 'beta'), 'breaks').places, dirs.map((d, i) => ({ agent: ['pi', 'cursor', 'opencode', 'antigravity'][i], path: `~/${d}/beta` })))
   assert.deepEqual(noteOf(DEL(l, 'rskill', REPO), 'breaks').places.map(p => p.agent), ['pi'])
 })
+test('dot: a skills folder that is really somewhere else, as in dotfiles, is not taken from there', t => {
+  const cases = [ // what becomes a link, where it leads, and the skill
+    ['repo/sub/.claude/skills', 'home/dotfiles/skills', 'b', { ...CC, ...REPO, cwd: 'repo/sub' }], ['repo/.claude', 'home/dotfiles/claude', 'b', { ...CC, ...REPO }, 'skills'],
+    ['home/.claude/skills', 'home/dotfiles/skills', 'b', CC], ['home/.claude', 'home/dotfiles/claude', 'b', CC, 'skills'], ['home/.agents', 'home/dotfiles/agents', 'b', CX, 'skills'], ['home/.codex/skills', 'other/skills', 'b', {}],
+  ]
+  for (const [at, to, folder, more, below = ''] of cases) {
+    const l = lab(t); fs.rmSync(l.at(at), { recursive: true, force: true }); l.skill(path.join(to, below, folder)); l.link(l.at(to), at)
+    if (more.cwd) fs.mkdirSync(l.at(more.cwd), { recursive: true })
+    const p = l.refused(path.join(at, below, folder), /is really .*You can turn it off instead/, 'delete', folder, more), real = l.at(to, below, folder)
+    assert.equal(p.turnOff, true); assert.ok(p.why.includes(real.startsWith(l.home) ? real.replace(l.home, '~') : real), p.why); assert.ok(fs.existsSync(path.join(real, 'SKILL.md')))
+  }
+})
+test('a home folder and a project that are reached through a link are no reason to refuse', t => {
+  const l = lab(t); l.link(l.at('home'), 'h'); l.link(l.at('repo'), 'r')
+  for (const more of [CC, { ...CC, ...REPO }]) { const p = planSkill({ action: 'delete', scope: 'user', who: 'both', folder: more.scope ? 'rskill' : 'solo', ...more }, { home: l.at('h'), cwd: l.at('r') }); assert.equal(p.ok, true, p.why) }
+  const both = lab(t); fs.rmSync(both.at('home/.agents/skills'), { recursive: true }); both.link('../.codex/skills', 'home/.agents/skills')
+  deletes(both, () => assert.deepEqual(there(both, 'home/.codex/skills/cxonly'), [false]), 'cxonly', CX)
+})
+test('shared: settings that are really the shared ones of the project, at any level, are not changed', t => {
+  for (const at of ['repo/.claude/settings.json', 'repo/sub/.claude/settings.json', 'repo/elsewhere/.claude/settings.json']) for (const hard of [false, true]) {
+    if (hard && at.includes('elsewhere')) continue // nothing leads there from here
+    const l = lab(t); l.write(at, over({ rskill: 'off' })); fs.mkdirSync(l.at('repo/sub'), { recursive: true }); fs.rmSync(l.at(LOCAL), { force: true })
+    if (hard) fs.linkSync(l.at(at), l.at(LOCAL)); else l.link(l.at(at), LOCAL)
+    const was = l.read(at), more = { ...CC, ...REPO, cwd: 'repo/sub' }
+    const p = deletes(l, () => assert.equal(l.read(at), was), 'rskill', more)
+    assert.deepEqual([names(l, p), noteOf(p, 'setting-stays').file], [['tree repo/.claude/skills/rskill'], l.at(at)])
+    l.refused(LOCAL, /everyone in this project shares/, 'on', 'rskill', more)
+  }
+})
+test('credential: a SKILL.md that is really a file with passwords is not opened for its name', t => {
+  const l = lab(t), reads = []; l.write('home/.env', 'name: dummy\n'); l.write(CONFIG, '[[skills.config]]\nname = "dummy"\nenabled = false\n')
+  l.link(l.at('home/.env'), 'home/.agents/skills/direct/SKILL.md'); l.link('.env', 'home/hop'); l.link(l.at('home/hop'), 'home/.agents/skills/hops/SKILL.md')
+  l.write('home/plain', 'name: dummy\n'); l.link(l.at('home/plain'), 'home/w/.env'); l.link(l.at('home/w/.env'), 'home/.agents/skills/through/SKILL.md')
+  for (const name of ['readFileSync', 'openSync']) { const old = fs[name]; t.mock.method(fs, name, (p, ...a) => { reads.push(String(p)); return old.call(fs, p, ...a) }) }
+  for (const folder of ['direct', 'hops', 'through']) { const p = DEL(l, folder, CX); assert.equal(p.ok, true, p.why) }
+  assert.ok(reads.includes(l.at(CONFIG))); assert.deepEqual(reads.filter(p => /\.env$|hop$|plain$|SKILL\.md$/.test(p)), [])
+})
+test('fifo: a worktree record that is a named pipe does not stop the plan', { skip: process.platform === 'win32' }, t => {
+  const l = lab(t); fs.mkdirSync(l.at('repo/.git/worktrees/w'), { recursive: true }); execFileSync('mkfifo', [l.at('repo/.git/worktrees/w/gitdir')])
+  const code = `import(${JSON.stringify(new URL('../src/skill-plan.mjs', import.meta.url).href)}).then(m => console.log(m.planSkill({ action: 'delete', scope: 'repo', who: 'claude-code', folder: 'rskill' }, { home: ${JSON.stringify(l.home)}, cwd: ${JSON.stringify(l.at('repo'))} }).ok))`
+  assert.equal(execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 10000 }).trim(), 'true')
+})
 test('case: only the folder that is spelled like this goes', t => {
   const l = lab(t); l.skill('home/.agents/skills/X-Case'); l.skill('home/.claude/skills/x-case')
   const p = deletes(l, () => assert.deepEqual(fs.readdirSync(l.at('home/.agents/skills')).includes('X-Case'), true), 'x-case')

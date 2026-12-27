@@ -434,6 +434,8 @@ Object.assign(DELETED, {
   nested: { folder: 'x-pack', ...CC, note: 'inside', set: l => { homeSkill(l, '.claude/skills/x-pack'); homeSkill(l, '.claude/skills/x-pack/deep/x-inner') } },
   parentlink: { set: parentlink },
   'parentlink-codex': { ...CX, no: NO, set: parentlink },
+  dotfiles: { folder: 'b', ...CC, ...IN_REPO, no: /is really .*You can turn it off instead/, set: l => { homeSkill(l, 'dot/skills/b'); const cwd = path.join(l.repo, 'sub'); link(path.join(l.home, 'dot/skills'), path.join(cwd, '.claude/skills')); return { cwd } } },
+  'shared-link': { folder: 'rskill', ...CC, ...IN_REPO, note: 'setting-stays', set: l => { const cwd = path.join(l.repo, 'sub'), file = path.join(cwd, '.claude/settings.json'); settings(file, { rskill: 'off' }); link(file, l.local); return { cwd } } },
   'codexcopy-delete': { set: l => homeSkill(l, '.codex/skills/alpha') },
   codexlink: { folder: 'cxonly', set: SHAPES.codexlink },
   'codexlink-codex': { folder: 'cxonly', ...CX, no: NO, set: SHAPES.codexlink },
