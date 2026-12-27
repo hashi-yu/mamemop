@@ -79,10 +79,11 @@ export const LABEL = {
   all: 'All',
   look: 'Worth a look', aiTools: 'AI tools', keySettings: 'Key settings',
   on: 'On', off: 'Off', notUsed: 'Not used', none: 'None',
-  onIn: name => `On in ${name}`, offIn: name => `Off in ${name}`, notIn: name => `Not in ${name}`,
+  onIn: name => `On in ${name}`, offIn: name => `Off in ${name}`, unsureIn: name => `Could not check in ${name}`, notIn: name => `Not in ${name}`,
   inFile: name => `In ${name}`,
   toDo: 'What you can do', howTo: 'How to set it up',
   similar: 'Similar in your other tools', added: 'Added to your AI tools', folders: 'Folders', remembered: 'Deleted folders it remembers',
+  builtIn: ['Built-in and plugin skills', 'are not listed here'],
   noName: '(no name)',
   empty: 'Nothing here',
   crashed: 'mamemop crashed (terminal restored):',
@@ -347,7 +348,17 @@ export const VALUE = {
   filesChanged: n => (n == null ? 'could not check' : n ? plural(n, 'file') : 'None'),
   counts: parts => parts.map(([n, one, many]) => plural(n, one, many)).join(', '),
 }
-export const SKILL = { notLinked: 'It is in ~/.agents/skills/, where Claude Code does not look.' }
+export const SKILL = {
+  notLinked: 'It is in ~/.agents/skills/, where Claude Code does not look.',
+  offBy: (tool, file, main) => `Turned off for ${tool} by ${main ? '.claude/settings.local.json in the main checkout' : file}.`,
+  here: (project, on, file, main) => `${project}: ${on ? 'on' : 'off'} for Claude Code${file ? `, set by ${main ? '.claude/settings.local.json in the main checkout' : file}` : ''}.`,
+  'name-only': 'Claude Code tells the AI only its name.',
+  'user-invocable-only': 'In Claude Code it starts only when you ask.',
+  ignored: (file, why) => `Claude Code is not using ${file}: ${why}.`,
+  unconfirmed: why => `Read from the Codex settings, not confirmed by Codex: ${why}.`,
+  relative: file => `A skill rule in ${file} has a relative path, so it is not known whether this is on.`,
+  refused: 'It is in a skills folder of Codex, but Codex does not list it.',
+}
 
 export const PREVIEW = {
   position: (i, n) => `Line ${i} of ${n}`,

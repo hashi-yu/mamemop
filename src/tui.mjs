@@ -169,7 +169,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (!here()) return s
     const own = list => list.filter(x => x.scope === 'repo')
     // Inside a project a tool sees its global links and the project's own. Tools were asked outside of it, so what they answered does not count here.
-    const skills = s.skills.filter(k => k.inProject).map(k => ({ ...k, linked: Object.fromEntries(s.agents.map(a => [a.id, k.linked[a.id] || k.inProject.linked[a.id]])), disabledIn: k.inProject.disabledIn, loaded: {} }))
+    const skills = s.skills.filter(k => k.inProject).map(k => ({ ...k, linked: Object.fromEntries(s.agents.map(a => [a.id, k.linked[a.id] || k.inProject.linked[a.id]])), disabledIn: k.inProject.disabledIn, states: k.inProject.states, loaded: {} }))
     return { ...s, skills, missingClaudeSkills: [], hooks: own(s.hooks), plugins: own(s.plugins), mcp: own(s.mcp), configFiles: own(s.configFiles), brokenLinks: own(s.brokenLinks), secretKeys: own(s.secretKeys), deadProjects: [],
       apps: s.apps.map(a => ({ ...a, wrote: a.wrote.filter(h => h.scope === 'repo') })).filter(a => a.wrote.length), worktrees: s.worktrees.filter(w => w.isCurrentRepo) }
   })
@@ -226,16 +226,36 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   }
 
   // ── Skills ── A tool has a skill (on), has it turned off, or does not have it.
-  const isOff = (k, t) => !!k.disabledIn[t], isOn = (k, t) => !isOff(k, t) && !!(k.linked[t] || k.loaded[t])
+  const isOff = (k, t) => !!k.disabledIn[t], isUnsure = (k, t) => k.states[t]?.value === 'unknown' && !!k.linked[t], isOn = (k, t) => !isOff(k, t) && !isUnsure(k, t) && !!(k.linked[t] || k.loaded[t])
+  /** What decided on or off, and what could not be used or asked. */
+  function stateNotes(k, tab) {
+    const S = T.SKILL, out = [], at = tab === 'all' ? tools() : [tab], inMain = file => state.skillFacts.layers.some(l => l.file === file && l.kind === 'main-local')
+    for (const t of at) {
+      const st = k.states[t]
+      if (st?.value === 'off') out.push(S.offBy(agentName(t), st.by, inMain(st.by)))
+      if (t === 'codex' && st) {
+        if (isUnsure(k, t)) out.push(S.relative(st.by))
+        else if (st.value === 'unknown') out.push(S.refused)
+        else if (state.codexUnconfirmed) out.push(S.unconfirmed(state.codexUnconfirmed))
+      } else if (st && Object.hasOwn(S, st.value)) out.push(S[st.value])
+    }
+    if (at.includes('claude-code') && k.states['claude-code']) {
+      const now = k.states['claude-code'], there = k.statesHere['claude-code']
+      if (!here() && there && there.value !== now.value) out.push(S.here(T.SCOPE.fact(state.project), there.value !== 'off', there.by, inMain(there.by)))
+      for (const f of state.ignoredSettings) if (f.own || here() || k.scope === 'repo') out.push(S.ignored(f.file, f.why))
+    }
+    return out.map(text => ({ text, quiet: true }))
+  }
   const skillBadges = k => tools().flatMap(t => isOn(k, t) ? [{ tool: t }] : isOff(k, t) ? [{ tool: t, off: true }] : [])
   function skillRow(k, tab, facts, more = {}) {
     const V = T.VALUE, F = T.FACT, id = 'skill:' + k.path, size = measuredItem('skill', k.path), own = here() ? false : k.scope === 'repo'
-    const from = V.origin[k.source.kind]?.(k.source.ref), at = tab === 'all' ? tools() : [tab], state = at.some(t => isOn(k, t)) ? 'on' : at.some(t => isOff(k, t)) ? 'off' : null
+    const from = V.origin[k.source.kind]?.(k.source.ref), at = tab === 'all' ? tools() : [tab], state = at.some(t => isOn(k, t)) ? 'on' : at.some(t => isOff(k, t)) ? 'off' : null, unsure = !state && at.some(t => isUnsure(k, t))
     return row(id, k.name, facts, { state, dim: state !== 'on', read: `file:${k.skillFile}`, find: k.description, ...more, view: () => [
       ...badges(skillBadges(k).sort((a, b) => (b.tool === tab) - (a.tool === tab))),
       ...(k.description ? [{ text: k.description, most: 4, description: true }] : []),
-      { facts: [[F.status, state ? T.TAG[state] : tab === 'all' ? T.TAG.notInAny : T.LABEL.notIn(agentName(tab))], [F.starts, k.mode !== 'user' ? V.auto : k.loaded.codex && isOn(k, 'codex') ? V.manualInCodex : V.manual], ...(k.uses ? [[F.used, V.times(k.uses, k.lastUsedAt)]] : []),
+      { facts: [[F.status, state ? T.TAG[state] : unsure ? T.SETTING.unchecked : tab === 'all' ? T.TAG.notInAny : T.LABEL.notIn(agentName(tab))], [F.starts, k.mode !== 'user' ? V.auto : k.loaded.codex && isOn(k, 'codex') ? V.manualInCodex : V.manual], ...(k.uses ? [[F.used, V.times(k.uses, k.lastUsedAt)]] : []),
         ...(size ? [[F.memory, T.diskSize(size.bytes)]] : []), ...(from ? [[F.source, from]] : []), ...scopeFact(own || here()), [F.where, k.path]] },
+      ...stateNotes(k, tab),
       ...(more.fix && fixFor(more.fix) ? [{ text: T.SKILL.notLinked, quiet: true }] : []),
       ...inside(`file:${k.skillFile}`),
     ] })
@@ -247,15 +267,15 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (tab === 'all') {
       const rows = s.skills.map(k => {
         const on = count(tools(), t => isOn(k, t)), off = tools().some(t => isOff(k, t))
-        return skillRow(k, tab, on ? T.TAG.tools(on) : off ? T.TAG.off : T.TAG.notInAny)
+        return skillRow(k, tab, on ? T.TAG.tools(on) : off ? T.TAG.off : tools().some(t => isUnsure(k, t)) ? T.SETTING.unchecked : T.TAG.notInAny)
       })
       return [...brokenSkills(tab), ...rows, ...tools().flatMap(t => extraRows(t, 'skills', tab))]
     }
     const used = k => tab === 'claude-code' && k.uses ? T.TAG.used(k.uses, k.lastUsedAt) : T.TAG.on
     const on = [...s.skills.filter(k => isOn(k, tab)).map(k => skillRow(k, tab, used(k))), ...extraRows(tab, 'skills', tab)]
-    const none = s.skills.filter(k => !isOn(k, tab) && !isOff(k, tab)).map(k => skillRow(k, tab, '', { fix: tab === 'claude-code' ? 'skill:' + k.path : undefined }))
+    const none = s.skills.filter(k => !isOn(k, tab) && !isOff(k, tab) && !isUnsure(k, tab)).map(k => skillRow(k, tab, '', { fix: tab === 'claude-code' ? 'skill:' + k.path : undefined }))
     if (!on.length && !s.skills.length) return brokenSkills(tab)
-    return grouped([['', brokenSkills(tab)], [L.onIn(name), on.length ? on : [SAY(L.none)]], [L.offIn(name), s.skills.filter(k => isOff(k, tab)).map(k => skillRow(k, tab, T.TAG.off))], [L.notIn(name), none]])
+    return grouped([['', brokenSkills(tab)], [L.onIn(name), on.length ? on : [SAY(L.none)]], [L.offIn(name), s.skills.filter(k => isOff(k, tab)).map(k => skillRow(k, tab, T.TAG.off))], [L.unsureIn(name), s.skills.filter(k => isUnsure(k, tab)).map(k => skillRow(k, tab, T.SETTING.unchecked))], [L.notIn(name), none], ['', tab === 'codex' && !here() ? L.builtIn.map(SAY) : []]])
   }
 
   // ── MCP servers, hooks, plugins and files: rows for one tool, or for every tool ──
@@ -504,7 +524,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     return { id, key: keyOf(id), name, count: String(items.length), mark: strongest(items), dim: false, list: true, ...more }
   }
   const looks = tab => itemsOf(page(tab, 'look').rows).length ? [listed(tab, 'look', T.LABEL.look)] : []
-  const pending = () => state.loading.codex ? T.LABEL.checkingCodex : state.loading.worktrees ? T.LABEL.checkingFolders : ''
+  const pending = () => state.loading.codex ? T.LABEL.checkingCodex : state.loading.worktrees ? T.LABEL.checkingFolders : state.loading.codexStates ? T.LABEL.checkingCodex : ''
 
   function firstKind() {
     const { keys, check } = totals(), F = T.FACT, scoping = here() ? T.SCOPE.short(state.project) : T.SCOPE.mac
@@ -1341,10 +1361,11 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     restored = true
     try { process.stdout.write((sent ? DELETE_IMAGES : '') + '\x1b[?1004l\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l') } catch {} // images belong to the alternate screen, so they go first
   }
-  function cleanup() { leaveScreen(); try { process.stdin.setRawMode(false) } catch {} }
+  function cleanup() { stopLoading(); leaveScreen(); try { process.stdin.setRawMode(false) } catch {} }
   function quit(code) {
     if (leaving) process.exit(code)
     leaving = true
+    stopLoading() // Codex may still be thinking
     leaveScreen()
     const until = Date.now() + LATE_MS
     ;(function wait() { due(PIECE_MS) && Date.now() < until ? setTimeout(wait, 5) : process.exit(code) })() // in raw mode, where nobody reads them

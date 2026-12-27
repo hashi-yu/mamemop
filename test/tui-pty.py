@@ -5,7 +5,7 @@ Two kinds of session, never mixed:
 - this Mac's own HOME, read under sandbox-exec with every write to HOME denied to the app and its children
 - a throwaway HOME full of made-up secrets, where every reachable screen is opened and no 6 characters of any
   secret may appear anywhere in the terminal's byte stream
-A fake `codex` that only logs its calls is first on PATH in every session, and every session has a private TMPDIR,
+A fake `codex` that logs its calls, and lists the skills it finds, is first on PATH in every session, and every session has a private TMPDIR,
 so the real Codex never starts and the real cache is never touched. Nothing is written next to this file.
 """
 import sys; sys.dont_write_bytecode = True
@@ -28,7 +28,7 @@ BANNED = [re.compile(p, re.I) for p in [r'\bleak', r'orphan', r'prunable', r'\bd
 TMP = os.path.realpath(tempfile.mkdtemp(prefix='mamemop-pty-'))
 OWNER = os.getpid()
 atexit.register(lambda: os.getpid() == OWNER and shutil.rmtree(TMP, ignore_errors=True))
-SHIM, CODEX_LOG, GREP_LOG = os.path.join(TMP, 'bin'), os.path.join(TMP, 'codex-calls.log'), os.path.join(TMP, 'grep-calls.log')
+SHIM, CODEX_LOG, GREP_LOG, LIST_LOG = os.path.join(TMP, 'bin'), os.path.join(TMP, 'codex-calls.log'), os.path.join(TMP, 'grep-calls.log'), os.path.join(TMP, 'codex-lists.log')
 # CI, TF_BUILD and TEAMCITY_VERSION: with these Node takes every terminal for one with many colours, also TERM=xterm
 CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR', 'COLORTERM', 'CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'TERM_PROGRAM', 'TMUX', 'STY', 'ZELLIJ', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR') and not k.startswith(('MAMEMOP_', 'GIT_'))}
 DARWIN = sys.platform == 'darwin'
@@ -53,7 +53,51 @@ def read(path):
 
 
 def codex_calls():
+    """How often Codex ran on its own folder (`codex debug prompt-input`), which only r may do."""
     return len(read(CODEX_LOG).splitlines())
+
+
+def codex_lists():
+    """The CODEX_HOME of every `codex app-server`, which mamemop asks once in the background which skills are on."""
+    return read(LIST_LOG).splitlines()
+
+
+# Answers skills/list the way Codex does: every skill it finds, by its real path, off when a rule in config.toml says so.
+FAKE_LIST = r'''
+const fs = require('fs'), path = require('path'), H = process.env.HOME, X = process.env.CODEX_HOME
+let config = ''
+try { config = fs.readFileSync(X + '/config.toml', 'utf8') } catch {}
+const real = p => { try { return fs.realpathSync(p) } catch { return p } }
+const rules = config.split('[[skills.config]]').slice(1).map(t => ({ name: /^name = "(.*)"$/m.exec(t)?.[1], path: real(/^path = "(.*)"$/m.exec(t)?.[1]), on: !/^enabled = false$/m.test(t) }))
+const list = (dir, scope) => { let names = []; try { names = fs.readdirSync(dir) } catch {} return names.flatMap(n => {
+  const file = path.join(dir, n, 'SKILL.md')
+  if (!fs.existsSync(file)) return []
+  const at = real(file), name = /^name: (.*)$/m.exec(fs.readFileSync(at, 'utf8'))?.[1] || n
+  return [{ name, path: at, scope, enabled: rules.findLast(r => r.name ? r.name === name : r.path === at)?.on ?? true }]
+}) }
+require('readline').createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line), say = result => console.log(JSON.stringify({ id: m.id, result }))
+  if (m.method === 'initialize') say({})
+  if (m.method === 'skills/list') { const [cwd] = m.params.cwds; say({ data: [{ cwd, errors: [], skills: [...list(H + '/.agents/skills', 'user'), ...list(X + '/skills', 'user'), ...list(cwd + '/.agents/skills', 'repo'), ...list(cwd + '/.codex/skills', 'repo')] }] }) }
+})
+'''
+
+
+def fake_codex(debug, listing=None):
+    """debug: what `codex debug prompt-input` does. listing: what `codex app-server` does, or the answer above."""
+    listing = listing or f'exec node "{write(os.path.join(TMP, "fake-list.cjs"), FAKE_LIST)}"'
+    write(os.path.join(SHIM, 'codex'), f'#!/bin/sh\nif [ "$1" = app-server ]; then echo "$CODEX_HOME" >> "{LIST_LOG}"; {listing}; fi\necho "$@" >> "{CODEX_LOG}"\n{debug}\n', 0o755)
+
+
+CODEX_LOADS = "echo '- manual-0: x (file: r0/a) '\necho '- manual-1: x (file: r0/b) '"
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
 # ───────────────────────── terminal simulator (its width rules come from unicodedata, not from the app) ─────────────────────────
@@ -1780,14 +1824,36 @@ def linked_skills(cols, rows):
     for n in ('demo', 'auto-one'):
         os.symlink(f'../../../../.agents/skills/{n}', os.path.join(app, '.claude/skills', n))
     settings = os.path.join(app, '.claude/settings.json')
-    write(settings, json.dumps({**json.loads(read(settings)), 'skillOverrides': {'auto-one': False}}))
+    write(settings, json.dumps({**json.loads(read(settings)), 'skillOverrides': {'auto-one': 'off'}}))
     with session() as a:
         a.ready(); got, _ = groups(a, 'claude-code')
         ok('links and settings of one project leave the global lists alone', 'auto-one' in got['on'] and got['off'] == ['manual-2'] and 'demo' in got['not'], got)
         a.home().key(b'p'); got, _ = groups(a, 'claude-code')
         ok('in the project, a linked skill is on, and one it turns off is off', got == {'on': ['app-skill', 'demo'], 'off': ['auto-one'], 'not': []}, got)
         a.key(LEFT); ok('and its first page counts the same', a.rows()['cap:claude-code/skills'][1] == '3', a.text())
+        a.open('cap:claude-code/skills').goto_first().goto('skill:~/.agents/skills/auto-one'); snapshot(a, 'linked-off-here')
+        ok('with the file that decides', a.says('Turned off for Claude Code by ~/projects/app/.claude/settings.json.'), a.pane())
+        a.home().key(b'p').tab('claude-code').open('cap:claude-code/skills').goto('skill:~/.agents/skills/auto-one'); ok('and for all of this Mac it says that this project differs', a.says('This project (app): off for Claude Code, set by ~/projects/app/.claude/settings.json.'), a.pane())
         a.finish(); out.update(a.verdicts(tag + ', linked into a project'))
+
+    # one value that Claude Code does not know, and it does not use the file at all
+    write(settings, json.dumps({**json.loads(read(settings)), 'skillOverrides': {'auto-one': False, 'demo': 'off'}}))
+    with session() as a:
+        a.ready().key(b'p'); got, _ = groups(a, 'claude-code')
+        ok('a settings file with a value of false turns nothing off', got == {'on': ['app-skill', 'auto-one', 'demo'], 'off': [], 'not': []}, got)
+        a.goto_first().goto('skill:~/.agents/skills/auto-one'); snapshot(a, 'linked-ignored-file')
+        ok('and the page says which file is not used, and why', a.says('Claude Code is not using ~/projects/app/.claude/settings.json: skillOverrides has a value for "auto-one" that is not on, off, name-only, user-invocable-only.'), a.pane())
+        a.finish(); out.update(a.verdicts(tag + ', a file that is not used'))
+
+    # in a worktree, the local settings of the main checkout win
+    main, tree = os.path.join(home, 'projects/shop'), os.path.join(home, 'projects/shop-tree')
+    write(os.path.join(main, '.git/worktrees/shop-tree/commondir'), '../..\n'); write(os.path.join(tree, '.git'), f'gitdir: {main}/.git/worktrees/shop-tree\n')
+    write(os.path.join(tree, '.claude/skills/till/SKILL.md'), '---\nname: till\ndescription: Count the till.\n---\nBody.\n')
+    write(os.path.join(main, '.claude/settings.local.json'), '{"skillOverrides": {"till": "off"}}'); write(os.path.join(tree, '.claude/settings.local.json'), '{"skillOverrides": {"till": "on"}}')
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=tree) as a:
+        a.ready().key(b'p'); got, _ = groups(a, 'claude-code'); a.goto_first().goto('skill:~/projects/shop-tree/.claude/skills/till'); snapshot(a, 'linked-main-checkout')
+        ok('in a worktree, the main checkout decides, and the page says so', got == {'on': [], 'off': ['till'], 'not': []} and a.says('Turned off for Claude Code by .claude/settings.local.json in the main checkout.'), (got, a.pane()))
+        a.finish(); out.update(a.verdicts(tag + ', worktree'))
     return out, {}, {}
 
 
@@ -2882,7 +2948,13 @@ def invariants_check():
     out['nothing ever searched files with grep'] = not read(GREP_LOG)
     calls = codex_calls()
     expected = EXPECTED_CODEX_CALLS
-    out[f'codex was never started by any launch or walk ({calls} calls' + (f', {expected} from the explicit r-refresh test' if expected else '') + ')'] = calls == expected
+    out[f'codex never ran on its own folder by any launch or walk ({calls} calls' + (f', {expected} from the explicit r-refresh test' if expected else '') + ')'] = calls == expected
+    lists = codex_lists()
+    out[f'codex app-server only ever ran on a copy of the settings, a new one each time ({len(lists)} calls)'] = all(os.path.basename(p).startswith('mamemop-codex-') and p.startswith(TMP) for p in lists) and len(set(lists)) == len(lists)
+    end = time.perf_counter() + 5
+    while any(map(os.path.exists, lists)) and time.perf_counter() < end:
+        time.sleep(0.05)
+    out['and none of these copies is left'] = not any(map(os.path.exists, lists))
     if DARWIN:
         probe = subprocess.run(['sandbox-exec', '-p', SANDBOX, 'touch', os.path.join(HOME, '.mamemop-write-probe')], capture_output=True)
         out['the sandbox around every session on this Mac really denies writes to HOME'] = probe.returncode != 0 and not os.path.exists(os.path.join(HOME, '.mamemop-write-probe'))
@@ -2937,25 +3009,57 @@ def codex_only_on_r(check):
     cache, loaded = os.path.join(tmp, 'mamemop-cache/codex-native.json'), 'Codex loads it in every chat'
     session = lambda: App(*MIN_SIZE, home=home, tmpdir=tmp, secrets=secrets)
     n0, manual = codex_calls(), ['cat:skills', 'skill:~/.agents/skills/manual-0']
+    lists = len(codex_lists())
     see = lambda a: a.home().open('cat:skills').goto('skill:~/.agents/skills/manual-0').pane()
     with session() as a:
-        a.ready(); t = see(a); check('a cached Codex answer is shown without starting codex', loaded in t and codex_calls() == n0, t); a.finish()
+        a.ready(); t = see(a); check('a cached Codex answer is shown without running codex on its own folder', loaded in t and codex_calls() == n0, t)
+        check('codex app-server is asked once, on a copy', len(codex_lists()) == lists + 1, codex_lists()[lists:]); a.finish()
     old = time.time() - 25 * 3600
     os.utime(cache, (old, old))
     with session() as a:
-        a.ready(); t = see(a); check('an answer older than 24 hours is not used, and codex is still not started', loaded not in t and 'only when you ask' in t and codex_calls() == n0, t)
+        a.ready(); t = see(a); check('an answer older than 24 hours is not used, and codex still does not run on its own folder', loaded not in t and 'only when you ask' in t and codex_calls() == n0, t)
         a.key(b'r'); a.wait(lambda: a.st['ready'], what='refresh'); a.check_frame()
-        check('r starts codex exactly once, keeps the page and the row, and its answer is there', codex_calls() == n0 + 1 and a.st['page'] == 'all:skills' and a.st['sel'] == manual[1] and loaded in a.pane(), a.text())
+        check('r runs codex on its own folder exactly once, asks again which skills are on, keeps the page and the row, and its answer is there', codex_calls() == n0 + 1 and len(codex_lists()) == lists + 3 and a.st['page'] == 'all:skills' and a.st['sel'] == manual[1] and loaded in a.pane(), a.text())
         a.home().open('cat:memory', 'memory:codex'); check('Chat Memory counts the skills Codex named', 'skill:~/.agents/skills/manual-0' in a.all_rows(), a.text())
         a.home().open('cat:files', 'file:~/.codex/config.toml').key(b'r'); a.wait(lambda: a.st['ready'], what='refresh'); check('r inside a file reads it again, and it stays open', a.st['mode'] == 'reader' and codex_calls() == n0 + 2, a.st['page'])
         a.finish(); check('r with secrets around: 0 characters leaked, and the look holds', not leaked(secrets, a.raw) and not a.bad, a.bad)
     saved = json.loads(read(cache))
     check('r saves the parsed answer in TMPDIR', saved['skills'] == ['manual-0', 'manual-1'] and time.time() * 1000 - saved['checkedAt'] < 60000)
-    write(os.path.join(SHIM, 'codex'), f'#!/bin/sh\necho "$@" >> "{CODEX_LOG}"\nexit 1\n', 0o755)
+    fake_codex('exit 1', 'exit 1')
     with session() as a:
         a.ready().key(b'r').wait(lambda: a.st['ready'], what='refresh')
         check('a failing codex is reported and the last answer is kept', 'Codex could not be checked.' in a.text() and read(cache) == json.dumps(saved, separators=(',', ':')), a.text())
+        a.home().tab('codex').open('cap:codex/skills').goto_first().goto('skill:~/.agents/skills/auto-one'); check('and what is on or off is not said to come from Codex', a.says('Read from the Codex settings, not confirmed by Codex: Codex stopped early.'), a.pane())
         a.finish()
+
+    # a Codex that never answers: the first frame, the keys and q do not wait for it
+    config, was = os.path.join(home, '.codex/config.toml'), read(os.path.join(home, '.codex/config.toml')); pid = os.path.join(TMP, 'hang.pid')
+    fake_codex('exit 1', f'trap "" TERM INT HUP; echo $$ > "{pid}"; while :; do sleep 0.2; done')
+    with session() as a:
+        a.wait(); first = a.first_ms; a.wait(lambda: read(pid), what='codex to hang')
+        f = None
+        while f != a.st['f']:  # the frames of the other background work come first
+            f, end = a.st['f'], time.perf_counter() + 0.4
+            while time.perf_counter() < end:
+                a.pump(0.02)
+        a.home().open('cat:skills'); slow = max(a.lat[-2:])
+        check(f'while Codex hangs, the first frame ({first:.0f} ms) and the keys ({slow:.0f} ms) do not wait', first < 500 and slow < 200 and not a.st['ready'], (first, slow))
+        t = time.perf_counter(); code = a.finish(); took = time.perf_counter() - t
+        end = time.perf_counter() + 3
+        while time.perf_counter() < end and (os.path.exists(codex_lists()[-1]) or alive(int(read(pid)))):
+            time.sleep(0.02)
+        check(f'q still quits at once ({took * 1000:.0f} ms), and neither Codex nor the copy is left', code == 0 and took < 1 and not os.path.exists(codex_lists()[-1]) and not alive(int(read(pid))), (code, took))
+    fake_codex(CODEX_LOADS)
+
+    write(config, was + f'[[skills.config]]\npath = "{home}/.agents/skills/auto-one/SKILL.md"\nenabled = false\n')
+    with session() as a:
+        a.ready().tab('codex').open('cap:codex/skills'); check('a skill that Codex has off is off', a.all_rows(a.states_)['skill:~/.agents/skills/auto-one'] == 'off' and a.goto_first().goto('skill:~/.agents/skills/auto-one').says('Turned off for Codex by ~/.codex/config.toml.'), a.text())
+        check('and the skills that come with Codex are said to be missing here', a.says('Built-in and plugin skills') and a.says('are not listed here'), a.text()); a.finish()
+    n1 = len(codex_lists()); write(config, was + '[[skills.config]]\npath = "../.agents/skills/auto-one/SKILL.md"\nenabled = false\n')
+    with session() as a:
+        a.ready().tab('codex').open('cap:codex/skills').goto('skill:~/.agents/skills/auto-one'); check('with a relative rule nothing is called on or off, and Codex is not asked', a.says('Could not check in Codex') and a.says('has a relative path, so it is not known whether this is on.') and set(a.all_rows(a.states_).values()) == {None} and len(codex_lists()) == n1, a.text())
+        a.finish(); check('the look holds', not a.bad and not banned(a), a.bad or banned(a))
+    write(config, was)
     EXPECTED_CODEX_CALLS += codex_calls() - n0
 
 
@@ -3003,11 +3107,11 @@ SCENARIO_DOCS = {
     'nothing_lost': 'fixed 110x24 (ignores --size): warnings, facts and what you can do are whole for every item',
     'redaction_smoke': '110x30 and 160x45 (--size picks one): fast mock-HOME redaction and navigation (used by --smoke)',
     'config_roots': '110x30 and 160x45 (--size picks one): custom CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR paths, credential exclusion and navigation (used by --smoke)',
-    'invariants': 'no PTY: credentials loaded, no grep, Codex never started, sandbox denies HOME writes',
+    'invariants': 'no PTY: credentials loaded, no grep, Codex only on a copy of its settings, sandbox denies HOME writes',
     'copy_checks': 'no PTY: copy, source and personal-path hygiene checks',
     'non_tty': 'no PTY: non-TTY guard and tui --help checks',
     'bare_status': 'size-independent 110x24 PTY: bare mamemop prints status without terminal modes',
-    'codex_only_on_r': 'size-independent 110x24 PTY: Codex refresh via r and cache handling',
+    'codex_only_on_r': 'size-independent 110x24 PTY: Codex refresh via r, cache handling, and which skills are on in Codex',
     'repo_unchanged': 'no PTY: no new files created in the repository',
 }
 
@@ -3388,7 +3492,7 @@ if __name__ == '__main__':
     if not any(selected(t, g, ARGS) for g in GROUPS for t in g['tasks']):
         print('error: no scenarios selected by the given filters', file=sys.stderr)
         sys.exit(2)
-    write(os.path.join(SHIM, 'codex'), f'#!/bin/sh\necho "$@" >> "{CODEX_LOG}"\n' + "echo '- manual-0: x (file: r0/a) '\necho '- manual-1: x (file: r0/b) '\n", 0o755)
+    fake_codex(CODEX_LOADS)
     write(os.path.join(SHIM, 'grep'), f'#!/bin/sh\necho "$@" >> "{GREP_LOG}"\nexec /usr/bin/grep "$@"\n', 0o755)
     REAL = real_secrets()
     REAL_TMP = os.path.join(TMP, 'real')
