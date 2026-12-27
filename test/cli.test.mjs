@@ -37,6 +37,7 @@ test('--help mentions --version, and where --theme and --icons are explained', (
   const tui = run('tui', '--help').stdout
   assert.match(tui, /--theme/)
   assert.match(tui, /--icons/)
+  assert.match(tui, /\$XDG_CONFIG_HOME\/mamemop\/theme when XDG_CONFIG_HOME is an absolute path/)
 })
 
 test('help states config-dir env vars are read-only scope on top-level, clean, fix and backup', () => {
@@ -44,7 +45,7 @@ test('help states config-dir env vars are read-only scope on top-level, clean, f
     const { status, stdout, stderr } = run(...args)
     assert.equal(status, 0, `${args.join(' ')}: ${stderr}`)
     assert.match(stdout, /CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR are respected for read-only inspection and credential protection/)
-    assert.match(stdout, /clean, fix and backup always stay under the default \$HOME\./)
+    assert.match(stdout, /clean, fix and backup ignore them and use the default ~\/\.claude, ~\/\.codex and ~\/\.pi\/agent folders\./)
   }
 })
 

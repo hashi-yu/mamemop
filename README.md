@@ -65,7 +65,7 @@ node mamemop/mamemop.mjs
 
 **Repos in other folders:** set `MAMEMOP_REPO_ROOTS="$HOME/clients:/path/to/repos"`.
 
-**Moved config folders:** `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` are respected for reading and credential protection; write commands (`clean`, `fix`, `backup`) always stay under the default `$HOME`.
+**Moved config folders:** `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` are respected for reading and credential protection; write commands (`clean`, `fix`, `backup`) ignore them and use the default `~/.claude`, `~/.codex` and `~/.pi/agent` folders.
 
 **Tests:** `npm test` and `npm run test:pty`.
 
