@@ -1278,3 +1278,44 @@ test('transcripts behind a linked projects folder are found and counted', t => {
   fs.symlinkSync('../store', path.join(fx.home, '.claude/projects'))
   assert.equal(fx.json('skill', 'invoked', '--json').uses, 1)
 })
+
+for (const [name, key] of [
+  ['double-quoted', p => `"${p}"`],
+  ['single-quoted', p => `'${p}'`],
+  ['escaped double-quoted', p => JSON.stringify(p)],
+]) {
+  test(`${name} Codex projects are the same in unused, status, worktrees, the TUI and the clean preview`, t => {
+    const fx = usageFixture(t, 'codex-projects')
+    // Outside the standard project folders, so only the Codex config leads to it. TOML can write a backslash or a quote only with escapes or single quotes.
+    const odd = { 'double-quoted': '[id]', 'single-quoted': '[id] a\\b "c"', 'escaped double-quoted': 'a\\b "c"' }[name]
+    const live = path.join(fx.home, 'elsewhere', odd, 'live'), gone = path.join(fx.home, 'elsewhere', odd, 'gone')
+    fs.mkdirSync(live, { recursive: true })
+    execFileSync(realGit, ['init', '-q', live])
+    const config = `model = "gpt"\n[projects.${key(live)}]\ntrust_level = "trusted"\n[projects.${key(gone)}] # old\ntrust_level = "trusted"\n`
+    const file = fx.write('.codex/config.toml', config)
+    const short = p => p.replace(fx.home, '~')
+
+    assert.deepEqual(fx.json('unused', '--kind', 'project', '--json').map(r => r.name), [short(gone)])
+    assert.equal(fx.json('json').unused.totals.projects, 2)
+    const status = fx.json('status', '--json')
+    assert.equal(status.summary.deadProjects, 1)
+    assert.deepEqual(status.findings.filter(f => f.area === 'projects').map(f => f.text), ['codex remembers 1 project that no longer exist'])
+    assert.ok(fx.json('worktrees', '--json').some(r => r.path === short(live)))
+
+    const script = `
+      const { loadPhase1, startPhase2 } = await import(${JSON.stringify(LOADER)})
+      const state = loadPhase1()
+      await new Promise(done => { const stop = startPhase2(state, () => { if (!state.loading.worktrees) { stop(); done() } }) })
+      console.log(JSON.stringify({ dead: state.deadProjects, count: state.codexProjectCount, worktrees: state.worktrees.map(w => w.path) }))`
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: fx.repo, env: { HOME: fx.home, TMPDIR: fx.tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1' }, encoding: 'utf8', timeout: 20000,
+    })
+    assert.equal(r.status, 0, r.stderr)
+    const tui = JSON.parse(r.stdout)
+    assert.deepEqual([tui.dead, tui.count], [[short(gone)], 2])
+    assert.ok(tui.worktrees.includes(short(live)))
+
+    assert.deepEqual(fx.json('clean', '--kind', 'dead-project', '--json').map(a => a.target), [short(gone)])
+    assert.equal(fs.readFileSync(file, 'utf8'), config)
+  })
+}
