@@ -204,7 +204,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   /**
    * One row of a list: { id, name, title, facts, mark, note, state, dim, size, tool, find, go, read, fix, view, todo }.
    * mark: 'secret' or 'attention' (note says what for). state: 'on' or 'off', for what can be either. title: its name where there is more room. size: [text, share of the biggest]. tool: what its heading says, for the search. find: more words the search may match.
-   * keep: its facts tell it from the next one, so its name gives way. apart: only what does that, for the search. go: { tab, sub, sel } or read: a file is where Enter leads. fix: what f would fix. toggle: the skill that o would turn on or off.
+   * keep: its facts tell it from the next one, so its name gives way. apart: only what does that, for the search. go: { tab, sub, sel } or read: a file is where Enter leads. fix: what f would fix. toggle: the skill that o would turn on or off, and d delete.
    * view() gives the blocks beside it, todo() what can only be done by hand.
    */
   const row = (id, name, facts = '', more = {}) => ({ id, name: clean(name).trim() || T.LABEL.noName, facts: clean(facts), mark: null, note: '', state: null, dim: false, find: '', view: () => [], ...more })
@@ -601,7 +601,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     return grouped([['', all.filter(k => !k.list).map(k => ({ ...k.item, id: 'kind:' + k.key, find: `${k.item.find} ${k.item.facts}`, go: k.item.read ? undefined : { tab, sub: k.key } }))], ...all.filter(k => k.list && k.key !== 'memory').map(k => [k.name, items(k.key)])].map(([title, rows]) => [title, rows.filter(fresh)]))
   })
 
-  // ---- changes: what f can fix, planned and carried out by mutate.mjs, and what o turns on or off, planned by skill-plan.mjs ----
+  // ---- changes: what f can fix, planned and carried out by mutate.mjs, and what o turns on or off and d deletes, planned by skill-plan.mjs ----
   /** What f would fix for one id: { kind, wanted: the targets by name, total: how many items the id stands for }, or null. */
   function fixFor(id) {
     const i = id.indexOf(':'), group = i < 0 ? id : id.slice(0, i), key = id.slice(i + 1), s = state
@@ -688,26 +688,28 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     reload(last.from?.id)
     if (lost) return finish(false, T.RESULT.undoImpossible, [T.PREVIEW_CHANGE.undoGone(last.path)])
     if (!back?.applied) return undoFailed(last, back?.why)
+    const broken = back.rows.filter(r => r.dangling).map(r => tilde(r.path))
+    if (broken.length) return finish(false, T.RESULT.undoneBroken, [T.RESULT.undoneBrokenWhy(broken), T.RESULT.copyStays(last.path)], { undoing: true })
     const edited = back.rows.some(r => r.state === 'spot')
     finish(true, edited ? T.RESULT.undoneOnly : T.RESULT.undone, [`${T.PREVIEW_CHANGE.undoes}: ${last.title}.`, back.discarded ? T.RESULT.copyDeleted : T.RESULT.copyKept(last.path)], { undoing: true })
   }
 
-  // ── o: a skill on or off ── { toggle: { path, name, who }, request, plan: what skill-plan.mjs says, null while Codex is asked }
+  // ── o: a skill on or off, d: delete it ── { toggle: { path, name, who, gone: true for d }, request, plan: what skill-plan.mjs says, null while Codex is asked }
   const where = () => ({ home: os.homedir(), cwd: state.cwd })
   let stopPlanning = () => {}
   /** What o would ask for: on when it is off in all of these tools, else off. */
-  function toggleOf(path, who = tab === 'all' ? 'both' : tab) {
+  function toggleOf(path, who = tab === 'all' ? 'both' : tab, gone = false) {
     const k = scoped().skills.find(k => k.path === path), places = placesOf(k, who), agents = [...new Set(places.map(p => p.agent))]
     const names = agents.map(a => places.filter(p => p.agent === a).map(p => p.folder)), shared = [k.name, ...names.flat()].find(n => names.length && names.every(l => l.includes(n)))
-    return { action: agents.some(t => isOn(k, t)) || !agents.length && toolsOf(who).some(t => isOn(k, t)) ? 'off' : 'on', scope: here() ? 'repo' : 'user', who, folder: shared ?? names.flat()[0] ?? k.name }
+    return { action: gone ? 'delete' : agents.some(t => isOn(k, t)) || !agents.length && toolsOf(who).some(t => isOn(k, t)) ? 'off' : 'on', scope: here() ? 'repo' : 'user', who, folder: shared ?? names.flat()[0] ?? k.name }
   }
   function previewToggle(toggle, note = '') {
-    const request = toggleOf(toggle.path, toggle.who), c = change = { phase: 'preview', toggle, request, plan: null, note, scroll: 0, seen: false }
+    const request = toggleOf(toggle.path, toggle.who, toggle.gone), c = change = { phase: 'preview', toggle, request, plan: null, note, scroll: 0, seen: false }
     stopPlanning(); stopPlanning = () => {}
     if (!asksCodex(request, where())) { c.plan = planSkill(request, where()); return }
     stopPlanning = planLater(request, where(), plan => { if (change === c) { Object.assign(c, { plan, seen: false }); render() } })
   }
-  const startToggle = path => previewToggle({ path, name: clean(scoped().skills.find(k => k.path === path).name), who: tab === 'all' ? 'both' : tab })
+  const startToggle = (path, gone = false) => previewToggle({ path, gone, name: clean(scoped().skills.find(k => k.path === path).name), who: tab === 'all' ? 'both' : tab })
   /** y was pressed. Codex is asked once more for the change itself, so that is said on the screen first. */
   function confirmToggle() {
     const c = change
@@ -724,6 +726,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const last = { id: run.id, path: tilde(run.dir), from: { ...place(), id: current()?.id }, to: place(), title: T.TOGGLE.done(request.action, toggle.name) }
     undo.push(last)
     reload(last.from.id)
+    if (toggle.gone) return finish(true, `${last.title} (${T.TOGGLE.who[request.who]})`, [T.TOGGLE.deletedChats, T.RESULT.undoHint, T.TOGGLE.copyKept(last.path), now.notes.some(n => n.kind === 'private') && T.RESULT.privateKept], { undo: last, toggle })
     finish(true, `${last.title} (${T.TOGGLE.who[request.who]})`, [now.changes.some(x => x.via === 'codex-skill') && T.TOGGLE.newChats, T.RESULT.undoHint, now.notes.some(n => n.kind === 'private') && T.RESULT.privateKept], { undo: last, toggle })
   }
   function toggleLines(c, { say, facts, warn, gap }) {
@@ -734,8 +737,13 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (!plan.ok) {
       gap(); say(W.cannot, 'body', true); say(sentence(plan.why))
       facts([...about, ...(plan.file ? [[W.inFile, [tilde(plan.file)]]] : [])])
-      gap(); say(plan.elsewhere ? W.pickScope : W.pickTab, 'muted')
+      gap(); say(plan.elsewhere ? W.pickScope : plan.breaks ? W.turnOff : W.pickTab, 'muted')
       return
+    }
+    if (request.action === 'delete') {
+      const gone = plan.changes.filter(x => x.via === 'tree').map(x => tilde(x.from)), files = [...new Set(plan.changes.filter(x => x.file).map(x => x.file))], also = [...new Set(gone.flatMap(toolsReading))].filter(t => !WHO.includes(t))
+      facts([...about, [W.moves, gone], ...files.map(f => [P.file, [tilde(f), ...new Set(plan.changes.filter(x => x.file === f).map(x => x.via === 'json' ? W.value(x.path.join('.'), x.before, x.after) : W.noRule))]]), ...(also.length ? [[W.also, [also.map(agentName).join(', ')]]] : []), [P.savedTo, ['~/.mamemop-backups']]])
+      return warn(plan.notes.flatMap(n => n.kind === 'private' ? [P.privateFile(n.file)] : W.note[n.kind] ? [W.note[n.kind](n)] : []))
     }
     const mine = agent => plan.changes.filter(x => (x.via === 'json') === (agent === 'claude-code'))
     facts([...about, ...WHO.slice(1).filter(a => mine(a).length).map(a => [agentName(a), [tilde(mine(a)[0].file), ...mine(a).map(x => x.via === 'json' ? W.value(x.path.join('.'), x.before, x.after) : W.rule(tilde(x.skill), x.after))]]), [P.savedTo, ['~/.mamemop-backups']]])
@@ -939,14 +947,17 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const keyText = t => utf8 ? t : ({ '↑↓': 'Up/Down', '↑': 'Up', '↓': 'Down', '←': 'Left', '→': 'Right' })[t] || t
     const keyWidth = t => /^[↑↓←→]+$/.test(t) && utf8 ? (ambiguous === 2 ? 2 * t.length : t.length + 1) : keyText(t).length + 1 // the blank after it included
     function footer(keys) {
-      const F = T.FOOTER, wide = l => l.reduce((n, [t, label]) => n + keyWidth(t) + F[label].length + 3, 2) - 3
-      for (const t of ['t', 'p']) if (wide(keys) > cols - 1) keys = keys.filter(x => x[0] !== t) // the first to go when there is no room for all: ? still names them
+      const F = T.FOOTER, wide = (l, gap) => l.reduce((n, [t, label]) => n + keyWidth(t) + F[label].length + gap, 2) - gap, without = t => { keys = keys.filter(x => x[0] !== t) }
+      // The first to go when there is no room for all: ? still names them. Before p goes, the keys move closer together.
+      if (wide(keys, 3) > cols - 1) without('t')
+      const gap = wide(keys, 3) > cols - 1 ? 2 : 3
+      if (wide(keys, gap) > cols) without('p')
       let x = 2
       for (const [t, label] of keys) {
         const w = keyWidth(t) + F[label].length
         if (x + w > cols) { info.footCut = true; break }
         put(rows - 1, x, keyText(t), 'body', true); put(rows - 1, x + keyWidth(t), F[label], 'muted')
-        info.foot.push({ key: t, label: F[label], x, w }); x += w + 3
+        info.foot.push({ key: t, label: F[label], x, w }); x += w + gap
       }
     }
     const areaH = rows >= 30 ? 5 : 3, areaY = rows - 2 - areaH, floor = areaY - TOP // floor: rows for the third column, and for everything that takes the whole width
@@ -1000,7 +1011,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         ...(find ? [['Esc', 'clear']] : focus ? [['←', drill ? 'back' : 'column']] : k.list ? [['→', 'column']] : k.item.read ? [['Enter', 'read']] : []),
         ...(!focus || v.items.length > 1 ? [['↑↓', 'move']] : []),
         ...(focus && r?.go ? [['Enter', 'open']] : focus && r?.read ? [['Enter', 'read']] : []),
-        ...(canFix() ? [['f', 'fix']] : []), ...(canToggle() ? [['o', toggleOf(current().toggle).action === 'on' ? 'turnOn' : 'turnOff']] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
+        ...(canFix() ? [['f', 'fix']] : []), ...(canToggle() ? [['o', toggleOf(current().toggle).action === 'on' ? 'turnOn' : 'turnOff'], ['d', 'delete']] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
         ...(tools().length ? [['Tab', 'agent']] : []), ['/', find ? find.all ? 'searchAll' : 'search' : focus || tab !== 'all' ? 'search' : 'searchAll'], ['p', F], ['t', 'theme'], ['?', 'keys'], ['q', 'quit'],
       ])
     }
@@ -1195,7 +1206,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     function dialog() {
       const done = phase === 'result', x = PAD, from = done ? SLOT : 0, w = cols - PAD * 2 - from, all = changeLines(w)
       info.mode = 'dialog'; info.page = 'change:' + phase; info.sel = null
-      words(2, x, w, info.title = T.DIALOG[(done ? change.undoing : change.undo) ? 'undo' : change.toggle ? 'toggle' : 'fix'], 'muted')
+      words(2, x, w, info.title = T.DIALOG[(done ? change.undoing : change.undo) ? 'undo' : change.toggle ? change.toggle.gone ? 'delete' : 'toggle' : 'fix'], 'muted')
       change.more = Math.max(0, all.length - floor); change.scroll = clamp(0, change.scroll, change.more); lastPage = Math.max(1, floor - 1)
       all.slice(change.scroll, change.scroll + floor).forEach((parts, i) => parts.forEach(([dx, t, ink, bold]) => words(TOP + i, x + from + dx, w - dx, t, ink, bold)))
       if (done && !change.scroll) icon(TOP, x, change.ok ? 'on' : 'attention')
@@ -1353,7 +1364,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   const LETTERS = { j: 'down', k: 'up' } // for hands that know them from elsewhere. In a search they are letters
   const STEP = { up: () => -1, down: () => 1, pageUp: () => -lastPage, pageDown: () => lastPage }
   function handleChange(k, nav) { // while the help, a preview or a result is open, no other key does anything
-    const c = change, yes = k === 'y' || k === '\r' && !c.toggle // what o changes takes the y
+    const c = change, yes = k === 'y' || k === '\r' && !c.toggle // what o and d change takes the y
     if (STEP[nav]) c.scroll = (c.scroll || 0) + STEP[nav]()
     else if (k === 'q') quit(0)
     else if (k === '\x1b' || k === '\x7f' || nav === 'left' || c.phase === 'result' && k === '\r' || c.phase === 'help' && k === '?') { stopPlanning(); change = { phase: 'idle' } }
@@ -1395,6 +1406,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     else if (k === '/') startSearch()
     else if (k === 'f') { if (canFix()) previewFix(proposal(current().fix)) }
     else if (k === 'o') { if (canToggle()) startToggle(current().toggle) }
+    else if (k === 'd') { if (canToggle()) startToggle(current().toggle, true) }
     else if (k === 'u' && canStart() && undo.length) startUndo(undo.at(-1))
   }
 

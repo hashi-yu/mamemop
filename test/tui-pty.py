@@ -1366,10 +1366,10 @@ def footer_keys(cols, rows):
     """Every key the footer names does something, on every kind of screen. None of them is dead."""
     tag = f'footer {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-footer-{cols}-{rows}'))
-    BYTES = {'→': [RIGHT], '←': [LEFT], '↑↓': [DOWN, UP], 'Enter': [ENTER], 'Esc': [ESC], 'Tab': [TAB], '/': [b'/'], 'p': [b'p'], 't': [b't'], '?': [b'?'], 'f': [b'f'], 'o': [b'o'], 'y': [b'y'], 'u': [b'u']}
+    BYTES = {'→': [RIGHT], '←': [LEFT], '↑↓': [DOWN, UP], 'Enter': [ENTER], 'Esc': [ESC], 'Tab': [TAB], '/': [b'/'], 'p': [b'p'], 't': [b't'], '?': [b'?'], 'f': [b'f'], 'o': [b'o'], 'd': [b'd'], 'y': [b'y'], 'u': [b'u']}
     WAYS = {
         'the first column': [], 'an item of the first column without a list': [TAB], 'a list': [DOWN, ENTER], 'something that can be fixed': ['cat:skills', 'find:shortcut'], 'a long list': ['cat:files'], 'the memory of one tool': ['cat:memory', 'memory:codex'],
-        'a file': ['cat:files', 'file:~/.claude/CLAUDE.md'], 'typing a search': [b'/', b'e'], 'a finished search': [b'/', b'e', ENTER], 'the keys': [b'?'], 'a preview': ['cat:skills', 'find:shortcut', b'f'], 'after a fix': ['cat:skills', 'find:shortcut', b'f', ENTER], 'a skill': ['cat:skills', 'skill:~/.agents/skills/auto-one'], 'turning a skill off': ['cat:skills', 'skill:~/.agents/skills/auto-one', b'o']}
+        'a file': ['cat:files', 'file:~/.claude/CLAUDE.md'], 'typing a search': [b'/', b'e'], 'a finished search': [b'/', b'e', ENTER], 'the keys': [b'?'], 'a preview': ['cat:skills', 'find:shortcut', b'f'], 'after a fix': ['cat:skills', 'find:shortcut', b'f', ENTER], 'a skill': ['cat:skills', 'skill:~/.agents/skills/auto-one'], 'turning a skill off': ['cat:skills', 'skill:~/.agents/skills/auto-one', b'o'], 'deleting a skill': ['cat:skills', 'skill:~/.agents/skills/auto-one', b'd']}
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), ambiguous=1) as a:
         def go(way):
             for step in way:
@@ -2424,6 +2424,126 @@ def changes(cols, rows):
     return out, {}, {}
 
 
+def inodes(root):
+    """The number, mode, size, time and target of every file, folder and link below here. A folder that was moved and put back has the same; a copy has not."""
+    return {p: (s.st_ino, s.st_mode, s.st_size if not os.path.isdir(p) else 0, s.st_mtime_ns if p not in (root, os.path.dirname(p)) else 0, os.readlink(p) if os.path.islink(p) else None)
+            for d, dirs, files in os.walk(root) for p in (os.path.join(d, n) for n in dirs + files) for s in [os.lstat(p)]}
+
+
+def skill_delete(cols, rows):
+    """d deletes a skill: what the preview says, that only a y after it does it, that u gives back the very same folder, and when it is refused."""
+    tag = f'skill delete {cols}x{rows}'; out, ok = checks(tag)
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-delete-{cols}-{rows}'))
+    at = lambda rel: os.path.join(home, rel)
+    settings, config, backups, app = at('.claude/settings.json'), at('.codex/config.toml'), at('.mamemop-backups'), at('projects/app')
+    AUTO, ONLY = 'skill:~/.agents/skills/auto-one', 'skill:~/projects/app/.claude/skills/app-skill'
+    folder, shortcut = at('.agents/skills/auto-one'), at('.claude/skills/auto-one')
+    if not os.path.islink(shortcut):
+        os.makedirs(os.path.dirname(shortcut), exist_ok=True); os.symlink(folder, shortcut)
+    write(at('.agents/skills/auto-one/scripts/run.sh'), '#!/bin/sh\n', 0o755); write(at('.agents/skills/auto-one/inner/SKILL.md'), '---\nname: inner\ndescription: x\n---\n')
+    os.makedirs(at('.gemini/config/skills'), exist_ok=True)
+    if not os.path.lexists(at('.gemini/config/skills/auto-one')):
+        os.symlink(folder, at('.gemini/config/skills/auto-one'))
+    write(at('.claude/commands/auto-one.md'), 'x\n')
+    kept = lambda: glob.glob(os.path.join(backups, '*', 'data', 'tree-*', 'scripts/run.sh'))
+    gone = lambda: (not os.path.lexists(shortcut), not os.path.lexists(folder))
+    original, numbers, before, calls = contents(home), inodes(folder), fingerprint(home), codex_calls()
+    same = lambda: contents(home) == original and inodes(folder) == numbers
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+        def do(*ks):
+            for k in ks:
+                a.ready().key(k)
+            return a.ready()
+
+        def row(id_, *way):
+            a.ready()
+            while a.st['phase'] != 'idle':
+                do(ESC)
+            a.ready().home()
+            for w in way:
+                a.tab(w[4:]) if w.startswith('tab:') else a.goto(w).key(ENTER)
+            return a.goto_first().goto(id_)
+        both = lambda: row(AUTO, 'cat:skills')
+        offered = lambda: 'd delete' in a.keys_shown()
+
+        # where it is offered
+        both(); ok('a skill has d in the footer, and no key that matters is cut', offered() and {'← column', '↑↓ move', 'Enter read', 'o turn off', 'Tab agent', '/ search', 'p project', '? keys', 'q quit'} <= set(a.keys_shown()) and not a.st.get('footCut'), a.keys_shown())
+        for tool in ('claude-code', 'codex'):
+            row(AUTO, f'tab:{tool}', f'cap:{tool}/skills'); ok(f'{tool} has it too', offered(), a.keys_shown())
+        for tool in ('pi', 'opencode', 'antigravity'):
+            row(AUTO, f'tab:{tool}', f'cap:{tool}/skills'); ok(f'{tool} does not, and d does nothing there', not offered() and a.key(b'd').st['phase'] == 'idle', a.keys_shown())
+        row('cat:skills'); ok('nor does the first column', not offered() and a.key(b'd').st['phase'] == 'idle', a.keys_shown())
+        both(); a.type('/d'); ok('while searching, d is a letter', a.st['filter'] == 'd' and a.st['typing'], a.text()); a.key(ESC)
+
+        # the preview
+        both(); was = a.text(); do(b'd'); shown = a.text(); snapshot(a, 'delete-preview')
+        ok('it says what goes, from where, and who else reads it', a.st['page'] == 'change:preview' and a.st['title'] == 'Delete' and all(a.says(w) for w in ('Delete auto-one', 'For Claude Code and Codex', 'Scope This Mac', 'Goes away', '~/.claude/skills/auto-one', '~/.agents/skills/auto-one', 'Also read by', '~/.mamemop-backups')), a.text())
+        ok('the footer names y, Tab and Esc, and not Enter', a.keys_shown()[:3] == ['y apply', 'Tab tools', 'Esc cancel'] and not any(k.startswith('Enter') for k in a.keys_shown()), a.keys_shown())
+        said = [a.text()]
+        while a.st.get('scroll', 0) is not None and len(said) < 12:
+            a.key(DOWN)
+            if a.text() == said[-1]:
+                break
+            said.append(a.text())
+        whole = re.sub(r'\s', '', ''.join(said)); ok('and what it means for everything else', all(re.sub(r'\s', '', w) in whole for w in ('Another skill is in this folder', 'inner', '/auto-one will run the command with the same name', '(Antigravity)', 'never deleted by itself', 'were not looked for')), said)
+        do(ESC); both(); do(b'd', ENTER); a.type('jkhgGbvpfurnot/d'); do(PGUP, PGUP); ok('Enter deletes nothing, and no other key does', a.text() == shown and fingerprint(home) == before, a.text())
+        for close in (ESC, LEFT, BKSP):
+            do(close); back = a.text() == was; do(b'd'); ok(f'{close!r} cancels, back to the same screen', back and a.text() == shown, was)
+        do(ESC); a.key(b'dy'); do(); ok('a y that arrives together with d, before the preview was seen, deletes nothing', a.st['page'] == 'change:preview' and fingerprint(home) == before, a.text())
+        ok('previews: 0 changes under HOME', fingerprint(home) == before and not os.path.exists(backups))
+
+        # y and u
+        do(b'y'); t = a.pane(); snapshot(a, 'delete-result')
+        ok('y deletes the folder and the link, and says where they are', a.st['page'] == 'change:result' and gone() == (True, True) and 'Deleted auto-one' in t and 'Press u to undo' in t and 'stays there until' in t, a.text())
+        ok('one undo copy, for this user only, with the very folder in it', len(os.listdir(backups)) == 1 and os.stat(backups).st_mode & 0o077 == 0 and [os.lstat(p).st_ino for p in kept()] == [numbers[os.path.join(folder, 'scripts/run.sh')][0]], os.listdir(backups))
+        do(ENTER); ok('the row is gone, another one is selected, and u is there', a.st['page'] == 'cat:skills' or a.st['sel'] != AUTO, a.text()); ok('it is in no list any more', AUTO not in a.all_rows(a.states_) and 'u undo' in a.keys_shown() and not a.st.get('footCut'), a.keys_shown())
+        do(b'u'); ok('u in the list asks first', a.st['page'] == 'change:preview' and 'Undo the last change' in a.pane() and gone() == (True, True), a.text())
+        do(ENTER); ok('and gives back the very same folder, link and settings', same() and 'Everything is back as it was' in a.pane() and not os.path.exists(backups), a.text()); do(ENTER)
+        both(); do(b'd', b'y', b'u'); ok('u on the result does it at once', same() and 'Undone.' in a.pane(), a.text()); do(ENTER); ok('and the row is there again, selected', a.st['sel'] == AUTO, a.text())
+
+        # one tool: what the other one needs is not taken away
+        blocked = lambda *says: a.st['page'] == 'change:preview' and all(a.says(x) for x in ('This cannot be done here', *says)) and 'y apply' not in a.keys_shown()
+        both(); do(b'd', TAB); ok('Tab: only Claude Code, only the link goes', a.says('For only Claude Code') and a.says('This is only a link. The skill itself stays in ~/.agents/skills/auto-one') and 'y apply' in a.keys_shown(), a.text())
+        do(b'y'); ok('and only that is deleted', gone() == (True, False), a.text()); do(b'u'); ok('and comes back', same(), a.text()); do(ENTER)
+        row(AUTO, 'tab:codex', 'cap:codex/skills'); do(b'd'); snapshot(a, 'delete-refused'); now = fingerprint(home)
+        ok('for Codex alone it is refused, with what would stop working, and off is offered instead', blocked('For only Codex', '~/.claude/skills/auto-one (Claude Code)', 'then o to turn it off instead'), a.text()); do(b'y', ENTER); ok('and no key does it anyway', fingerprint(home) == now and not os.path.exists(backups), a.text())
+        do(TAB); ok('Tab leads to where it works', 'y apply' in a.keys_shown() and a.says('For Claude Code and Codex'), a.text()); do(ESC)
+
+        # with a rule and a setting for it
+        a.home().tab('all'); held = read(settings), read(config); write(settings, json.dumps({**json.loads(held[0]), 'skillOverrides': {'auto-one': 'off', 'manual-2': 'off'}}, indent=2)); write(config, held[1] + f'\n[[skills.config]]\npath = {json.dumps(os.path.join(folder, "SKILL.md"))}\nenabled = false\n')
+        set_, lists = contents(home), len(codex_lists()); do(b'r'); both(); a.key(b'd'); t = a.pane(); ok('with a rule Codex is asked, and that is said', 'Checking with Codex' in t, a.text()); do()
+        ok('the settings for it go too', all(a.says(w) for w in ('skillOverrides.auto-one: off → not set', '~/.codex/config.toml', 'the rule for this skill goes away')), a.text()); snapshot(a, 'delete-settings')
+        do(b'y'); ok('on disk as well, and nothing else', gone() == (True, True) and json.loads(read(settings))['skillOverrides'] == {'manual-2': 'off'} and 'skills.config' not in read(config) and read(config).startswith(held[1].rstrip()), a.text())
+        write(config, read(config) + '\n[projects."/later"]\ntrust_level = "trusted"\n'); do(ENTER, b'u', ENTER); ok('an edit made since stays, and all the rest is back', 'Your later edits are still there' in a.pane() and '"/later"' in read(config) and 'skills.config' in read(config) and inodes(folder) == numbers and read(settings) == set_[settings][1].decode(), a.text())
+        do(ENTER); write(settings, held[0]); write(config, held[1]); do(b'r')
+
+        # what changes while it is open, and after it
+        both(); do(b'd'); write(os.path.join(folder, 'late.txt'), 'x'); do(b'y'); ok('a file that turned up meanwhile stops it, and the preview is made again', a.st['page'] == 'change:preview' and 'the preview was updated' in a.pane() and gone() == (False, False), a.text())
+        os.unlink(os.path.join(folder, 'late.txt')); do(b'y'); do(b'y'); ok('confirming what is there now does it', gone() == (True, True), a.text())
+        write(os.path.join(folder, 'SKILL.md'), '---\nname: auto-one\ndescription: New.\n---\n'); do(ENTER, b'u'); ok('a new skill in its place is not written over', 'This change cannot be undone right now' in a.pane() and a.says('is taken by something new') and 'Enter apply' not in a.keys_shown() and len(kept()) == 1 and not os.path.lexists(shortcut), a.text())
+        do(ESC); shutil.rmtree(folder); do(b'u', ENTER); ok('and once it is gone, u works', same(), a.text()); do(ENTER)
+        both(); do(b'd', TAB, b'y', ENTER); os.rename(folder, folder + '.away'); do(b'u', ENTER); ok('a link that is back but leads nowhere is not called a success', a.st['page'] == 'change:result' and 'Put back, but this skill still does not work' in a.pane() and 'The undo copy was not deleted' in a.pane() and os.path.islink(shortcut) and len(os.listdir(backups)) == 1 and a.st['speech'] is not None, a.text())
+        do(ENTER); os.rename(folder + '.away', folder); shutil.rmtree(backups); do(b'r')
+
+        # this project
+        row(ONLY, 'cat:skills'); do(b'd'); ok('a skill of the project is not deleted for all of this Mac, and it says which key helps', blocked('belongs to this project', 'then p to switch'), a.text()); do(ESC)
+        a.home().key(b'p'); a.open('cat:skills').goto(ONLY); do(b'd'); ok('in a project: its own folder', a.says('Scope This project: app') and a.says('~/projects/app/.claude/skills/app-skill') and 'y apply' in a.keys_shown(), a.text())
+        do(b'y'); ok('in a project: it is gone', not os.path.exists(os.path.join(app, '.claude/skills/app-skill')), a.text()); do(b'u'); ok('in a project: and back', same(), a.text()); do(ENTER)
+        code = a.finish(); ok('it ends well', code == 0, code); ok('0 banned words', not banned(a), banned(a)); out.update(a.verdicts(tag))
+    ok('0 changes left under HOME, and codex never ran on its own folder but for r', same() and codex_calls() == calls + 3, codex_calls() - calls)
+    global EXPECTED_CODEX_CALLS
+    EXPECTED_CODEX_CALLS += 3  # the three r above. A number, not what was counted, so that any other call still fails the invariants
+    with App(*MIN_SIZE, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+        a.ready().open('cat:skills').goto(AUTO).key(b'd').ready(); seen = a.keys_shown(); snapshot(a, 'delete-smallest'); a.key(b'y').ready().key(ENTER).ready(); a.goto_first().goto('skill:~/.agents/skills/manual-2'); foot = a.keys_shown(); cut = a.st.get('footCut')
+        ok('the smallest window has every key that matters', seen[:3] == ['y apply', 'Tab tools', 'Esc cancel'] and 'q quit' in seen and {'← column', '↑↓ move', 'Enter read', 'd delete', 'u undo', 'Tab agent', '/ search', 'p project', '? keys', 'q quit'} <= set(foot) and not cut, (seen, foot))
+        a.key(b'u').ready().key(ENTER).ready(); a.finish(); out.update(a.verdicts(f'{tag}, {MIN_SIZE[0]}x{MIN_SIZE[1]}'))
+    away = at('projects/app/.claude/skills/app-skill')
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=away) as a:
+        a.ready().key(b'p').ready().open('cat:skills').goto(ONLY).key(b'd').ready(); ok('started in the folder itself: refused', a.says('is the folder that mamemop was started in') and 'y apply' not in a.keys_shown(), a.text()); a.finish(); out.update(a.verdicts(f'{tag}, inside'))
+    ok('and still nothing is different', same())
+    return out, {}, {}
+
+
 def skill_toggle(cols, rows):
     """o turns a skill on or off: whom it is about, what the preview says, that only a y after it writes, and u."""
     global EXPECTED_CODEX_CALLS
@@ -2586,7 +2706,7 @@ def key_help(cols, rows):
     tag = f'key help {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-help-{cols}-{rows}'))
     before = fingerprint(home)
-    WORDS = ['Move, or scroll a file', 'Next column, open a list, or read a file', 'The column or the list before', 'Close, clear the search, or go back', 'Next agent. Shift+Tab goes to the one before', 'Only this project, or all of this Mac', 'Search the list you are in', 'Preview a fix. Nothing changes until you confirm', 'Turn a skill on or off in Claude Code and Codex, after a preview', 'Undo the last change', 'Next theme, saved for next time. Now: green bean', 'Refresh, and ask Codex', 'Close this', 'Quit', 'On', 'Off, or not used', 'Worth a look', 'Key in plain text', 'A share of the biggest', 'All tidy']
+    WORDS = ['Move, or scroll a file', 'Next column, open a list, or read a file', 'The column or the list before', 'Close, clear the search, or go back', 'Next agent. Shift+Tab goes to the one before', 'Only this project, or all of this Mac', 'Search the list you are in', 'Preview a fix. Nothing changes until you confirm', 'Turn a skill on or off, or delete it, after a preview', 'Undo the last change', 'Next theme, saved for next time. Now: green bean', 'Refresh, and ask Codex', 'Close this', 'Quit', 'On', 'Off, or not used', 'Worth a look', 'Key in plain text', 'A share of the biggest', 'All tidy']
     for name, env, told in (('one cell', None, 1), ('two cells', {'MAMEMOP_ICONS': 'nerd'}, 2), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
         t_ = name + ': '
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), env=env, ambiguous=told) as a:
@@ -3211,7 +3331,7 @@ def codex_only_on_r(check):
 OTHER_SIZES = [MIN_SIZE, (200, 60)]
 SMALL_SIZES = [(109, 24), (110, 23), (109, 60), (200, 23), (80, 24), (60, 16), (40, 12), (20, 6)]
 SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in SIZES}
-SMOKE_KEYS = ('startup', 'real_scenario', 'codex_key', 'redaction_smoke', 'config_roots', 'restore', 'terminal_replies', 'color_guard', 'bean_images', 'skill_toggle')
+SMOKE_KEYS = ('startup', 'real_scenario', 'codex_key', 'redaction_smoke', 'config_roots', 'restore', 'terminal_replies', 'color_guard', 'bean_images', 'skill_toggle', 'skill_delete')
 SCENARIO_DOCS = {
     'tool_overview_edges': '110x30 and 160x45 (--size picks one): settings files with keys and values nobody expects, and files that cannot be read',
     'tool_overview': '110x30 and 160x45 (--size picks one): key settings, Set up and Not set up yet of all 5 tools, with 0 leaks',
@@ -3231,6 +3351,7 @@ SCENARIO_DOCS = {
     'tool_files': '110x30 and 160x45 (--size picks one): add-ons, shared skills, instructions and what is off, per tool',
     'changes': '110x30 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
     'skill_toggle': '110x30 and 160x45 (--size picks one): o previews a skill on or off for both tools or one, only y applies it, u undoes it, refusals and a Codex that hangs (used by --smoke)',
+    'skill_delete': '110x30 and 160x45 (--size picks one): d previews the delete of a skill, only y does it, u gives back the very same folder, and refusals (used by --smoke)',
     'tool_tabs': '110x30 and 160x45 (--size picks one): Tab and Shift+Tab keep the list that is open, marks only where something needs a look',
     'icons': '110x30 (--size picks one): --icons, MAMEMOP_ICONS and the terminal decide the icons, and the layout stays',
     'inspector': '110x30 and 160x45 (--size picks one): what stands beside a list for every kind of item, and the reader, redacted',
@@ -3361,6 +3482,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         ]),
         group('skill_toggle', 'o: a skill on or off', [
             task('skill_toggle', skill_toggle, c, r, size=(c, r)) for c, r in sizes
+        ]),
+        group('skill_delete', 'd: a skill is deleted', [
+            task('skill_delete', skill_delete, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('tool_tabs', 'Tab: the same list of the next tool', [
             task('tool_tabs', tool_tabs, c, r, size=(c, r)) for c, r in sizes
@@ -3496,6 +3620,7 @@ TASK_WEIGHTS = {
     'tool_files': {(110, 30): 3.0, (160, 45): 4.0},
     'changes': {(110, 30): 41.0, (160, 45): 43.0},
     'skill_toggle': {(110, 30): 22.0, (160, 45): 23.0},
+    'skill_delete': {(110, 30): 20.0, (160, 45): 20.0},
     'tool_tabs': {(110, 30): 3.0, (160, 45): 3.0},
     'icons': 10.0,
     'inspector': {(110, 30): 7.0, (160, 45): 9.0},

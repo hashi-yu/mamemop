@@ -154,19 +154,25 @@ export const PREVIEW_CHANGE = {
   editedSince: file => `${file} was edited after this change. Only what this app changed goes back. Your later edits stay.`,
   copyIn: path => `The files as they were are still in ${path}.`,
 }
-// ── Turning a skill on or off. A note is what skill-plan.mjs found out about a change, by its kind. ──
+// ── Turning a skill on or off, or deleting it. A note is what skill-plan.mjs found out about a change, by its kind. ──
 const AGENT = { 'claude-code': 'Claude Code', codex: 'Codex' }
+const OTHER = { pi: 'pi', cursor: 'Cursor', opencode: 'opencode', antigravity: 'Antigravity' }
 export const TOGGLE = {
-  title: (action, name) => `Turn ${action} ${name}`,
-  done: (action, name) => `Turned ${action} ${name}`,
+  title: (action, name) => action === 'delete' ? `Delete ${name}` : `Turn ${action} ${name}`,
+  done: (action, name) => action === 'delete' ? `Deleted ${name}` : `Turned ${action} ${name}`,
   checking: 'Checking with Codex. Nothing has changed yet.',
   applying: 'Codex is preparing the change…',
   cannot: 'This cannot be done here. Nothing has changed.',
   pickTab: 'Press Tab to choose only one of the two tools.',
+  turnOff: 'Press Esc, and then o to turn it off instead.',
   pickScope: 'Press Esc, and then p to switch between this project and all of this Mac.',
   target: 'For', who: { both: 'Claude Code and Codex', 'claude-code': 'only Claude Code', codex: 'only Codex' },
   inFile: 'File in the way',
   value: (name, from, to) => `${name}: ${from ?? 'not set'} → ${to ?? 'not set'}`,
+  moves: 'Goes away', also: 'Also read by',
+  noRule: 'the rule for this skill goes away',
+  deletedChats: 'A chat that is open now may still know this skill. New chats do not.',
+  copyKept: path => `Everything is in ${path}, and stays there until you undo this or delete that folder.`,
   rule: (file, on) => `${file}: ${on ? 'off → on' : 'on → off'}`,
   newChats: 'A Codex chat that is open now keeps its skills. New chats use the change.',
   note: {
@@ -182,6 +188,20 @@ export const TOGGLE = {
     untracked: d => `${d.file} is a new file. Git will show it as untracked.`,
     linked: d => `This skill is a link. Codex goes by where it leads, so this counts wherever it is used: ${d.paths.join(', ')}.`,
     'comment-lost': d => `Codex will remove ${d.n === 1 ? 'a comment' : `${d.n} comments`} at this rule from ${d.file}. Undo brings ${d.n === 1 ? 'it' : 'them'} back.`,
+    'link-only': d => `This is only a link. The skill itself stays in ${d.paths.join(', ')}.`,
+    inside: d => `${d.names.length === 1 ? 'Another skill is' : 'Other skills are'} in this folder and will go with it: ${d.names.slice(0, 8).join(', ')}${d.names.length > 8 ? ` and ${d.names.length - 8} more` : ''}.`,
+    stays: d => `The same skill, or one with the same name, stays here: ${d.paths.join(', ')}.`,
+    'setting-kept': d => `The skill with the same name stays off, because "off" in ${d.file} counts for it too.`,
+    'setting-stays': d => `${d.file} has this skill off, and stays as it is. If you install it again, it will be off there.`,
+    'setting-unread': d => `Claude Code is not using ${d.file}: ${d.why}. It stays as it is.`,
+    'rule-kept': d => `The Codex rule in ${d.file} stays, because it is also about ${d.paths.join(', ')}.`,
+    'rule-stays': d => `Another rule in ${d.file} turns this skill off, and stays. If you install it again, it will still be off in Codex.`,
+    'command-runs': d => `/${d.name} will run the command with the same name instead: ${d.paths.join(', ')}.`,
+    breaks: d => `These links will lead nowhere: ${d.places.map(p => `${p.path} (${OTHER[p.agent]})`).join(', ')}.`,
+    'one-worktree': () => 'Other worktrees of this project keep theirs.',
+    'copy-stays': () => 'It moves to the undo copy, which is never deleted by itself.',
+    'copy-untracked': () => 'Your home folder is a Git folder, so Git will show ~/.mamemop-backups as untracked.',
+    'not-searched': () => 'Links from other projects and worktrees were not looked for.',
     profile: d => `Codex started with --profile can have settings of its own for skills: ${d.files.join(', ')}.`,
   },
   userFile: file => `Codex keeps this in your own settings, not in the project: ${file}`,
@@ -189,6 +209,9 @@ export const TOGGLE = {
 export const RESULT = {
   undoHint: 'Press u to undo this, now or any time until you quit. After that, the command "mamemop backup" can still do it.',
   undone: 'Undone. Everything is back as it was.',
+  undoneBroken: 'Put back, but this skill still does not work',
+  undoneBrokenWhy: paths => `${paths.join(', ')} ${paths.length === 1 ? 'is a link' : 'are links'} to a skill that is not there any more.`,
+  copyStays: path => `The undo copy was not deleted. It is in ${path}.`,
   undoneOnly: 'Undone. Your later edits are still there.',
   copyDeleted: 'The undo copy was deleted.',
   copyKept: path => `The undo copy could not be deleted. It is still in ${path}.`,
@@ -206,12 +229,12 @@ export const RESULT = {
 
 // ── Footer: what each key does right now ──
 export const FOOTER = {
-  move: 'move', scroll: 'scroll', open: 'open', read: 'read', back: 'back', column: 'column', clear: 'clear', fix: 'fix', undo: 'undo', turnOn: 'turn on', turnOff: 'turn off', tools: 'tools', agent: 'agent', search: 'search', searchAll: 'search all',
+  move: 'move', scroll: 'scroll', open: 'open', read: 'read', back: 'back', column: 'column', clear: 'clear', fix: 'fix', undo: 'undo', turnOn: 'turn on', turnOff: 'turn off', delete: 'delete', tools: 'tools', agent: 'agent', search: 'search', searchAll: 'search all',
   project: 'project', folder: 'folder', mac: 'all Mac', theme: 'theme', keys: 'keys', quit: 'quit', apply: 'apply', cancel: 'cancel', close: 'close', toSearch: 'to search', done: 'done',
 }
 
 // ── The page that ? opens: every key, and what the marks mean. ──
-export const DIALOG = { help: 'Keys', fix: 'Fix', undo: 'Undo', toggle: 'On or off' }
+export const DIALOG = { help: 'Keys', fix: 'Fix', undo: 'Undo', toggle: 'On or off', delete: 'Delete' }
 export const KEYS = [
   ['↑ ↓', 'Move, or scroll a file. PageUp and PageDown go further'],
   ['→ Enter', 'Next column, open a list, or read a file'],
@@ -221,7 +244,7 @@ export const KEYS = [
   ['p', 'Only this project, or all of this Mac'],
   ['/', 'Search the list you are in, or everything from the first column'],
   ['f', 'Preview a fix. Nothing changes until you confirm'],
-  ['o', 'Turn a skill on or off in Claude Code and Codex, after a preview'],
+  ['o d', 'Turn a skill on or off, or delete it, after a preview'],
   ['u', 'Undo the last change'],
   ['t', 'Next theme, saved for next time'],
   ['r', 'Refresh, and ask Codex what it loads'],

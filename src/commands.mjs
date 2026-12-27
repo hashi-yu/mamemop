@@ -924,11 +924,18 @@ function backupRestore(opts) {
   const result = guard(() => restoreBackup({ id: opts.restore, apply })), where = singleLine(tilde(result.backupDir))
   const rows = result.rows.map(r => ({ ...r, path: tilde(r.path) }))
   if (apply && !result.applied) fail(`nothing was changed: ${result.why}. The backup is kept in ${where}`)
+  if (rows.some(r => r.dangling)) process.exitCode = 1
   if (opts.json) return jsonOut({ applied: result.applied, id: result.id, backupDir: result.backupDir, rows, ...(apply && { discarded: result.discarded }) })
-  title('backup', `restore ${id} · ${plural(rows.length, 'path')}${apply ? '' : ' · nothing changed'}`, apply ? green('RESTORED') : DRY_RUN())
-  heading(apply ? 'RESTORED' : 'RESTORE PREVIEW', apply ? 'the change is undone' : 'what --apply would undo')
+  title('backup', `restore ${id} · ${plural(rows.length, 'path')}${apply ? '' : ' · nothing changed'}`, !apply ? DRY_RUN() : rows.some(r => r.dangling) ? yellow('RESTORED, WITH A BROKEN LINK') : green('RESTORED'))
+  const broken = rows.filter(r => r.dangling)
+  heading(apply ? 'RESTORED' : 'RESTORE PREVIEW', apply ? broken.length ? 'the change is undone, but a link leads nowhere' : 'the change is undone' : 'what --apply would undo')
   restoreGrid(forOutput(rows))
   const blocked = [...new Set(rows.filter(r => r.state === 'blocked').map(r => r.why))]
+  if (broken.length) {
+    heading('NOT WORKING YET')
+    for (const r of broken) finding('warn', singleLine(`${r.path} is a link to a skill that is not there any more`))
+    return footer(`put back, but not everything works · the backup is kept in ${where}`)
+  }
   if (apply) return footer(`done — ${plural(rows.length, 'path')} restored · ${result.discarded ? 'the backup was deleted, because it is used up' : `the backup could not be deleted: ${where}`}`)
   if (blocked.length) {
     heading('NOT POSSIBLE', 'so --apply would change nothing at all')
@@ -985,9 +992,9 @@ const backup = {
   notes: [
     'Dry-run by default: without --apply nothing is written or restored.',
     `Backups live in ${tilde(BACKUP_ROOT)}. Only rollback backups (written by clean --apply and fix --apply) can be restored.`,
-    'Restoring undoes the change, the same as u in mamemop tui. A file that nobody touched since goes back to the last byte. If something else in it was edited, only the changed place goes back.',
+    'Restoring undoes the change, the same as u in mamemop tui, whose changes are listed here too. A file that nobody touched since goes back to the last byte. If something else in it was edited, only the changed place goes back.',
     'If the changed place itself was edited, or a later change to the same file is still there, nothing is written and mamemop says why.',
-    'A backup is deleted once it is restored. Of those with settings files only, the newest 20 are kept.',
+    'A backup is deleted once it is restored. Of those with settings files only, the newest 20 are kept. Those with a deleted skill in them stay until you delete them.',
     CONFIG_SCOPE_NOTE,
   ],
   run: (args, opts) => opts.restore !== undefined ? backupRestore(opts) : opts.apply ? backupExport(opts) : backupOverview(opts),
@@ -1084,6 +1091,7 @@ export const COMMANDS = {
       '↑ ↓ move, → or Enter goes to the next column or opens, ← goes back, Tab and Shift+Tab switch agents, p shows this project or all of this Mac, / searches, q quits.',
       'Read-only until you confirm a change. f previews a fix, Enter or y applies it (Esc cancels), u undoes the last change.',
       'o turns the selected skill on or off in Claude Code, in Codex or in both: Tab in its preview switches between them, and only y applies it.',
+      'd deletes the selected skill in the same way. Its folder or link moves to ~/.mamemop-backups, which is never emptied by itself, and u or mamemop backup --restore puts it back.',
       'After the first screen, Codex is asked once in the background which skills are on, on a temporary copy of its settings, so nothing of yours changes.',
       'r refreshes, asks that again, and also asks Codex what it loads. Only r runs Codex on its own folder.',
       't switches the theme and saves its name in ~/.config/mamemop/theme, or in $XDG_CONFIG_HOME/mamemop/theme when XDG_CONFIG_HOME is an absolute path.',
