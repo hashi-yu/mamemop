@@ -524,7 +524,8 @@ class App:
         if ambiguous:
             self.wait()
             assert b'\x1b[6n' in self.raw, 'the app did not ask'
-            self.key((CELL_REPLY + IMAGES_REPLY if images else b'') + f'\x1b[1;{ambiguous + 1}R'.encode())
+            os.write(self.m, (CELL_REPLY + IMAGES_REPLY if images else b'') + f'\x1b[1;{ambiguous + 1}R'.encode())
+            self.wait(lambda: self.st['measured'], what='the answer to arrive').check_frame()  # not just any next frame: what is loaded behind it draws some too, and a late one would pass for the frame of the next key
 
     def winsize(self, cols, rows):
         fcntl.ioctl(self.m, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
