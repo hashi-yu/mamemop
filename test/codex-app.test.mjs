@@ -270,6 +270,15 @@ test('codex-shim: an edit goes through a shim that needs the real HOME', async t
   await l.clean()
 })
 
+test('a rule that a delete takes out of the text: Codex is only asked what it makes of the rest, and changes nothing', async t => {
+  const l = editLab(t), { withoutRule, codexRules } = await import('../src/changes.mjs'), rule = n => `[[skills.config]]\npath = ${JSON.stringify(l.md(n))}\nenabled = false`
+  const text = `a = 1\n\n${rule('alpha')}\n\n# mine\n${rule('beta')}\n`, rest = withoutRule(text, codexRules(text)[0])
+  assert.equal(rest, `a = 1\n\n# mine\n${rule('beta')}\n`)
+  l.plan({ rules: true }); const r = l.edit(rest)
+  assert.deepEqual([r.ok, r.text, l.calls().at(-1).config], [true, rest, rest]); assert.deepEqual([new Map(r.before).get(l.md('alpha')), new Map(r.before).get(l.md('beta'))], [true, false])
+  await l.clean()
+})
+
 for (const [mode, why] of Object.entries({ die: 'Codex stopped early', 'die-midway': 'Codex stopped early', hang: 'no answer within 3 seconds', 'hang-midway': 'no answer within 3 seconds', 'error-midway': 'Codex could not change its settings' })) {
   test(`edit, ${mode}: refused in time, and nothing stays behind`, async t => {
     const l = editLab(t), start = performance.now()

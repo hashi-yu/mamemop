@@ -335,3 +335,180 @@ test('planLater says the same without blocking, and can be stopped; a Codex that
   stop(); for (let i = 0; i < 60 && fs.readdirSync(l.at('tmp')).length; i++) await new Promise(done => setTimeout(done, 50))
   assert.deepEqual([called, fs.readdirSync(l.at('tmp'))], [false, []])
 })
+
+// ---- deleting ----
+/** Everything a move could change, for every folder, file and link below here. The change time of what was moved itself is not one of them. */
+const deep = dir => [dir, ...fs.readdirSync(dir, { recursive: true }).sort().map(f => path.join(dir, f))].map(p => { const s = fs.lstatSync(p, { bigint: true }); return [p, s.ino, s.mode, s.size, s.mtimeNs, s.isSymbolicLink() ? fs.readlinkSync(p) : ''].join(' ') })
+const kindsOf = p => p.notes.map(n => n.kind), noteOf = (p, kind) => p.notes.find(n => n.kind === kind), ALWAYS = ['copy-stays', 'not-searched']
+const there = (l, ...rels) => rels.map(rel => fs.lstatSync(l.at(rel), { throwIfNoEntry: false }) !== undefined)
+const DEL = (l, folder, more) => l.plan('delete', folder, more)
+/** Planned without writing, applied, looked at and undone: the very same folders and links are back. Gives the plan. */
+function deletes(l, look, folder, more) {
+  const before = l.tree(), p = DEL(l, folder, more)
+  assert.equal(p.ok, true, p.why); assert.deepEqual(l.tree(), before, 'a plan writes nothing')
+  const moved = p.changes.filter(c => c.via === 'tree').map(c => c.from), was = moved.map(deep)
+  const r = applyChanges(p, { homeDir: l.home })
+  assert.equal(r.ok, true, r.why); look(p)
+  const back = undoRecord(r.id, { homeDir: l.home })
+  assert.equal(back.ok, true, back.why); assert.equal(back.discarded, true)
+  assert.deepEqual([l.tree(), moved.map(deep)], [before, was]); assert.deepEqual(fs.readdirSync(l.at('tmp')), [])
+  return p
+}
+const names = (l, p) => p.changes.map(c => `${c.via} ${path.relative(l.root, c.from ?? c.file)}`)
+const claudeHas = (l, folder, dir = 'home/.claude/skills') => fs.existsSync(l.at(dir, folder, 'SKILL.md'))
+
+for (const scope of ['user', 'repo']) for (const who of ['both', 'claude-code', 'codex']) test(`delete ${scope}, ${who}: what is in the place goes, with what was set for it, and comes back whole`, t => {
+  const l = lab(t), folder = scope === 'user' ? 'cp' : 'rskill', at = scope === 'user' ? 'home' : 'repo', cc = `${at}/.claude/skills/${folder}`, cx = `${at}/.agents/skills/${folder}`, file = scope === 'user' ? USER : LOCAL
+  if (scope === 'user') { l.skill(cc); l.skill(cx) }
+  l.write(file, over({ [folder]: 'off', beta: 'off' })); l.rule(`path = "${l.at(cx, 'SKILL.md')}"`); l.rule(`path = "${l.md('beta')}"`)
+  deletes(l, p => {
+    assert.deepEqual(names(l, p), [...(who !== 'codex' ? [`tree ${cc}`] : []), ...(who !== 'claude-code' ? [`tree ${cx}`] : []), ...(who !== 'codex' ? [`json ${file}`] : []), ...(who !== 'claude-code' ? [`codex-rule ${CONFIG}`] : [])])
+    assert.deepEqual(there(l, cc, cx), [who === 'codex', who === 'claude-code'])
+    assert.deepEqual(JSON.parse(l.read(file)), over(who === 'codex' ? { [folder]: 'off', beta: 'off' } : { beta: 'off' }))
+    assert.equal(l.read(CONFIG).includes(l.at(cx)), who === 'claude-code'); assert.ok(l.read(CONFIG).includes(l.md('beta')))
+    assert.equal(p.codex !== null, who !== 'claude-code')
+  }, folder, { who, scope })
+})
+
+// shape: [set up, folder, more, the place that has to be named]
+const NEEDED = {
+  chain: [l => { l.skill('home/dot/x-ch'); l.link(l.at('home/dot/x-ch'), 'home/.agents/skills/x-ch'); l.link('../../.agents/skills/x-ch', 'home/.claude/skills/x-ch') }, 'x-ch', CX, '~/.claude/skills/x-ch (Claude Code)'],
+  difname: [l => { l.skill('home/.agents/skills/x-bar'); l.link('../../.agents/skills/x-bar', 'home/.claude/skills/x-foo') }, 'x-bar', {}, '~/.claude/skills/x-foo (Claude Code)'],
+  repo2user: [l => { l.skill('home/.agents/skills/x-u'); l.link(l.at('home/.agents/skills/x-u'), 'repo/.claude/skills/x-u') }, 'x-u', CX, 'repo/.claude/skills/x-u (Claude Code)'],
+  user2repo: [l => { l.skill('repo/.claude/skills/x-r'); l.link(l.at('repo/.claude/skills/x-r'), 'home/.claude/skills/x-r') }, 'x-r', { ...CC, ...REPO }, '~/.claude/skills/x-r (Claude Code)'],
+  gstack: [l => { l.skill('home/.claude/skills/x-pack'); l.skill('home/.claude/skills/x-pack/x-inner'); l.link(l.at('home/.claude/skills/x-pack/x-inner/SKILL.md'), 'home/.claude/skills/x-inner/SKILL.md') }, 'x-pack', CC, '~/.claude/skills/x-inner (Claude Code)'],
+  parentlink: [l => { fs.rmSync(l.at('home/.claude/skills'), { recursive: true }); l.link('../.agents/skills', 'home/.claude/skills') }, 'alpha', CX, '~/.claude/skills/alpha (Claude Code)'],
+  codexlink: [l => l.link(l.at('home/.codex/skills/cxonly'), 'home/.claude/skills/cxonly'), 'cxonly', CX, '~/.claude/skills/cxonly (Claude Code)'],
+  linked: [() => {}, 'alpha', CX, '~/.claude/skills/alpha (Claude Code)'],
+}
+for (const [name, [setup, folder, more, place]] of Object.entries(NEEDED)) test(`${name}: what would break somewhere else is refused, with its name, and off is the way`, t => {
+  const l = lab(t); setup(l)
+  const before = l.tree(), p = DEL(l, folder, more)
+  assert.equal(p.ok, false); assert.ok(p.breaks.some(b => b.endsWith(place)), p.why); assert.match(p.why, /this would stop working: .*You can turn it off instead/); assert.deepEqual(l.tree(), before)
+})
+test('a link into the folder that is spelled with other capitals counts on a Mac', { skip: process.platform !== 'darwin' && 'only a Mac takes them for the same' }, t => {
+  const l = lab(t); l.link('../../.Agents/skills/BETA', 'home/.claude/skills/loud')
+  assert.ok(DEL(l, 'beta').breaks.some(b => b.includes('/loud')))
+})
+test('repodir, homerepo: a folder that is really the one of the user is no skill of the project', t => {
+  const l = lab(t); fs.rmSync(l.at('repo/.claude/skills'), { recursive: true }); l.link(l.at('home/.claude/skills'), 'repo/.claude/skills')
+  assert.equal(l.refused('home/.claude/skills/solo', /is there for all projects/, 'delete', 'solo', { ...CC, ...REPO }).elsewhere, true)
+  execFileSync('git', ['-C', l.home, 'init', '-q']); for (const cwd of ['home', 'home/.agents']) l.refused('home', /is your home folder/, 'delete', 'alpha', { ...REPO, cwd })
+})
+test('parentlink, codexcopy-delete, codexlink, chain: for both, every place goes once, and the files behind a link stay', t => {
+  let l = lab(t); NEEDED.parentlink[0](l)
+  deletes(l, p => { assert.deepEqual(names(l, p), ['tree home/.claude/skills/alpha']); assert.deepEqual(there(l, 'home/.agents/skills/alpha'), [false]) }, 'alpha')
+  l = lab(t); l.skill('home/.codex/skills/alpha')
+  deletes(l, () => assert.deepEqual(there(l, 'home/.claude/skills/alpha', 'home/.agents/skills/alpha', 'home/.codex/skills/alpha'), [false, false, false]), 'alpha')
+  l = lab(t); NEEDED.codexlink[0](l)
+  deletes(l, () => assert.deepEqual(there(l, 'home/.claude/skills/cxonly', 'home/.codex/skills/cxonly'), [false, false]), 'cxonly')
+  l = lab(t); NEEDED.chain[0](l)
+  const p = deletes(l, () => assert.deepEqual(there(l, 'home/.claude/skills/x-ch', 'home/.agents/skills/x-ch', 'home/dot/x-ch/SKILL.md'), [false, false, true]), 'x-ch')
+  assert.deepEqual(noteOf(p, 'link-only').paths, ['~/dot/x-ch'])
+  assert.deepEqual([noteOf(DEL(l, 'x-ch', CC), 'link-only').paths, noteOf(DEL(l, 'x-ch', CC), 'stays').paths], [['~/dot/x-ch'], ['~/.agents/skills/x-ch']])
+})
+test('nested, otheragents: what goes with it and what will lead nowhere is said', t => {
+  const l = lab(t); l.skill('home/.agents/skills/x-pack'); l.skill('home/.agents/skills/x-pack/deep/x-inner')
+  assert.deepEqual(noteOf(deletes(l, () => {}, 'x-pack', CX), 'inside').names, ['x-inner'])
+  const dirs = ['.pi/agent/skills', '.cursor/skills', '.config/opencode/skills', '.gemini/config/skills']
+  for (const d of dirs) l.link(l.at('home/.agents/skills/beta'), `home/${d}/beta`)
+  l.link('../../.agents/skills/rskill', 'repo/.pi/skills/rskill')
+  assert.deepEqual(noteOf(deletes(l, () => {}, 'beta'), 'breaks').places, dirs.map((d, i) => ({ agent: ['pi', 'cursor', 'opencode', 'antigravity'][i], path: `~/${d}/beta` })))
+  assert.deepEqual(noteOf(DEL(l, 'rskill', REPO), 'breaks').places.map(p => p.agent), ['pi'])
+})
+test('case: only the folder that is spelled like this goes', t => {
+  const l = lab(t); l.skill('home/.agents/skills/X-Case'); l.skill('home/.claude/skills/x-case')
+  const p = deletes(l, () => assert.deepEqual(fs.readdirSync(l.at('home/.agents/skills')).includes('X-Case'), true), 'x-case')
+  assert.deepEqual(noteOf(p, 'not-there'), { kind: 'not-there', agent: 'codex' })
+})
+test('cwd: the folder mamemop was started in does not go', t => {
+  const l = lab(t); fs.mkdirSync(l.at('repo/.claude/skills/rskill/scripts'))
+  for (const cwd of ['repo/.claude/skills/rskill', 'repo/.claude/skills/rskill/scripts']) l.refused('repo/.claude/skills/rskill', /mamemop was started in/, 'delete', 'rskill', { ...CC, ...REPO, cwd })
+})
+test('twin, del-user-twin, del-repo-twin: while another skill has the name, its "off" stays', t => {
+  const l = lab(t); l.skill('repo/.claude/skills/solo'); l.write(USER, over({ solo: 'off' }))
+  let p = deletes(l, () => assert.equal(l.claude('solo'), 'off'), 'solo', CC)
+  assert.deepEqual([names(l, p), noteOf(p, 'stays').paths, noteOf(p, 'setting-kept').file], [['tree home/.claude/skills/solo'], [l.at('repo/.claude/skills/solo')], '~/.claude/settings.json'])
+  fs.rmSync(l.at(USER)); l.write(LOCAL, over({ solo: 'off' }))
+  p = deletes(l, () => assert.equal(l.claude('solo'), 'off'), 'solo', { ...CC, ...REPO }); assert.ok(noteOf(p, 'setting-kept'))
+  p = DEL(l, 'rskill', { ...CC, ...REPO }); assert.equal(noteOf(p, 'stays'), undefined)
+  l.write(LOCAL, over({ rskill: 'off' })); assert.deepEqual(names(l, DEL(l, 'rskill', { ...CC, ...REPO })), ['tree repo/.claude/skills/rskill', `json ${LOCAL}`])
+  l.worktree(); p = DEL(l, 'rskill', { ...CC, ...REPO }) // the settings of the main folder count in a worktree too, and it has the skill
+  assert.deepEqual([names(l, p), noteOf(p, 'stays').paths, kindsOf(p).includes('one-worktree')], [['tree repo/.claude/skills/rskill'], [l.at('wt/.claude/skills/rskill')], true])
+})
+test('settings elsewhere that turn it off, and settings nobody can read, stay and are named', t => {
+  const l = lab(t); l.write(SHARED, over({ solo: 'off' }))
+  assert.equal(noteOf(deletes(l, () => {}, 'solo', CC), 'setting-stays').file, l.at(SHARED))
+  l.write(USER, over({ solo: false })); assert.match(noteOf(deletes(l, () => {}, 'solo', CC), 'setting-unread').why, /value for "solo"/)
+  l.write(SHARED, over({ rskill: 'off' })); l.link('settings.json', LOCAL)
+  assert.deepEqual(names(l, deletes(l, () => {}, 'rskill', { ...CC, ...REPO })), ['tree repo/.claude/skills/rskill'])
+})
+test('command-twin: the command that takes over the name is announced, unless a skill keeps it', t => {
+  const l = lab(t); l.write('home/.claude/commands/solo.md', 'x')
+  assert.deepEqual(noteOf(DEL(l, 'solo', CC), 'command-runs').paths, ['~/.claude/commands/solo.md']); l.skill('repo/.claude/skills/solo'); assert.equal(noteOf(DEL(l, 'solo', CC), 'command-runs'), undefined)
+})
+test('link-delete, quote-delete: a rule by path goes, however the path is written, and nothing around it', t => {
+  const l = lab(t); l.skill('home/dot/linked'); for (const d of ['.agents', '.claude']) l.link(l.at('home/dot/linked'), `home/${d}/skills/skill-l`)
+  l.skill('home/.agents/skills/x-q"u'); const plain = l.read(CONFIG)
+  for (const [folder, p] of [['skill-l', `"${l.at('home/dot/linked/SKILL.md')}"`], ['skill-l', `"${l.at('home/.agents/skills/skill-l/SKILL.md')}"`], ['x-q"u', `'${l.at('home/.agents/skills/x-q"u/SKILL.md')}'`], ['x-q"u', JSON.stringify(l.at('home/.agents/skills/x-q"u/SKILL.md'))]]) {
+    l.write(CONFIG, plain + '# above\n'); l.rule(`path = ${p}`); l.rule(`path = ${p} # again`); fs.appendFileSync(l.at(CONFIG), '\n# below\n[tools]\nweb_search = true\n')
+    deletes(l, () => assert.equal(l.read(CONFIG), `${plain}# above\n\n# below\n[tools]\nweb_search = true\n`), folder)
+  }
+})
+test('an edit of config.toml after the delete stays, and the rule goes back to its place', t => {
+  const l = lab(t); l.skill('home/.agents/skills/ruled'); const md = l.at('home/.agents/skills/ruled/SKILL.md')
+  for (const eol of ['\n', '\r\n']) {
+    l.write(CONFIG, `model = "x"\n\n# mine\n[[skills.config]]\npath = "${l.md('beta')}"\nenabled = false\n\n# why\n[[skills.config]]\npath = "${md}"\nenabled = false\n\n# for tools\n[tools]\nweb_search = true\n`.replace(/\n/g, eol))
+    const was = l.read(CONFIG), r = applyChanges(DEL(l, 'ruled'), { homeDir: l.home }); assert.ok(r.ok, r.why)
+    fs.appendFileSync(l.at(CONFIG), `[projects."/new"]${eol}trust_level = "trusted"${eol}`)
+    const back = undoRecord(r.id, { homeDir: l.home }); assert.equal(back.ok, true, back.why)
+    assert.equal(l.read(CONFIG), `${was}[projects."/new"]${eol}trust_level = "trusted"${eol}`)
+  }
+})
+test('tilde-delete: rules with ~ or a name stay, and it is said that they will still count', t => {
+  const l = lab(t), plain = l.read(CONFIG), mine = `path = "${l.md('beta')}"`
+  for (const [rules, calls] of [[['path = "~/.agents/skills/beta/SKILL.md"'], 0], [['name = "beta"'], 0], [[mine, 'path = "~/.agents/skills/beta/SKILL.md"'], 1], [[mine], 1], [[], 0], [['name = "alpha"'], 0]]) {
+    l.write(CONFIG, plain); rules.forEach(r => l.rule(r)); const n = l.calls(), p = DEL(l, 'beta')
+    assert.deepEqual([!!noteOf(p, 'rule-stays'), p.changes.filter(c => c.via === 'codex-rule').length, l.calls() - n], [/~|"beta"/.test(rules.join()) , rules.includes(mine) ? 1 : 0, calls], rules.join())
+    assert.equal(asksCodex({ action: 'delete', scope: 'user', who: 'both', folder: 'beta' }, { home: l.home, cwd: l.repo }), calls === 1)
+  }
+  l.write(CONFIG, `[skills]\nconfig = [ { path = "${l.md('beta')}", enabled = false } ]\n`); assert.ok(noteOf(deletes(l, () => {}, 'beta'), 'rule-stays'))
+})
+test('a rule that is about a skill of another place too stays', t => {
+  const l = lab(t); l.skill('home/dot/two'); l.link(l.at('home/dot/two'), 'home/.agents/skills/two'); l.link(l.at('home/dot/two'), 'repo/.agents/skills/two'); l.rule(`path = "${l.at('home/dot/two/SKILL.md')}"`)
+  const p = deletes(l, () => {}, 'two', CX); assert.deepEqual([names(l, p), noteOf(p, 'rule-kept').paths], [['tree home/.agents/skills/two'], [l.at('repo/.agents/skills/two')]])
+})
+test('no-codex: without a rule the folder goes, with one it is refused', t => {
+  const l = lab(t, { codex: false }); deletes(l, () => assert.deepEqual(there(l, 'home/.claude/skills/alpha', 'home/.agents/skills/alpha'), [false, false]), 'alpha')
+  l.write(CONFIG, ''); l.rule(`path = "${l.md('alpha')}"`); l.refused(CONFIG, /has a rule for this skill.*the codex command was not found/, 'delete')
+  l.write(CONFIG, `[[skills.config]]\npath = "${l.md('alpha')}"\nenabled = \n`); l.refused(CONFIG, /cannot read/, 'delete')
+})
+test('empty-delete, ctor, proto: odd settings and odd names', t => {
+  const l = lab(t); for (const n of ['constructor', '__proto__']) l.skill(`home/.claude/skills/${n}`)
+  l.write(USER, ''); deletes(l, () => {}, 'alpha')
+  l.write(USER, over({})); for (const n of ['constructor', '__proto__']) deletes(l, p => { assert.equal(p.changes.length, 1); assert.equal(claudeHas(l, n), false) }, n, CC)
+})
+test('a locked or read-only place is refused in the preview', t => {
+  const l = lab(t); l.write(USER, over({ solo: 'off' })); fs.chmodSync(l.at(USER), 0o444); l.refused(USER, /read-only/, 'delete', 'solo', CC); fs.chmodSync(l.at(USER), 0o644)
+  for (const dir of ['home/.claude/skills', 'home/.claude/skills/solo']) { fs.chmodSync(l.at(dir), 0o555); try { l.refused('home/.claude/skills/solo', /cannot be opened or changed/, 'delete', 'solo', CC) } finally { fs.chmodSync(l.at(dir), 0o755) } }
+})
+test('what is always said: the copy stays, Git shows it when the home folder is a repository, and not everywhere was looked', t => {
+  const l = lab(t); assert.deepEqual(kindsOf(DEL(l, 'solo', CC)), ALWAYS)
+  execFileSync('git', ['-C', l.home, 'init', '-q']); assert.ok(kindsOf(DEL(l, 'solo', CC)).includes('copy-untracked')); l.write('home/.gitignore', '.mamemop-backups\n'); assert.deepEqual(kindsOf(DEL(l, 'solo', CC)), ALWAYS)
+})
+test('5, 6: a skill that became a link, was installed again or edited after the preview is not deleted', t => {
+  const at = 'home/.claude/skills/solo'
+  for (const [meddle, ok] of [[l => { fs.rmSync(l.at(at), { recursive: true }); l.link('../../.agents/skills/alpha', at) }, true], [l => { fs.rmSync(l.at(at), { recursive: true }); l.skill(at) }, true], [l => fs.appendFileSync(l.at(at, 'SKILL.md'), 'more\n'), true], [l => l.write(`${at}/new.txt`, 'x'), true], [l => l.link(l.at(at), 'repo/.claude/skills/uses-it'), false], [l => fs.rmSync(l.at(at), { recursive: true }), false]]) {
+    const l = lab(t), { seen, changes } = DEL(l, 'solo', CC); meddle(l); const before = l.tree()
+    const r = applyChanges(() => DEL(l, 'solo', CC), { expect: seen, homeDir: l.home })
+    assert.deepEqual([r.ok, r.moved, r.plan.ok], [false, true, ok]); assert.deepEqual(l.tree(), before)
+    const old = applyChanges({ label: 'x', changes }, { homeDir: l.home }) // the engine says the same without being asked for a new plan
+    if (ok) assert.match(old.why, /since the preview|just now/); if (ok) assert.deepEqual(l.tree(), before)
+  }
+})
+test('4: off, then deleted: the delete is undone first, and then both are gone', t => {
+  const l = lab(t), start = l.tree(), args = ['rskill', { ...CX, ...REPO }], o = { homeDir: l.home }
+  const off = applyChanges(l.plan('off', ...args), o), del = applyChanges(DEL(l, ...args), o); assert.ok(off.ok && del.ok, del.why)
+  const now = l.tree(), no = undoRecord(off.id, o); assert.deepEqual([no.ok, l.tree()], [false, now]); assert.match(no.why, /undone first/)
+  assert.ok(undoRecord(del.id, o).ok); assert.equal(l.codexSays('rskill', 'repo/.agents/skills'), 'off'); assert.ok(undoRecord(off.id, o).ok); assert.deepEqual(l.tree(), start)
+})

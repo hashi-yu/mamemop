@@ -3,7 +3,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { isBlockedCredentialFile } from './redact.mjs'
-import { claudeConfigDir, codexHome } from './config-roots.mjs'
+import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 import { parseTomlSections } from './mcp.mjs'
 
 const VALUES = new Set(['on', 'off', 'name-only', 'user-invocable-only'])
@@ -50,8 +50,55 @@ export function skillPlaces(where) {
   })
 }
 
+/** Folders where other tools look for skills. Which of theirs are on is not known here. */
+function otherRoots({ home, project }) {
+  return [
+    ['pi', path.join(piAgentDir(home), 'skills')], ['cursor', path.join(home, '.cursor/skills')], ['opencode', path.join(home, '.config/opencode/skills')],
+    ['antigravity', path.join(home, '.gemini/skills')], ['antigravity', path.join(home, '.gemini/config/skills')],
+    ['pi', path.join(project.root, '.pi/skills')], ['cursor', path.join(project.root, '.cursor/skills')], ['opencode', path.join(project.root, '.opencode/skills')],
+  ].map(([agent, dir]) => ({ agent, scope: 'other', dir }))
+}
+// A Mac takes ALPHA for alpha in the target of a link, however the folder is spelled.
+const spelled = process.platform === 'darwin' ? p => p.normalize('NFC').toLowerCase() : p => p
+/** Is p this folder, or in it? Both are real paths. */
+export const within = (p, root) => { p = spelled(p); root = spelled(root); return p === root || p.startsWith(root + path.sep) }
+/** Follows links one at a time, so that every place on the way is seen: passes(p, roots) tells whether p or anything it leads through is one of these or in one. */
+function walker() {
+  const links = new Map() // where each path leads, or null: thousands of skills share the folders above them
+  const linkAt = p => { if (!links.has(p)) { let to = null; try { to = fs.readlinkSync(p) } catch {} links.set(p, to) } return links.get(p) }
+  return function passes(p, roots) { // roots: spelled the way that counts, with a separator after each
+    const todo = p.split(path.sep).filter(Boolean)
+    let at = path.sep, left = 40
+    while (todo.length) {
+      const name = todo.shift()
+      if (name === '.' || name === '') continue
+      if (name === '..') { at = path.dirname(at); continue }
+      const next = at === path.sep ? at + name : at + path.sep + name, to = linkAt(next), key = spelled(next) + path.sep
+      if (roots.some(root => key.startsWith(root))) return true
+      if (to === null) { at = next; continue }
+      if (!left--) return false
+      if (path.isAbsolute(to)) at = path.sep
+      todo.unshift(...to.split(path.sep))
+    }
+    return false
+  }
+}
+/**
+ * Every place of a skill that works now and would not work any more without `targets`, the real paths of folders or links that are to go: the skill folder or its SKILL.md
+ * is one of them, is in one of them, or leads through one. [{ agent, scope, folder, entry }], those that are to go included; scope is 'other' for tools apart from Claude Code and Codex.
+ */
+export function usersOf(targets, where) {
+  const passes = walker(), roots = targets.map(t => spelled(t) + path.sep)
+  return [...skillRoots(where), ...otherRoots(where)].flatMap(({ agent, scope, dir }) => {
+    let names = []
+    try { names = fs.readdirSync(dir) } catch {}
+    return names.map(folder => ({ agent, scope, folder, entry: path.join(dir, folder) })).filter(({ entry }) => { const md = path.join(entry, 'SKILL.md'); return passes(md, roots) && fs.existsSync(md) })
+  })
+}
+
 // ---- Claude Code ----
-function readOverrides(file) {
+/** What one settings file says about skills: { status: ok, absent or ignored, why, overrides }. */
+export function readOverrides(file) {
   const ignored = why => ({ status: 'ignored', why, overrides: {} }), absent = { status: 'absent', why: null, overrides: {} }
   if (isBlockedCredentialFile(file)) return ignored('it cannot be read')
   let text

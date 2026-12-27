@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { findProject } from '../src/collect.mjs'
-import { claudeLayers, claudeState, codexState, hasRelativeSkillRule, skillPlaces, skillStates } from '../src/skill-state.mjs'
+import { claudeLayers, claudeState, codexState, hasRelativeSkillRule, skillPlaces, skillStates, usersOf, within } from '../src/skill-state.mjs'
 
 for (const name of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME']) delete process.env[name]
 
@@ -179,4 +179,22 @@ test('relative skill rules are found however they are written', () => {
   const rule = p => `[[skills.config]]\npath = ${p}\nenabled = false\n`
   for (const text of [rule('"skills/a/SKILL.md"'), rule("'../a/SKILL.md'"), '\uFEFF' + rule('"./a"'), rule('"/ok"') + rule('"a"'), '[[ skills . "config" ]]\n"path" = "a"\n', '[skills]\nconfig = [\n  { path = "/ok" },\n  { enabled = false, path = "a" },\n]\n', 'skills.config = [{ path = "a" }]\n', 'skills = { config = [{ path = "a" }] }\n']) assert.equal(hasRelativeSkillRule(text), true, text)
   for (const text of ['', rule('"/a/SKILL.md"'), rule('"~/a/SKILL.md"'), rule("'/a'"), '[[skills.config]]\nname = "a"\nenabled = false\n', '[mcp_servers.a]\npath = "rel"\n', 'path = "rel"\n', '# [[skills.config]]\n# path = "rel"\n']) assert.equal(hasRelativeSkillRule(text), false, text)
+})
+
+test('usersOf: every place that leads through what is to go, one link at a time, for both agents and in every folder', t => {
+  const l = lab(t), users = (...targets) => usersOf(targets.map(x => l.at(x)), l.where('repo/pkg')).map(u => `${u.agent} ${u.scope} ${path.relative(l.root, u.entry)}`)
+  l.skill('home/dot/real'); l.link('../../dot/real', 'home/.agents/skills/a'); l.link('../../.agents/skills/a', 'home/.claude/skills/b'); l.link(l.at('home/.claude/skills/b'), 'repo/.claude/skills/c'); l.link(l.at('repo/.claude/skills/c/SKILL.md'), 'repo/pkg/.codex/skills/d/SKILL.md')
+  l.link(l.at('home/.agents/skills/a'), 'home/.cursor/skills/a'); l.link('../.agents/skills/./x/../a', 'home/.pi/agent/skills/up'); l.link('../../../.agents/skills/a', 'home/.gemini/config/skills/a')
+  l.skill('home/.agents/skills/other'); l.link('../../.agents/skills/a/gone', 'home/.claude/skills/broken'); l.link('loop', 'home/.claude/skills/loop'); l.write('home/.claude/skills/README.md', 'x')
+  const tail = ['claude-code repo repo/.claude/skills/c', 'codex repo repo/pkg/.codex/skills/d']
+  assert.deepEqual(users('home/dot/real'), ['claude-code user home/.claude/skills/b', 'codex user home/.agents/skills/a', ...tail, 'cursor other home/.cursor/skills/a', 'antigravity other home/.gemini/config/skills/a'])
+  assert.deepEqual(users('home/.agents/skills/a'), users('home/dot/real')); assert.deepEqual(users('home/.claude/skills/b'), ['claude-code user home/.claude/skills/b', ...tail]); assert.deepEqual(users('repo/.claude/skills/c'), tail)
+  assert.deepEqual(users('home/.agents/skills/other'), ['codex user home/.agents/skills/other']); assert.deepEqual(users('home/.agents/skills/oth'), []); assert.deepEqual(users(), [])
+  assert.deepEqual([within('/a/b', '/a/b'), within('/a/b/c', '/a/b'), within('/a/bc', '/a/b')], [true, true, false])
+})
+test('usersOf looks through 200 skills in 7 folders without being noticed', t => {
+  const l = lab(t), dirs = ['home/.claude', 'home/.codex', 'home/.pi/agent', 'home/.cursor', 'home/.config/opencode', 'home/.gemini/config']
+  for (let i = 0; i < 200; i++) { l.skill(`home/.agents/skills/s${i}`); for (const d of dirs) l.link(l.at(`home/.agents/skills/s${i}`), `${d}/skills/s${i}`) }
+  const where = l.where(), times = Array.from({ length: 5 }, () => { const from = performance.now(); assert.equal(usersOf([l.at('home/.agents/skills/s77')], where).length, 7); return performance.now() - from }).sort((a, b) => a - b)
+  t.diagnostic(`${times.map(x => x.toFixed(1)).join(', ')} ms`); assert.ok(times[2] < 200, `${times}`)
 })
