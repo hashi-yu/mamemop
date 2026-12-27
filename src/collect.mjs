@@ -480,8 +480,12 @@ function askPlan(id) {
   return null
 }
 
+function answerSkills(names) {
+  return Array.isArray(names) ? names.filter(name => typeof name === 'string' && name.trim() !== '') : null
+}
+
 export function parseAnswer(stdout) {
-  try { const names = JSON.parse(/\{[\s\S]*\}/.exec(stdout)[0]).skills; return Array.isArray(names) ? names : null } catch { return null }
+  try { return answerSkills(JSON.parse(/\{[\s\S]*\}/.exec(stdout)[0]).skills) } catch { return null }
 }
 
 function askAgents() { // launches each agent once; costs tokens
@@ -540,7 +544,8 @@ function agentsLoaded(ask) {
     if (agent.id === 'codex') return { ...agent, how: null, skills: null, ...codexNative(ask) }
     const answer = answers[agent.name]
     if (!answer) return { ...agent, how: null, skills: null }
-    if (Array.isArray(answer.skills)) return { ...agent, how: 'asked', at: answer.at, skills: answer.skills }
+    const skills = answerSkills(answer.skills)
+    if (skills) return { ...agent, how: 'asked', at: answer.at, skills }
     return { ...agent, how: 'failed', reason: answer.reason || askPlan(agent.id)?.reason || 'no parsable answer', skills: null }
   })
 }
