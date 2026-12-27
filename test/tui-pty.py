@@ -2221,6 +2221,7 @@ def changes(cols, rows):
     write(at('.codex/takt-notify.sh'), f'#!/bin/sh\nexport TAKT_TOKEN={secrets["script export"]}\n', 0o755)  # its app was removed
     takt = glob.glob('/Applications/*[tT]akt*') or subprocess.run(['pgrep', '-f', r'/\.takt/'], capture_output=True).stdout
     backups, seen = at('.mamemop-backups'), []
+    lines = lambda text: sorted(l for l in text.split('\n') if l)  # tables that stood at the end come back after what was added there since
     session = lambda: App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=at('projects/app'))
 
     def do(*ks):  # each change starts loading again, so let that settle: its frames must not be taken for the answer to a key
@@ -2309,36 +2310,48 @@ def changes(cols, rows):
         a.ready(); page_of(*LINK); do(b'f', ENTER, ENTER); page_of(*LINK[:2], 'skill:~/.agents/skills/manual-0'); do(b'f', ENTER, ENTER); both = linked('demo') and linked('manual-0')
         do(b'u', ENTER, ENTER); half = linked('demo') and not os.path.lexists(f'{skills}/manual-0')
         do(b'u', ENTER, ENTER); ok('two changes are undone one by one, latest first', both and half and contents(home) == original)
-        page_of(*FOLDERS); do(b'f', ENTER); write(config, read(config) + '# added by hand\n'); do(b'u'); t = a.pane()
+        page_of(*FOLDERS); do(b'f', ENTER); was = original[config][1].decode(); write(config, read(config) + '# added by hand\n'); do(b'u'); t = a.pane()
         ok('u warns when the file was edited since, instead of undoing', a.st['page'] == 'change:preview' and '~/.codex/config.toml was edited after this change' in t and 'added by hand' in read(config), a.text())
-        do(ENTER, ESC); ok('and does it once confirmed', contents(home) == original)
+        ok('and says that the later edit stays', 'Only what this app changed goes back. Your later edits stay.' in t and 'takes back what this app changed, and nothing else' in t, t)
+        do(ENTER); t = a.pane(); ok('and once confirmed takes back its own change only', 'Undone. Your later edits are still there.' in t and 'Everything is back' not in t and lines(read(config)) == lines(was + '# added by hand\n') and not os.path.exists(backups), a.text())
+        do(ESC); write(config, was); ok('nothing else was touched', contents(home) == original); page_of('look', 'find:shortcut'); do(b'f', ENTER, b'u', ESC)  # reads everything again
+        page_of(*FOLDERS); do(b'f', ENTER); write(config, read(config) + '[projects."/no/such/folder/one"]\ntrust_level = "untrusted"\n'); held = read(config); do(b'u'); t = a.pane()
+        ok('an edit in the same place is never overwritten: u says so and offers nothing', a.st['page'] == 'change:preview' and 'cannot be undone right now' in t and '~/.codex/config.toml was edited after this change, in the same place.' in t and 'Enter apply' not in a.keys_shown() and len(os.listdir(backups)) == 1, a.text())
+        do(b'y', ENTER); ok('and no key does it anyway', read(config) == held and len(os.listdir(backups)) == 1, a.text())
+        write(config, held.replace('[projects."/no/such/folder/one"]\ntrust_level = "untrusted"\n', '')); do(ESC, b'u', ENTER); ok('once that edit is gone, u works again', 'Undone.' in a.pane() and contents(home) == original, a.text())
+        os.makedirs(backups, 0o700); write(f'{backups}/lock', f'{os.getpid()}-0a0a0a0a', 0o600); page_of('look', 'find:shortcut'); do(b'f', ENTER); t = a.pane(); shutil.rmtree(backups)
+        ok('while another window changes files, nothing is written and it says so', 'Nothing was changed' in t and 'Another mamemop is changing files right now' in t and contents(home) == original, a.text())
+        do(ESC)
         page_of(*FOLDERS); do(b'f'); write(config, read(config).replace('/no/such/folder/one', home)); mine = read(config)
         do(ENTER); ok('files that changed under an open preview are shown again, not written', a.st['page'] == 'change:preview' and 'the preview was updated' in a.pane() and 'Remove 1 deleted folder' in a.pane() and 'cannot be fixed' not in a.pane() and read(config) == mine, a.text())
         do(ESC); write(config, mine.replace(home, '/no/such/folder/one')); page_of('look', 'find:shortcut'); os.chmod(skills, 0o555)
         do(b'f', ENTER); t = a.pane(); os.chmod(skills, 0o755)
-        ok('a change that fails says so and leaves nothing behind', 'Nothing was changed' in t and 'could not write' in t and not os.path.exists(backups) and contents(home) == original, a.text())
+        ok('a change that fails says so and leaves nothing behind', 'Nothing was changed' in t and '~/.claude/skills cannot be opened or changed with your permissions.' in t and not os.path.exists(backups) and contents(home) == original, a.text())
         do(ESC); end('edits made elsewhere')
 
     # something else writes while a preview is open, or between a change and its undo
     demo, asks = f'{skills}/demo', lambda: a.st['page'] == 'change:preview' and 'the preview was updated' in a.pane()
+    stuck = lambda t: 'cannot be undone right now' in t and 'Enter apply' not in a.keys_shown()
     kept = lambda: len(os.listdir(backups)) == 1 if os.path.isdir(backups) else False
     with session() as a:
-        a.ready(); page_of(*LINK); do(b'f', ENTER, ENTER, b'u'); os.unlink(demo); write(f'{demo}/SKILL.md', 'mine'); do(ENTER); t = a.pane()
-        ok('race: a folder put in place of the shortcut stops the undo and is shown', asks() and '~/.claude/skills/demo was edited after this change' in t and read(f'{demo}/SKILL.md') == 'mine' and kept(), a.text())
+        a.ready(); page_of(*LINK); do(b'f', ENTER, ENTER, b'u'); leads = os.readlink(demo); os.unlink(demo); write(f'{demo}/SKILL.md', 'mine'); do(ENTER); t = a.pane()
+        ok('race: a folder put in place of the shortcut stops the undo and is shown', asks() and stuck(t) and '~/.claude/skills/demo was edited after this change' in t and read(f'{demo}/SKILL.md') == 'mine' and kept(), a.text())
         do(ESC); shutil.rmtree(demo); os.symlink('../../.agents/skills/manual-2', demo)
-        do(b'u'); ok('race: a shortcut that now leads elsewhere is a reason to ask', '~/.claude/skills/demo was edited after this change' in a.pane() and os.path.islink(demo), a.text())
-        do(ENTER); ok('race: and is removed once confirmed', 'Undone.' in a.pane() and not os.path.lexists(demo) and contents(home) == original, a.text())
+        do(b'u'); ok('race: a shortcut that now leads elsewhere stops it too', stuck(a.pane()) and '~/.claude/skills/demo was edited after this change' in a.pane() and os.path.islink(demo), a.text())
+        do(ENTER); ok('race: and is not removed', os.path.islink(demo) and kept(), a.text())
+        os.unlink(demo); os.symlink(leads, demo); do(ESC, b'u', ENTER); ok('race: with the shortcut as it was, u works again', 'Undone.' in a.pane() and not os.path.lexists(demo) and contents(home) == original, a.text())
 
         page_of(*FOLDERS); do(b'f', ENTER, ENTER, b'u'); write(config, read(config) + '# new work\n'); do(ENTER)
         ok('later: an edit made while the undo preview is open stops it', asks() and 'config.toml was edited after this change' in a.pane() and '# new work' in read(config) and kept(), a.text())
-        do(ENTER); ok('later: confirming what is now shown undoes it', 'Undone.' in a.pane() and contents(home) == original, a.text())
+        do(ENTER); ok('later: confirming what is now shown undoes it, and the edit stays', 'Undone. Your later edits' in a.pane() and lines(read(config)) == lines(was + '# new work\n'), a.text())
+        do(ESC); write(config, was); page_of('look', 'find:shortcut'); do(b'f', ENTER, b'u', ESC)
         page_of(*FOLDERS); do(b'f', ENTER); os.chmod(config, 0o600); do(b'u')
-        ok('mode: changed permissions are a reason to ask', a.st['page'] == 'change:preview' and 'permissions' in a.pane() and os.stat(config).st_mode & 0o777 == 0o600 and kept(), a.text())
-        do(ENTER); ok('mode: put back once confirmed', contents(home) == original)
+        ok('mode: changed permissions are a reason to ask', a.st['page'] == 'change:preview' and 'config.toml was edited after this change' in a.pane() and os.stat(config).st_mode & 0o777 == 0o600 and kept(), a.text())
+        do(ENTER); ok('mode: the content goes back, and the permissions stay as they were set', read(config) == was and os.stat(config).st_mode & 0o777 == 0o600, a.text()); os.chmod(config, 0o644); ok('mode: nothing else was touched', contents(home) == original)
 
         page_of(*LINK); do(b'f', ENTER); os.chmod(skills, 0o555)
         for how, ks in (('at once', [b'u']), ('later', [ESC, b'u', ENTER])):
-            do(*ks); t = a.pane(); ok(f'deny: an undo {how} that cannot remove the shortcut says so and keeps the copy', 'Could not undo everything' in t and 'press u to try again' in t and 'Everything is back' not in t and os.path.islink(demo) and kept(), a.text())
+            do(*ks); t = a.pane(); ok(f'deny: an undo {how} that cannot remove the shortcut says so and keeps the copy', stuck(t) and '~/.claude/skills cannot be opened or changed with your permissions.' in t and 'Everything is back' not in t and os.path.islink(demo) and kept(), a.text())
         os.chmod(skills, 0o755); do(ESC, b'u', ENTER); ok('deny: trying again works', 'Undone.' in a.pane() and contents(home) == original, a.text())
 
         # A folder that cannot be opened hides what is in it. Look at the disk only once it is open again.
@@ -2348,7 +2361,7 @@ def changes(cols, rows):
                 os.chmod(skills, 0); do(*ks); t = a.pane(); full = a.text(); copy = kept(); again = do(ESC, b'u').pane()
             finally:
                 os.chmod(skills, 0o755)
-            ok(f'locked: an undo {how} in a folder it cannot open says so', all('Could not undo everything' in x and 'press u to try again' in x and not re.search(r'Undone\.|was deleted|missing or damaged|was edited', x) for x in (t, again)), full)
+            ok(f'locked: an undo {how} in a folder it cannot open says so', all('cannot be undone right now' in x and 'cannot be opened or changed with your permissions.' in x and not re.search(r'Undone\.|was deleted|missing or damaged|was edited', x) for x in (t, again)), full)
             ok(f'locked: an undo {how} keeps the shortcut and the copy', copy and kept() and os.path.islink(demo), full)
             do(ESC, b'u', ENTER); ok(f'locked: after an undo {how}, trying again works and deletes the copy', 'Undone.' in a.pane() and contents(home) == original and not os.path.exists(backups), a.text())
 
@@ -2373,6 +2386,24 @@ def changes(cols, rows):
         do(ENTER); ok('private: confirming the warning applies it', '/no/such' not in read(config) and 'undo copy holds private values' in a.pane())
         do(b'u'); ok('private: and undo deletes the copy', read(config) == held and not os.path.exists(backups)); write(config, original[config][1].decode())
         end('writes from elsewhere')
+
+    # a mamemop that was stopped in the middle of a change: the next one puts it back after its first screen
+    manifest = lambda: os.path.join(backups, os.listdir(backups)[0], 'manifest.json')
+    def interrupted(*path):
+        page_of(*path); do(b'f', ENTER, ENTER); m = json.loads(read(manifest())); m.update(state='applying', pid=99999999); write(manifest(), json.dumps(m), 0o600)
+    with session() as a:
+        a.ready(); interrupted(*FOLDERS); end('stopped halfway')
+    with session() as a:
+        a.wait(lambda: a.st['page'] == 'change:result'); a.ready(); t = a.pane()
+        ok('stopped halfway: the next start puts it back and says so', 'An unfinished change was put back' in t and 'files are as they were before it' in t and contents(home) == original, a.text())
+        do(ENTER); ok('stopped halfway: closing it leads to the first screen, with nothing to undo', a.st['mode'] == 'columns' and 'u undo' not in a.keys_shown(), a.text())
+        interrupted(*FOLDERS); write(config, read(config) + '[projects."/no/such/folder/one"]\ntrust_level = "untrusted"\n'); held = read(config); end('put back')
+    for n in (1, 2):
+        with session() as a:
+            a.wait(lambda: a.st['page'] == 'change:result'); a.ready(); t = a.pane()
+            ok(f'stopped halfway, then edited, start {n}: nothing is overwritten, and it says where the files are', 'An unfinished change needs a look' in t and 'in the same place.' in t and '~/.mamemop-backups/' in t and read(config) == held and kept(), a.text())
+            do(ENTER); end(f'cannot be put back, start {n}')
+    shutil.rmtree(backups); write(config, was)
 
     # settings kept in a Git folder of their own, with work that is only on this Mac
     os.makedirs(at('dotfiles')); os.rename(config, at('dotfiles/config.toml')); os.symlink('../dotfiles/config.toml', config)

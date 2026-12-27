@@ -880,7 +880,7 @@ ${h.read('.codex/config.toml')}`
   } finally { h.end() }
 })
 
-test('every change can be undone exactly, and discard leaves no copy behind', () => {
+test('every change can be undone exactly, and leaves no copy behind', () => {
   const h = changeHome('undo')
   try {
     const list = () => fs.readdirSync(h.homeDir, { recursive: true }).sort().map(rel => { const p = h.at(rel), st = fs.lstatSync(p); return [rel, st.mode, st.isSymbolicLink() ? fs.readlinkSync(p) : st.isFile() ? fs.readFileSync(p, 'utf8') : ''] })
@@ -894,19 +894,20 @@ test('every change can be undone exactly, and discard leaves no copy behind', ()
       assert.equal(modeOf(run.backupDir), 0o700)
       for (const e of fs.readdirSync(run.backupDir, { recursive: true, withFileTypes: true })) assert.equal(modeOf(path.join(e.parentPath ?? e.path, e.name)), e.isDirectory() ? 0o700 : 0o600, e.name)
       assert.ok(!fs.readFileSync(path.join(run.backupDir, 'manifest.json'), 'utf8').includes(h.token), 'the manifest holds no values')
-      const back = M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true })
+      const back = M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true })
       assert.equal(back.discarded, true)
       assert.deepEqual(list(), before, rows[0].kind)
     }
   } finally { h.end() }
 })
 
-test('restore keeps its backup unless told to discard it', () => {
-  const h = changeHome('keep')
+test('a restored backup is gone, so that the same change is never undone twice', () => {
+  const h = changeHome('twice')
   try {
-    const run = applyIn(h, h.clean('dead-project'))
-    M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true })
-    assert.equal(M.listBackups({ homeDir: h.homeDir }).length, 1)
+    const run = applyIn(h, h.clean('dead-project')), undo = () => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true })
+    assert.equal(undo().discarded, true)
+    assert.deepEqual(M.listBackups({ homeDir: h.homeDir }), [])
+    assert.throws(undo, { code: 'BACKUP_UNUSABLE' })
   } finally { h.end() }
 })
 
@@ -938,7 +939,7 @@ test('a settings file that is a link into a Git folder: the link survives, and t
     const run = applyIn(h, rows)
     assert.equal(fs.readlinkSync(h.at('.codex/config.toml')), '../dotfiles/config.toml')
     assert.ok(!h.read('dotfiles/config.toml').includes('/no/such'))
-    M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true })
+    M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true })
     assert.equal(h.read('dotfiles/config.toml'), original)
     assert.equal(fs.readlinkSync(h.at('.codex/config.toml')), '../dotfiles/config.toml')
     fs.writeFileSync(h.at('dotfiles/.git/index'), 'broken')
@@ -946,42 +947,50 @@ test('a settings file that is a link into a Git folder: the link survives, and t
   } finally { h.end() }
 })
 
-test('a change that could not be made leaves the backup restorable', () => {
+test('a change that could not be made says why and leaves no backup', () => {
   const h = changeHome('denied')
   try {
     fs.chmodSync(h.at('.claude/skills'), 0o555)
     const run = applyIn(h, h.clean('broken-symlink'))
-    assert.equal(run.results[0].status, 'failed')
-    assert.equal(M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true }).discarded, true)
+    assert.deepEqual([run.results[0].status, run.backupDir], ['failed', null])
+    assert.match(run.results[0].error, /skills cannot be opened or changed with your permissions$/)
     assert.equal(fs.readlinkSync(h.at('.claude/skills/ghost')), '/no/such/skill')
-    fs.chmodSync(h.at('.claude/skills'), 0o755)
-  } finally { h.end() }
+    assert.ok(!fs.existsSync(h.at('.mamemop-backups')))
+  } finally { fs.chmodSync(h.at('.claude/skills'), 0o755); h.end() }
 })
 
-test('restore reports edits made after the change', () => {
+test('an edit made after the change stays, and one in the same place is never overwritten', () => {
   const h = changeHome('drift')
   try {
-    const run = applyIn(h, h.clean('dead-project')), dry = () => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir }).rows.map(r => r.changed)
-    assert.deepEqual(dry(), [false])
-    fs.appendFileSync(h.at('.codex/config.toml'), '# mine\n')
-    assert.deepEqual(dry(), [true])
+    const original = h.read('.codex/config.toml'), run = applyIn(h, h.clean('dead-project')), restore = apply => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply }), states = () => restore(false).rows.map(r => [r.state, r.changed])
+    assert.deepEqual(states(), [['exact', false]])
+    fs.appendFileSync(h.at('.codex/config.toml'), '[projects."/no/such/two"]\ntrust_level = "untrusted"\n')
+    assert.deepEqual(states(), [['blocked', true]])
+    const mine = h.read('.codex/config.toml'), refused = restore(true)
+    assert.deepEqual([refused.applied, h.read('.codex/config.toml')], [false, mine])
+    assert.match(refused.why, /edited after this change, in the same place/)
+    assert.ok(fs.existsSync(run.backupDir))
+    h.put('.codex/config.toml', mine.replace(/\[projects[^]*$/, '# mine\n'), 0o640)
+    assert.deepEqual(states(), [['spot', true]])
+    assert.equal(restore(true).applied, true)
+    assert.deepEqual(h.read('.codex/config.toml').split('\n').sort(), (original + '# mine\n').split('\n').sort())
   } finally { h.end() }
 })
 
-test('an incomplete backup is refused before anything is removed, and a failed backup leaves no copy', () => {
+test('an incomplete backup is refused before anything is removed, and an action that cannot be backed up fails alone', () => {
   const h = changeHome('broken')
   try {
     const run = applyIn(h, h.clean('dead-project')), now = h.read('.codex/config.toml')
     fs.rmSync(path.join(run.backupDir, 'data'), { recursive: true })
-    assert.throws(() => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true }), /incomplete/)
+    assert.throws(() => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true }), /incomplete/)
     assert.equal(h.read('.codex/config.toml'), now)
     assert.ok(fs.existsSync(run.backupDir))
     fs.rmSync(run.backupDir, { recursive: true })
-    const rows = [...h.clean('disabled-plugin'), ...h.clean('orphan-hook')], settings = h.read('.claude/settings.json')
-    fs.chmodSync(h.at('.codex/old.sh'), 0) // the second file cannot be copied
-    assert.throws(() => applyIn(h, rows))
-    assert.equal(h.read('.claude/settings.json'), settings)
-    assert.deepEqual(fs.readdirSync(h.at('.mamemop-backups')), [])
+    const rows = [...h.clean('disabled-plugin'), ...h.clean('orphan-hook')]
+    fs.chmodSync(h.at('.codex/old.sh'), 0)
+    const { results } = applyIn(h, rows)
+    assert.deepEqual(results.map(r => r.status), ['applied', 'failed'])
+    assert.ok(fs.existsSync(h.at('.codex/old.sh')))
   } finally { h.end() }
 })
 
@@ -991,65 +1000,56 @@ test('undo stops when a path changed after it was looked at, whatever the change
     const link = h.at('.claude/skills/demo'), at = { homeDir: h.homeDir }
     const linkRun = applyIn(h, h.fix('missing-link')), linkSeen = M.restoreBackup({ id: idOf(linkRun), ...at })
     fs.unlinkSync(link); h.put('.claude/skills/demo/SKILL.md', 'mine\n')
-    const stopped = M.restoreBackup({ id: idOf(linkRun), ...at, apply: true, discard: true, expect: linkSeen.seen })
+    const stopped = M.restoreBackup({ id: idOf(linkRun), ...at, apply: true, expect: linkSeen.seen })
     assert.deepEqual([stopped.applied, stopped.moved, stopped.rows[0].changed], [false, true, true])
     assert.equal(h.read('.claude/skills/demo/SKILL.md'), 'mine\n')
     h.put('.claude/skills/demo/more.md', 'more\n') // an edit deeper inside counts too
-    assert.equal(M.restoreBackup({ id: idOf(linkRun), ...at, apply: true, discard: true, expect: stopped.seen }).moved, true)
+    assert.equal(M.restoreBackup({ id: idOf(linkRun), ...at, apply: true, expect: stopped.seen }).moved, true)
     assert.ok(fs.existsSync(linkRun.backupDir))
 
     const run = applyIn(h, h.clean('dead-project')), dry = () => M.restoreBackup({ id: idOf(run), ...at }), first = dry()
     fs.appendFileSync(h.at('.codex/config.toml'), '# new work\n')
-    assert.equal(M.restoreBackup({ id: idOf(run), ...at, apply: true, discard: true, expect: first.seen }).moved, true)
+    assert.equal(M.restoreBackup({ id: idOf(run), ...at, apply: true, expect: first.seen }).moved, true)
     assert.ok(h.read('.codex/config.toml').includes('# new work'))
-    assert.equal(M.restoreBackup({ id: idOf(run), ...at, apply: true, discard: true, expect: dry().seen }).discarded, true)
+    assert.equal(M.restoreBackup({ id: idOf(run), ...at, apply: true, expect: dry().seen }).discarded, true)
   } finally { h.end() }
 })
 
-test('a change of permissions alone counts as a change', () => {
+test('a change of permissions alone counts as a later edit, and stays', () => {
   const h = changeHome('mode')
   try {
-    const run = applyIn(h, h.clean('dead-project')), dry = () => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir }), before = dry()
+    const original = h.read('.codex/config.toml'), run = applyIn(h, h.clean('dead-project')), dry = () => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir }), before = dry()
     assert.equal(before.rows[0].changed, false)
     fs.chmodSync(h.at('.codex/config.toml'), 0o600)
-    assert.equal(dry().rows[0].changed, true)
+    assert.deepEqual([dry().rows[0].state, dry().rows[0].changed], ['spot', true])
     assert.equal(M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, expect: before.seen }).moved, true)
-    assert.equal(modeOf(h.at('.codex/config.toml')), 0o600)
+    assert.equal(M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true }).applied, true)
+    assert.deepEqual([h.read('.codex/config.toml'), modeOf(h.at('.codex/config.toml'))], [original, 0o600])
   } finally { h.end() }
 })
 
-test('a path that cannot be removed fails the undo and keeps the backup, and trying again works', () => {
-  const h = changeHome('deny')
-  try {
-    const run = applyIn(h, h.fix('missing-link')), undo = () => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true })
-    fs.chmodSync(h.at('.claude/skills'), 0o555)
-    assert.throws(undo, { code: 'EACCES' })
-    assert.ok(fs.lstatSync(h.at('.claude/skills/demo')).isSymbolicLink() && fs.existsSync(run.backupDir))
-    fs.chmodSync(h.at('.claude/skills'), 0o755)
-    assert.equal(undo().discarded, true)
-    assert.ok(!fs.existsSync(h.at('.claude/skills/demo')))
-  } finally { h.end() }
-})
-
-test('a path that cannot be looked at is never taken for undone: the backup is kept, and trying again works', () => {
+test('a path that cannot be changed or looked at is never taken for undone: nothing is written, the backup is kept, and trying again works', () => {
   const h = changeHome('locked')
   try {
     // [folder to lock, the change, what is there once it is undone]
     const link = h.at('.claude/skills/demo'), config = h.read('.codex/config.toml'), script = h.read('.codex/old.sh')
-    for (const [folder, rows, undone] of [
+    for (const mode of [0, 0o555]) for (const [folder, rows, undone] of [
       ['.claude/skills', h.fix('missing-link'), () => !fs.lstatSync(link, { throwIfNoEntry: false })],
       ['.claude/skills', h.clean('broken-symlink'), () => fs.lstatSync(h.at('.claude/skills/ghost'), { throwIfNoEntry: false })?.isSymbolicLink()],
       ['.codex', h.clean('dead-project'), () => h.read('.codex/config.toml') === config && modeOf(h.at('.codex/config.toml')) === 0o640],
       ['.codex', h.clean('orphan-hook'), () => fs.existsSync(h.at('.codex/old.sh')) && h.read('.codex/old.sh') === script && modeOf(h.at('.codex/old.sh')) === 0o755],
     ]) {
-      const kind = rows[0].kind, run = applyIn(h, rows), at = { id: idOf(run), homeDir: h.homeDir }, { seen } = M.restoreBackup(at)
-      fs.chmodSync(h.at(folder), 0)
+      const kind = `${rows[0].kind} ${mode}`, run = applyIn(h, rows), at = { id: idOf(run), homeDir: h.homeDir }, { seen } = M.restoreBackup(at)
+      fs.chmodSync(h.at(folder), mode)
       try {
-        for (const how of [{}, { apply: true }, { apply: true, discard: true }, { apply: true, discard: true, expect: seen }]) assert.throws(() => M.restoreBackup({ ...at, ...how }), { code: 'EACCES' }, kind)
+        assert.deepEqual(M.restoreBackup(at).rows.map(r => r.state), ['blocked'], kind)
+        const refused = M.restoreBackup({ ...at, apply: true })
+        assert.equal(refused.applied, false, kind)
+        assert.match(refused.why, /cannot be opened or changed with your permissions/, kind)
       } finally { fs.chmodSync(h.at(folder), 0o755) }
       assert.ok(fs.existsSync(run.backupDir) && !undone(), `${kind}: nothing undone, copy kept`)
       assert.deepEqual(M.restoreBackup(at).seen, seen, `${kind}: nothing was touched`)
-      assert.equal(M.restoreBackup({ ...at, apply: true, discard: true, expect: seen }).discarded, true)
+      assert.equal(M.restoreBackup({ ...at, apply: true, expect: seen }).discarded, true)
       assert.ok(undone() && !fs.existsSync(run.backupDir), `${kind}: undone on the second try`)
     }
   } finally { h.end() }
@@ -1058,23 +1058,26 @@ test('a path that cannot be looked at is never taken for undone: the backup is k
 test('a backup that cannot be opened is not called damaged', () => {
   const h = changeHome('locked-copy')
   try {
-    const run = applyIn(h, h.clean('dead-project')), undo = () => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true })
+    const run = applyIn(h, h.clean('dead-project')), now = h.read('.codex/config.toml')
     for (const [rel, mode] of [['..', 0o700], ['.', 0o700], ['manifest.json', 0o600], ['data', 0o700], ['data/file-0', 0o600]]) {
       const p = path.join(run.backupDir, rel)
+      let answer
       fs.chmodSync(p, 0)
-      try { assert.throws(undo, { code: 'EACCES' }, rel) } finally { fs.chmodSync(p, mode) }
+      try { answer = M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true }) } catch (err) { answer = { applied: false, code: err.code } } finally { fs.chmodSync(p, mode) }
+      assert.ok(!answer.applied && answer.code !== 'BACKUP_UNUSABLE', rel)
+      assert.equal(h.read('.codex/config.toml'), now)
     }
-    assert.equal(undo().discarded, true)
+    assert.equal(M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true }).discarded, true)
   } finally { h.end() }
 })
 
-test('no change is made to a path that cannot be looked at, and no backup calls it absent', () => {
+test('no change is made to a path that cannot be looked at', () => {
   const h = changeHome('locked-before')
   try {
     const rows = h.fix('missing-link')
     fs.chmodSync(h.at('.claude/skills'), 0)
-    try { assert.throws(() => applyIn(h, rows), { code: 'EACCES' }) } finally { fs.chmodSync(h.at('.claude/skills'), 0o755) }
-    assert.deepEqual(fs.readdirSync(h.at('.mamemop-backups')), [])
+    try { assert.equal(applyIn(h, rows).results[0].status, 'failed') } finally { fs.chmodSync(h.at('.claude/skills'), 0o755) }
+    assert.ok(!fs.existsSync(h.at('.mamemop-backups')))
     assert.deepEqual(fs.readdirSync(h.at('.claude/skills')), ['ghost'])
   } finally { h.end() }
 })
@@ -1085,7 +1088,7 @@ test('a missing or damaged backup is told apart from a path that cannot be writt
     const run = applyIn(h, h.clean('dead-project')), now = h.read('.codex/config.toml'), data = path.join(run.backupDir, 'data/file-0')
     for (const harm of [() => fs.appendFileSync(data, 'x'), () => fs.rmSync(data), () => fs.rmSync(path.join(run.backupDir, 'manifest.json'))]) {
       harm()
-      for (const apply of [false, true]) assert.throws(() => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply, discard: true }), { code: 'BACKUP_UNUSABLE' })
+      for (const apply of [false, true]) assert.throws(() => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply }), { code: 'BACKUP_UNUSABLE' })
       assert.equal(h.read('.codex/config.toml'), now)
       assert.ok(fs.existsSync(run.backupDir))
     }
@@ -1204,9 +1207,9 @@ test('duplicate-skill restores an identical bundle with read-only parts', () => 
     const run = applyIn(h, [row])
     assert.ok(fs.lstatSync(h.at('.codex/skills/twin')).isSymbolicLink())
     const manifest = path.join(run.backupDir, 'manifest.json'), doc = JSON.parse(fs.readFileSync(manifest, 'utf8'))
-    doc.items[0].entries.find(e => e.rel === 'ref').mode = 0o555
+    doc.changes[0].before.entries.find(e => e.rel === 'ref').mode = 0o555
     fs.writeFileSync(manifest, JSON.stringify(doc))
-    assert.equal(M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true }).discarded, true)
+    assert.equal(M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true }).discarded, true)
     assert.ok(fs.lstatSync(h.at('.codex/skills/twin')).isDirectory())
     assert.ok(fs.statSync(h.at('.codex/skills/twin/ref/nested')).isDirectory())
     assert.equal(h.read('.codex/skills/twin/scripts/check.sh'), 'echo check')
@@ -1316,7 +1319,7 @@ test('CLI help matches options, table mode and summaries with CLI behavior', () 
   } finally { h.end() }
 })
 
-test('CLI help scopes automatic rollback backups to clean/fix and warns restore overwrites without a new backup', () => {
+test('CLI help scopes automatic rollback backups to clean/fix and says that restoring keeps later edits', () => {
   const h = changeHome('help-restore-backup')
   try {
     const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
@@ -1330,17 +1333,18 @@ test('CLI help scopes automatic rollback backups to clean/fix and warns restore 
     const maintain = top.split('\n').find(line => /^Maintain\b/.test(line))
     assert.ok(maintain, 'top-level help has a Maintain group')
     assert.match(maintain, /clean and fix take an automatic rollback backup first/)
-    assert.match(maintain, /backup --restore --apply overwrites current paths without a new backup/)
+    assert.match(maintain, /backup --restore --apply undoes a change and keeps later edits/)
     assert.doesNotMatch(maintain, /backup executes,? after an automatic rollback backup/)
     assert.doesNotMatch(maintain, /backup --apply[^\n]*automatic rollback backup/)
     for (const name of ['clean', 'fix']) assert.match(run(name, '--help'), /automatic rollback backup first/)
 
     const backup = run('backup', '--help')
-    assert.match(backup, /rollback backups: list, restore \(overwrites; no new backup\), or write a redacted export/)
+    assert.match(backup, /rollback backups: list, restore \(undo a change, keep later edits\), or write a redacted export/)
     assert.match(backup, /write a redacted export \(not a rollback backup\) or apply --restore/)
     assert.match(backup, /Only rollback backups \(written by clean --apply and fix --apply\) can be restored/)
-    assert.match(backup, /--restore <id>[^\n]*with --apply, overwrites current paths without a new backup/)
-    assert.match(backup, /Restoring \(--restore --apply\) overwrites current paths and does not take a new backup/)
+    assert.match(backup, /--restore <id>[^\n]*with --apply, undo it/)
+    assert.match(backup, /only the changed place goes back/)
+    for (const text of [maintain, backup]) assert.doesNotMatch(text, /overwrites/)
     assert.doesNotMatch(backup, /backup --apply[^\n]*automatic rollback backup/)
   } finally { h.end() }
 })

@@ -1,8 +1,10 @@
 // The options of `mamemop` on its own, as a script gets them: run the real CLI and read what it prints.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
@@ -123,3 +125,78 @@ for (const args of [['skills', '--json'], ['status', '--json'], ['json']]) {
     if (args[0] === 'json') assert.deepEqual(result.agents.find(a => a.id === 'claude-code').skills, ['normal'])
   })
 }
+
+// ---- clean, fix and backup --restore on a disposable HOME ----
+const CONFIG = 'model = "x"\n\n[projects."/no/such/one"]\ntrust_level = "trusted"\n\n[projects."/no/such/two"]\ntrust_level = "trusted"\n'
+function lab(t) {
+  const home = fs.realpathSync(fs.mkdtempSync(`${os.tmpdir()}/mamemop-cli-`)), at = (...p) => path.join(home, ...p), config = at('.codex/config.toml')
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  for (const dir of ['.codex', '.claude', 'tmp']) fs.mkdirSync(at(dir))
+  fs.writeFileSync(config, CONFIG)
+  const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: home, env: { HOME: home, TMPDIR: at('tmp'), PATH: '/usr/bin:/bin', NO_COLOR: '1' }, encoding: 'utf8' })
+  const json = (...args) => { const r = cli(...args, '--json'); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout) }
+  const read = () => fs.readFileSync(config, 'utf8'), backups = () => { try { return fs.readdirSync(at('.mamemop-backups')) } catch { return [] } }
+  const tree = () => fs.readdirSync(home, { recursive: true }).filter(f => !f.startsWith('tmp')).sort().map(f => { const s = fs.lstatSync(at(f)); return `${f} ${s.mode} ${s.isFile() ? s.mtimeMs : ''} ${s.isFile() ? fs.readFileSync(at(f), 'utf8') : ''}` })
+  const interrupt = id => { const f = at('.mamemop-backups', id, 'manifest.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'applying', pid: 99999999 })) }
+  return { home, at, config, cli, json, read, backups, tree, interrupt }
+}
+const clean = ['clean', '--kind', 'dead-project', '--apply']
+
+test('backup --restore undoes the change and keeps what was edited since; the preview writes nothing, and the used backup goes', t => {
+  const l = lab(t), { backupId: id } = l.json(...clean)
+  assert.equal(l.read(), 'model = "x"\n\n')
+  fs.appendFileSync(l.config, '# my later edit\n')
+  const before = l.tree(), preview = l.json('backup', '--restore', id)
+  assert.deepEqual([preview.applied, preview.rows.map(r => r.state), l.tree()], [false, ['spot'], before])
+  assert.match(l.cli('backup', '--restore', id).stdout, /only the changed place; later edits stay/)
+  const done = l.json('backup', '--restore', id, '--apply')
+  assert.deepEqual([done.applied, done.discarded, l.backups()], [true, true, []])
+  for (const part of ['# my later edit', '[projects."/no/such/one"]', '[projects."/no/such/two"]']) assert.ok(l.read().includes(part), part)
+  const again = l.cli('backup', '--restore', id, '--apply')
+  assert.equal(again.status, 1); assert.match(again.stderr, /backup not found/)
+})
+
+test('backup --restore gives back every byte when nobody touched the file', t => {
+  const l = lab(t), { backupId: id } = l.json(...clean), text = l.cli('backup', '--restore', id, '--apply')
+  assert.equal(text.status, 0, text.stderr); assert.match(text.stdout, /the change is undone/)
+  assert.deepEqual([l.read(), l.backups()], [CONFIG, []])
+})
+
+test('backup --restore that is not possible changes nothing, says why and where the backup is', t => {
+  const l = lab(t), { backupId: id } = l.json(...clean)
+  fs.appendFileSync(l.config, '[projects."/no/such/one"]\ntrust_level = "untrusted"\n')
+  const before = l.tree(), preview = l.cli('backup', '--restore', id), apply = l.cli('backup', '--restore', id, '--apply')
+  assert.match(preview.stdout, /NOT POSSIBLE/); assert.doesNotMatch(preview.stdout, /to execute/)
+  assert.deepEqual([apply.status, apply.stdout, l.tree()], [1, '', before])
+  assert.match(apply.stderr, /nothing was changed: .*was edited after this change, in the same place\. The backup is kept in ~\/\.mamemop-backups\//)
+})
+
+test('a backup of the first format is still read: back when untouched, refused after an edit', t => {
+  const l = lab(t), dir = l.at('.mamemop-backups/2020-old'), sha = text => crypto.createHash('sha1').update(text).digest('hex'), after = 'model = "x"\n'
+  const make = () => {
+    fs.mkdirSync(path.join(dir, 'data'), { recursive: true }); fs.writeFileSync(path.join(dir, 'data/file-0'), CONFIG); fs.writeFileSync(l.config, after)
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ version: 1, id: '2020-old', kind: 'rollback', createdAt: '2020-01-01T00:00:00.000Z', items: [{ path: l.config, kind: 'file', mode: 0o644, backup: 'data/file-0', after: `file:644:${sha(after)}` }] }))
+  }
+  fs.chmodSync(l.config, 0o644)
+  make(); assert.equal(l.json('backup', '--restore', '2020-old', '--apply').applied, true); assert.equal(l.read(), CONFIG)
+  make(); fs.appendFileSync(l.config, '# mine\n')
+  const r = l.cli('backup', '--restore', '2020-old', '--apply')
+  assert.equal(r.status, 1); assert.match(r.stderr, /was edited after this change/); assert.equal(l.read(), after + '# mine\n')
+})
+
+test('an interrupted change: commands that read only mention it and never write, and the next --apply puts it back first', t => {
+  const l = lab(t), { backupId: id } = l.json(...clean)
+  l.interrupt(id)
+  const before = l.tree()
+  for (const args of [['status'], ['json'], ['clean'], ['fix'], ['backup'], ['backup', '--restore', id]]) {
+    const r = l.cli(...args)
+    assert.match(r.stderr, /1 earlier change was interrupted halfway/, args.join(' ')); assert.deepEqual(l.tree(), before, args.join(' '))
+  }
+  const r = l.cli(...clean, '--json')
+  assert.match(r.stderr, /was interrupted, so it was put back as it was before/)
+  const next = JSON.parse(r.stdout)
+  assert.deepEqual([next.counts.applied > 0, l.backups()], [true, [next.backupId]]) // seen again, because it was back, and then made
+  l.interrupt(next.backupId)
+  assert.equal(l.cli('backup', '--restore', next.backupId, '--apply').status, 0)
+  assert.deepEqual([l.read(), l.backups()], [CONFIG, []])
+})

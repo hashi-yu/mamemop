@@ -1,12 +1,12 @@
-// Plan-then-apply mutation and backup engine for mamemop.
+// What clean and fix would do, and the redacted export. How files are written and how a change is undone is in changes.mjs.
 // Every function defaults to dry-run: zero writes happen unless `apply: true` is passed.
 // Secret values are never logged, returned, or included in export backups.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { isBlockedCredentialFile, redactInline, safeReadPreview } from './redact.mjs'
+import { applyChanges, inspectUndo, readRecords, refusalOf, stateOf, tomlSections, undoRecord } from './changes.mjs'
 
 export const CLEAN_KINDS = ['dead-project', 'broken-symlink', 'orphan-hook', 'disabled-plugin']
 export const FIX_KINDS = ['missing-link', 'duplicate-skill', 'sync-instructions']
@@ -28,10 +28,6 @@ function hookAppOf(name) {
 }
 
 const lstatOrNull = p => { try { return fs.lstatSync(p) } catch { return null } }
-// The same, but only a path that is known to be missing is null. One that cannot be looked at (EACCES, say) throws,
-// so that a backup or a restore never takes "cannot tell" for "not there".
-const isMissing = err => err.code === 'ENOENT' || err.code === 'ENOTDIR'
-const lstatOrMissing = p => { try { return fs.lstatSync(p) } catch (err) { if (isMissing(err)) return null; throw err } }
 const existsLstat = p => lstatOrNull(p) !== null
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
 // A settings file can be a link into a dotfiles folder. Edit the file behind it, so the link itself survives.
@@ -83,10 +79,6 @@ function normalizeKinds(kinds, allowed, label) {
   return allowed.filter(k => wanted.has(k))
 }
 
-function sha1File(file) {
-  return crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex')
-}
-
 function bytesOfTree(p) {
   const st = lstatOrNull(p)
   if (!st) return 0
@@ -98,72 +90,6 @@ function bytesOfTree(p) {
   try { names = fs.readdirSync(p) } catch { return 0 }
   for (const name of names) total += bytesOfTree(path.join(p, name))
   return total
-}
-
-function detectIndent(text) {
-  const m = /\n([ \t]+)"/.exec(text)
-  return m ? m[1] : '  '
-}
-
-function atomicWriteFile(file, content) {
-  const st = lstatOrNull(file)
-  const mode = st && st.isFile() ? (st.mode & 0o7777) : 0o600
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.mamemop-tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`)
-  try {
-    fs.writeFileSync(tmp, content, { mode: 0o600 })
-    fs.chmodSync(tmp, mode)
-    fs.renameSync(tmp, file)
-  } catch (err) {
-    try { fs.unlinkSync(tmp) } catch {}
-    throw err
-  }
-}
-
-// ---- TOML section parsing (line-based, preserves everything outside selected project blocks) ----
-
-function tomlHeaderProjectPath(header) {
-  const m = /^\[projects\.("(?:[^"\\]|\\.)*"|'[^']*'|[^\]\s]+)\]\s*(?:#.*)?$/.exec(header)
-  if (!m) return null
-  const raw = m[1]
-  if (raw.startsWith('"')) {
-    try { return JSON.parse(raw) } catch { return raw.slice(1, -1) }
-  }
-  if (raw.startsWith("'")) return raw.slice(1, -1)
-  return raw
-}
-
-function parseTomlSections(text) {
-  const eol = text.includes('\r\n') ? '\r\n' : '\n'
-  const hasTrailing = text.endsWith(eol)
-  const body = hasTrailing ? text.slice(0, -eol.length) : text
-  const lines = body === '' ? [] : body.split(eol)
-  const sections = []
-  let current = null
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]
-    const isHeader = /^\s*\[\[?.*\]\]?\s*(?:#.*)?$/.test(line) && !/^\s*#/.test(line)
-    if (isHeader) {
-      if (current) current.end = i
-      const header = line.trim()
-      current = { start: i, end: lines.length, header, projectPath: tomlHeaderProjectPath(header) }
-      sections.push(current)
-    }
-  }
-  return { eol, hasTrailing, lines, sections }
-}
-
-function removeProjectSections(text, projectSet) {
-  const parsed = parseTomlSections(text)
-  const drop = new Set()
-  for (const sec of parsed.sections) {
-    if (sec.projectPath != null && projectSet.has(sec.projectPath)) {
-      for (let i = sec.start; i < sec.end; i++) drop.add(i)
-    }
-  }
-  const kept = parsed.lines.filter((_, i) => !drop.has(i))
-  let out = kept.join(parsed.eol)
-  if (parsed.hasTrailing) out += parsed.eol
-  return out
 }
 
 // ---- Action shape ----
@@ -220,11 +146,11 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
     const configFile = path.join(homeDir, '.codex', 'config.toml')
     if (fs.existsSync(configFile)) {
       const text = fs.readFileSync(configFile, 'utf8')
-      const parsed = parseTomlSections(text)
-      for (const sec of parsed.sections) {
+      const toml = tomlSections(text)
+      for (const sec of toml.sections) {
         if (sec.projectPath == null) continue
         if (fs.existsSync(sec.projectPath)) continue
-        const block = parsed.lines.slice(sec.start, sec.end).join(parsed.eol)
+        const block = toml.lines.slice(sec.start, sec.end).join('').replace(/\r?\n$/, '')
         const shown = tilde(sec.projectPath, homeDir)
         add('dead-project', {
           target: shown,
@@ -233,7 +159,7 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
           sizeBytes: Buffer.byteLength(block),
           reversible: true,
           blocked: null,
-          _op: { type: 'remove-config-sections', file: editTarget(configFile), projects: [sec.projectPath] },
+          _op: { type: 'remove-config-sections', file: editTarget(configFile), projects: [sec.projectPath], header: sec.header, block: toml.block(sec) },
         })
       }
     }
@@ -259,7 +185,7 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
           sizeBytes: linkTarget ? Buffer.byteLength(linkTarget) : null,
           reversible: true,
           blocked: null,
-          _op: { type: 'remove-symlink', path: p },
+          _op: { type: 'remove-symlink', path: p, before: stateOf(p) },
         })
       }
     }
@@ -293,7 +219,7 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
         sizeBytes: st.isFile() ? st.size : null,
         reversible: true,
         blocked: null,
-        _op: { type: 'remove-file', path: p },
+        _op: { type: 'remove-file', path: p, before: stateOf(p) },
       })
     }
   }
@@ -546,7 +472,13 @@ function shownTarget(target, linkPath, homeDir) {
 
 // ---- impact ----
 
-/** Every path the actions write to or remove, each once. These are exactly the paths a rollback backup records. */
+function missingAncestors(p) {
+  const out = []
+  for (let dir = path.dirname(p); dir !== path.dirname(dir) && !existsLstat(dir); dir = path.dirname(dir)) out.push(dir)
+  return out.reverse()
+}
+
+/** Every path the actions write to or remove, each once. */
 function touchedPaths(actions) {
   const out = new Set()
   for (const { _op: op } of actions) {
@@ -616,88 +548,23 @@ function uniqueBackupDir(backupRoot, baseId) {
   return id
 }
 
-function missingAncestors(p) {
-  const out = []
-  let cur = path.dirname(p)
-  while (cur && cur !== path.dirname(cur)) {
-    if (existsLstat(cur)) break
-    out.push(cur)
-    cur = path.dirname(cur)
-  }
-  return out.reverse()
+/** An action as changes.mjs takes it. */
+const CHANGE_OF = {
+  'remove-config-sections': op => ({ via: 'toml-table', file: op.file, header: op.header, block: op.block }),
+  'prune-settings-key': op => ({ via: 'json', file: op.file, path: ['enabledPlugins', op.key], before: false, after: undefined }),
+  'remove-symlink': op => ({ via: 'path', path: op.path, before: op.before, after: { kind: 'absent' } }),
+  'remove-file': op => ({ via: 'path', path: op.path, before: op.before, after: { kind: 'absent' } }),
+  'create-symlink': op => ({ via: 'path', path: op.path, before: 'absent', after: { kind: 'symlink', target: op.target } }),
+  'replace-dir-with-symlink': op => ({ via: 'path', path: op.path, after: { kind: 'symlink', target: op.target } }),
 }
 
-function snapshotAbsentOrFile(p) {
-  const st = lstatOrMissing(p)
-  if (!st) return { kind: 'absent' }
-  if (st.isSymbolicLink()) return { kind: 'symlink', target: fs.readlinkSync(p), mode: st.mode & 0o7777 }
-  if (st.isFile()) return { kind: 'file', mode: st.mode & 0o7777, bytes: st.size }
-  if (st.isDirectory()) return { kind: 'dir', mode: st.mode & 0o7777 }
-  return null
-}
-
-/** What is at a path, in one line that differs whenever its kind, content, link target or permissions differ. Throws when that cannot be told. */
-function stateOf(p) {
-  const st = lstatOrMissing(p), mode = st && (st.mode & 0o7777).toString(8)
-  if (!st) return 'absent'
-  if (st.isSymbolicLink()) return `symlink:${fs.readlinkSync(p)}`
-  try {
-    if (st.isFile()) return `file:${mode}:${sha1File(p)}`
-    if (!st.isDirectory()) return `other:${mode}`
-    const inside = fs.readdirSync(p).sort().map(name => [name, stateOf(path.join(p, name))])
-    return `dir:${mode}:${crypto.createHash('sha1').update(JSON.stringify(inside)).digest('hex')}`
-  } catch { return `unreadable:${mode}` }
-}
-
-function backupSingleFile(source, backupDir, index) {
-  const dataRoot = path.join(backupDir, 'data')
-  fs.mkdirSync(dataRoot, { recursive: true, mode: 0o700 })
-  fs.chmodSync(dataRoot, 0o700)
-  const rel = `data/file-${index}`
-  const dest = path.join(backupDir, rel)
-  fs.copyFileSync(source, dest)
-  fs.chmodSync(dest, 0o600)
-  return rel
-}
-
-function backupDirTree(source, backupDir, index) {
-  const dataRoot = path.join(backupDir, 'data')
-  fs.mkdirSync(dataRoot, { recursive: true, mode: 0o700 })
-  fs.chmodSync(dataRoot, 0o700)
-  const treeRel = `data/tree-${index}`
-  const treeAbs = path.join(backupDir, treeRel)
-  fs.mkdirSync(treeAbs, { recursive: true, mode: 0o700 })
-  const entries = []
-  const walk = (srcDir, relBase) => {
-    let names = []
-    try { names = fs.readdirSync(srcDir).sort() } catch { return }
-    for (const name of names) {
-      const src = path.join(srcDir, name)
-      const rel = relBase ? `${relBase}/${name}` : name
-      const st = lstatOrNull(src)
-      if (!st) continue
-      if (st.isSymbolicLink()) {
-        entries.push({ rel, kind: 'symlink', target: fs.readlinkSync(src), mode: st.mode & 0o7777 })
-      } else if (st.isDirectory()) {
-        entries.push({ rel, kind: 'dir', mode: st.mode & 0o7777 })
-        walk(src, rel)
-      } else if (st.isFile()) {
-        const relBackup = `${treeRel}/${rel}`
-        const dest = path.join(backupDir, relBackup)
-        fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 })
-        fs.copyFileSync(src, dest)
-        fs.chmodSync(dest, 0o600)
-        entries.push({ rel, kind: 'file', mode: st.mode & 0o7777, bytes: st.size, backup: relBackup, sha1: sha1File(dest) })
-      }
-    }
-  }
-  walk(source, '')
-  return { treeRel, entries }
-}
-
-export function executePlan(actions, { apply = false, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.mamemop-backups'), label = 'plan', cwd = process.cwd() } = {}) {
+/**
+ * Runs actions of planClean or planFix. Those that are refused by themselves fail alone; the others are made together, or not at all.
+ * `again` makes the actions anew once no other mamemop can write, or gives null when they are not what the user saw. Then nothing is written and the answer has moved: true.
+ */
+export function executePlan(actions, { apply = false, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.mamemop-backups'), label = 'plan', cwd = process.cwd(), again = null } = {}) {
   void cwd
-  const list = Array.isArray(actions) ? actions : []
+  let list = Array.isArray(actions) ? actions : [], results = null
   if (!apply) {
     return {
       applied: false,
@@ -706,156 +573,27 @@ export function executePlan(actions, { apply = false, homeDir = os.homedir(), ba
     }
   }
 
-  const results = list.map(a => ({ ...publicAction(a), status: a.blocked ? 'skipped-blocked' : 'pending' }))
-  const entries = list.map((a, i) => ({ a, r: results[i] }))
-  for (const e of entries) {
-    if (!e.a.blocked && !e.a._op) {
-      e.r.status = 'failed'
-      e.r.error = 'missing operation'
+  let todo = []
+  const plan = () => {
+    if (again && !(list = again())) return null
+    results = list.map(a => ({ ...publicAction(a), status: a.blocked ? 'skipped-blocked' : 'pending' }))
+    todo = []
+    const entries = list.map((a, i) => ({ a, r: results[i] })).filter(({ a }) => !a.blocked)
+    for (const e of entries) {
+      if (blockChangedSkill(e)) continue
+      const change = CHANGE_OF[e.a._op?.type]?.(e.a._op), error = change ? refusalOf(change) : e.a._op ? `unknown operation ${e.a._op.type}` : 'missing operation'
+      if (error) Object.assign(e.r, { status: 'failed', error })
+      else todo.push({ ...e, change })
     }
+    return todo.length ? { label, changes: todo.map(e => e.change) } : null
   }
-  const applicable = entries.filter(e => !e.a.blocked && e.a._op && !blockChangedSkill(e))
-  if (!applicable.length) {
-    return { applied: true, backupDir: null, results }
-  }
-
-  const touched = touchedPaths(applicable.map(e => e.a))
-
-  fs.mkdirSync(backupRoot, { recursive: true, mode: 0o700 })
-  const baseId = `${isoCompact()}-${safeLabel(label)}`
-  const backupId = uniqueBackupDir(backupRoot, baseId)
-  const backupDir = path.join(backupRoot, backupId)
-  fs.mkdirSync(backupDir, { mode: 0o700 })
-  fs.chmodSync(backupDir, 0o700)
-
-  const createdAt = new Date().toISOString()
-  const items = []
-  const manifestPath = path.join(backupDir, 'manifest.json')
-  const manifest = { version: 1, id: backupId, kind: 'rollback', label: String(label), createdAt, homeDir, items }
-  const saveManifest = () => atomicWriteFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
-  try {
-    for (const p of touched) {
-      const snap = snapshotAbsentOrFile(p)
-      if (!snap) continue
-      if (snap.kind === 'absent') {
-        items.push({ path: p, kind: 'absent' })
-      } else if (snap.kind === 'symlink') {
-        items.push({ path: p, kind: 'symlink', target: snap.target, mode: snap.mode })
-      } else if (snap.kind === 'file') {
-        const backup = backupSingleFile(p, backupDir, items.length)
-        items.push({ path: p, kind: 'file', backup, sha1: sha1File(path.join(backupDir, backup)), mode: snap.mode, bytes: snap.bytes })
-      } else if (snap.kind === 'dir') {
-        const { entries: treeEntries } = backupDirTree(p, backupDir, items.length)
-        items.push({ path: p, kind: 'dir', mode: snap.mode, entries: treeEntries })
-      }
-    }
-    saveManifest()
-  } catch (err) {
-    fs.rmSync(backupDir, { recursive: true, force: true }) // half a backup is no use, and may hold secrets
-    throw err
-  }
-
-  const configGroups = new Map()
-  const settingsGroups = new Map()
-  const sequential = []
-  for (const e of applicable) {
-    const op = e.a._op
-    if (op.type === 'remove-config-sections') {
-      if (!configGroups.has(op.file)) configGroups.set(op.file, { projects: new Set(), entries: [] })
-      const g = configGroups.get(op.file)
-      for (const project of op.projects || []) g.projects.add(project)
-      g.entries.push(e)
-    } else if (op.type === 'prune-settings-key') {
-      if (!settingsGroups.has(op.file)) settingsGroups.set(op.file, { keys: new Set(), entries: [] })
-      const g = settingsGroups.get(op.file)
-      g.keys.add(op.key)
-      g.entries.push(e)
-    } else if (['remove-symlink', 'remove-file', 'create-symlink', 'replace-dir-with-symlink'].includes(op.type)) {
-      sequential.push(e)
-    } else {
-      e.r.status = 'failed'
-      e.r.error = `unknown operation ${op.type}`
-    }
-  }
-
-  for (const [file, group] of configGroups) {
-    try {
-      const original = fs.readFileSync(file, 'utf8')
-      const updated = removeProjectSections(original, group.projects)
-      if (updated !== original) atomicWriteFile(file, updated)
-      for (const e of group.entries) e.r.status = 'applied'
-    } catch (err) {
-      for (const e of group.entries) { e.r.status = 'failed'; e.r.error = err.message }
-    }
-  }
-
-  for (const [file, group] of settingsGroups) {
-    try {
-      const original = fs.readFileSync(file, 'utf8')
-      const obj = JSON.parse(original)
-      let changed = false
-      const plugins = obj && obj.enabledPlugins && typeof obj.enabledPlugins === 'object' ? obj.enabledPlugins : null
-      if (plugins) {
-        for (const key of group.keys) {
-          if (Object.prototype.hasOwnProperty.call(plugins, key) && plugins[key] === false) {
-            delete plugins[key]
-            changed = true
-          }
-        }
-      }
-      if (changed) {
-        const indent = detectIndent(original)
-        const trailing = original.endsWith('\n') ? '\n' : ''
-        atomicWriteFile(file, JSON.stringify(obj, null, indent) + trailing)
-      }
-      for (const e of group.entries) e.r.status = 'applied'
-    } catch (err) {
-      for (const e of group.entries) { e.r.status = 'failed'; e.r.error = err.message }
-    }
-  }
-
-  for (const e of sequential) {
-    try {
-      const op = e.a._op
-      if (op.type === 'remove-symlink') {
-        const st = lstatOrNull(op.path)
-        if (st) {
-          if (st.isDirectory()) throw new Error('expected a symlink, found a directory')
-          fs.unlinkSync(op.path)
-        }
-      } else if (op.type === 'remove-file') {
-        const st = lstatOrNull(op.path)
-        if (st) {
-          if (st.isDirectory()) fs.rmSync(op.path, { recursive: true, force: true })
-          else fs.unlinkSync(op.path)
-        }
-      } else if (op.type === 'create-symlink') {
-        const st = lstatOrNull(op.path)
-        if (st) {
-          if (st.isDirectory()) throw new Error('symlink target already exists as a directory')
-          fs.unlinkSync(op.path)
-        }
-        fs.mkdirSync(path.dirname(op.path), { recursive: true, mode: 0o700 })
-        fs.symlinkSync(op.target, op.path)
-      } else if (op.type === 'replace-dir-with-symlink') {
-        if (blockChangedSkill(e)) continue
-        fs.rmSync(op.path, { recursive: true })
-        fs.symlinkSync(op.target, op.path)
-      }
-      e.r.status = 'applied'
-    } catch (err) {
-      e.r.status = 'failed'
-      e.r.error = err.message
-    }
-  }
-
-  // What each path looks like now, so a later restore can tell whether something else changed it since.
-  try {
-    for (const item of items) item.after = stateOf(item.path)
-    saveManifest()
-  } catch {} // without it the backup still restores; it just cannot warn
-
-  return { applied: true, backupDir, results }
+  const none = () => ({ applied: true, backupDir: null, results: results ?? [] })
+  if (!again && !list.some(a => !a.blocked)) { plan(); return none() }
+  const run = applyChanges(plan, { homeDir, backupRoot })
+  if (run.moved) return list ? none() : { applied: false, moved: true, backupDir: null, results: [] }
+  results ??= list.map(a => ({ ...publicAction(a), status: 'failed', error: run.why })) // another mamemop is at work
+  for (const { r } of todo) Object.assign(r, run.ok ? { status: 'applied' } : { status: 'failed', error: run.why })
+  return { applied: true, backupDir: run.ok ? run.dir : run.kept ?? null, results, ...(!run.ok && { why: run.why }) }
 }
 
 // ---- backup listing ----
@@ -863,8 +601,8 @@ export function executePlan(actions, { apply = false, homeDir = os.homedir(), ba
 export function listBackups({ homeDir = os.homedir(), backupRoot = path.join(homeDir, '.mamemop-backups'), cwd = process.cwd() } = {}) {
   void cwd
   let names = []
-  try { names = fs.readdirSync(backupRoot) } catch { return [] }
-  const out = []
+  try { names = fs.readdirSync(backupRoot).filter(name => !name.startsWith('.')) } catch { return [] }
+  const out = [], records = new Map(readRecords({ homeDir, backupRoot }).map(r => [r.id, r]))
   for (const name of names) {
     const dir = path.join(backupRoot, name)
     const st = lstatOrNull(dir)
@@ -877,7 +615,7 @@ export function listBackups({ homeDir = os.homedir(), backupRoot = path.join(hom
       createdAt: manifest.createdAt || st.mtime.toISOString(),
       label: manifest.label || name,
       kind: manifest.kind || 'unknown',
-      itemCount: Array.isArray(manifest.items) ? manifest.items.length : 0,
+      itemCount: records.has(name) ? new Set(records.get(name).changes.map(c => c.via === 'path' ? c.path : c.file)).size : Array.isArray(manifest.items) ? manifest.items.length : 0,
       size: bytesOfTree(dir),
     })
   }
@@ -1030,108 +768,16 @@ export function createExportBackup({ homeDir = os.homedir(), backupRoot = path.j
 
 // ---- restore ----
 
-// The one failure that trying again cannot help: the backup itself is missing, incomplete or damaged.
-const unusable = message => Object.assign(new Error(message), { code: 'BACKUP_UNUSABLE' })
-
-function removePath(p) { // already gone is fine; anything else that keeps it there is an error
-  const st = lstatOrMissing(p)
-  if (!st) return
-  if (st.isDirectory()) fs.rmSync(p, { recursive: true })
-  else try { fs.unlinkSync(p) } catch (err) { if (err.code !== 'ENOENT') throw err }
-}
-
-function restoreFile(backupDir, { backup, mode }, dest) {
-  fs.mkdirSync(path.dirname(dest), { recursive: true })
-  atomicWriteFile(dest, fs.readFileSync(path.join(backupDir, backup)))
-  if (typeof mode === 'number') fs.chmodSync(dest, mode)
-}
-
-const inTree = (root, rel) => path.join(root, ...String(rel).split('/'))
-
-// Is this path as the backup recorded it? Throws when the path cannot be looked at.
-function isRestored(backupDir, item, dest = item.path) {
-  const st = lstatOrMissing(dest)
-  if (item.kind === 'absent') return !st
-  if (!st) return false
-  if (item.kind === 'symlink') return st.isSymbolicLink() && fs.readlinkSync(dest) === item.target
-  if (typeof item.mode === 'number' && (st.mode & 0o7777) !== item.mode) return false
-  try {
-    if (item.kind === 'file') return st.isFile() && sha1File(dest) === sha1File(path.join(backupDir, item.backup))
-    return st.isDirectory() && (!item.entries || (fs.readdirSync(dest, { recursive: true }).length === item.entries.length && item.entries.every(e => isRestored(backupDir, e, inTree(dest, e.rel)))))
-  } catch { return false }
-}
-
 /**
- * Put back what a rollback backup recorded. Without `apply` nothing is written.
- * rows[].changed: the path was changed by something else since the backup's action ran, so restoring would undo that too.
- * seen: what is at each path now. Pass it back as `expect` to restore only if nothing has changed since; otherwise
- * nothing is written and the answer has moved: true.
- * discard: delete the backup once every path is verified to be back, so that no forgotten copy of a private file stays.
- * Throws when anything could not be put back; the backup is then kept. err.code is BACKUP_UNUSABLE when the backup itself is the problem.
- * With or without `apply`, it also throws, before anything is written, when a path or the backup cannot be looked at (err.code EACCES, say).
- * That can be put right, so trying again later makes sense.
+ * Undoes what a rollback backup recorded, the same way as u in the TUI. Without `apply` nothing is written.
+ * rows: { path, restoreTo, state, why, changed }. state: exact, spot (only the changed place goes back), already (nothing to do) or blocked, and then `why` says what is in the way.
+ * seen: what is at each path now. Pass it back as `expect` to undo only if nothing has changed since; otherwise nothing is written and the answer has moved: true.
+ * After an undo the backup is deleted, so that it cannot be undone twice and no forgotten copy of a private file stays.
+ * Not everything can be undone: applied is false and `why` says it, and every file is as it was. Throws when there is no usable backup (err.code is BACKUP_UNUSABLE).
  */
-export function restoreBackup({ id, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.mamemop-backups'), apply = false, discard = false, expect = null, cwd = process.cwd() } = {}) {
+export function restoreBackup({ id, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.mamemop-backups'), apply = false, expect = null, cwd = process.cwd() } = {}) {
   void cwd
-  if (typeof id !== 'string' || !id || id === '.' || id === '..' || id.includes('/') || id.includes('\\') || id.includes('\0')) {
-    throw new Error('invalid backup id')
-  }
-  const backupDir = path.join(backupRoot, id)
-  const manifestPath = path.join(backupDir, 'manifest.json')
-  if (!lstatOrMissing(manifestPath)) throw unusable(`backup not found: ${id}`)
-  fs.accessSync(manifestPath, fs.constants.R_OK)
-  const manifest = readJsonOrNull(manifestPath)
-  if (!manifest) throw unusable(`invalid backup manifest: ${id}`)
-  if (manifest.kind !== 'rollback') throw new Error(`backup ${id} is ${manifest.kind || 'unknown'}; only rollback backups can be restored`)
-
-  const items = Array.isArray(manifest.items) ? manifest.items : []
-  const restoreTo = { file: 'file', dir: 'dir', symlink: 'symlink', absent: 'remove' }
-  for (const item of items) if (!Object.hasOwn(restoreTo, item.kind)) throw unusable(`unknown manifest item kind "${item.kind}"`)
-  // Never remove anything the backup cannot put back.
-  for (const { kind, backup, sha1 } of items.flatMap(item => [item, ...(item.entries || [])])) {
-    if (kind !== 'file') continue
-    let found = null
-    try { found = sha1File(path.join(backupDir, backup)) } catch (err) { if (!isMissing(err) && err.code !== 'EISDIR') throw err }
-    if (!found || (sha1 && sha1 !== found)) throw unusable(`backup ${id} is incomplete or damaged`)
-  }
-
-  const seen = items.map(item => stateOf(item.path))
-  const rows = items.map((item, i) => ({ path: item.path, restoreTo: restoreTo[item.kind], changed: item.after !== undefined && item.after !== seen[i] && !isRestored(backupDir, item) }))
-  if (!apply) return { applied: false, id, backupDir, rows, seen }
-  if (expect && JSON.stringify(expect) !== JSON.stringify(seen)) return { applied: false, moved: true, id, backupDir, rows, seen }
-
-  // A path that is already as recorded is left alone, so restoring after a failed change cannot fail for the same reason.
-  const todo = items.filter(item => !isRestored(backupDir, item))
-  // Remove current state for every recorded path, deepest first so nested paths clear safely.
-  for (const item of [...todo].sort((a, b) => b.path.length - a.path.length)) {
-    if (item.kind === 'file' && !lstatOrMissing(item.path)?.isDirectory()) continue // replaced in one step below
-    removePath(item.path)
-  }
-  // Recreate original files, directories and symlinks, shallow first.
-  for (const item of [...todo].sort((a, b) => a.path.length - b.path.length)) {
-    if (item.kind === 'file') restoreFile(backupDir, item, item.path)
-    else if (item.kind === 'symlink') {
-      fs.mkdirSync(path.dirname(item.path), { recursive: true })
-      fs.symlinkSync(item.target, item.path)
-    } else if (item.kind === 'dir') {
-      const folders = [{ dest: item.path, mode: item.mode }]
-      fs.mkdirSync(item.path, { recursive: true })
-      for (const entry of item.entries || []) {
-        const dest = inTree(item.path, entry.rel)
-        if (entry.kind === 'dir') { fs.mkdirSync(dest, { recursive: true }); folders.push({ dest, mode: entry.mode }) }
-        else if (entry.kind === 'symlink') fs.symlinkSync(entry.target, dest)
-        else if (entry.kind === 'file') restoreFile(backupDir, entry, dest)
-      }
-      for (const { dest, mode } of folders.reverse()) if (typeof mode === 'number') fs.chmodSync(dest, mode) // last: a read-only folder takes no files
-    }
-  }
-  const missed = items.filter(item => !isRestored(backupDir, item))
-  if (missed.length) throw new Error(`could not restore ${missed.length} of ${items.length} paths; backup ${id} is kept`)
-
-  let discarded = false
-  if (discard) {
-    try { fs.rmSync(backupDir, { recursive: true }); discarded = true } catch {}
-    try { fs.rmdirSync(backupRoot) } catch {} // only when it is empty
-  }
-  return { applied: true, id, backupDir, rows, discarded }
+  const run = apply ? undoRecord(id, { expect, homeDir, backupRoot }) : inspectUndo(id, { homeDir, backupRoot })
+  const rows = run.rows.map(r => ({ ...r, changed: r.state === 'spot' || r.state === 'blocked' }))
+  return { applied: run.ok === true, id, backupDir: run.dir, rows, seen: run.seen, ...(apply && { moved: !!run.moved, why: run.why ?? null, discarded: !!run.discarded }) }
 }

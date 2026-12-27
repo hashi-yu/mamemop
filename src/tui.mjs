@@ -1,5 +1,5 @@
 // Interactive view for `mamemop tui`: three columns, the kinds of things there are, the items of one kind, and what the selected item really holds. Keyboard only.
-// Read-only until a previewed change is confirmed; every write goes through mutate.mjs, which saves an undo copy first.
+// Read-only until a previewed change is confirmed; every write goes through changes.mjs, which saves an undo copy first. Only a change that was interrupted is put back without asking.
 // Every piece is drawn at an absolute position, so a terminal that disagrees about a character's width
 // can never shift its neighbours, and every cell gets its background as a blank before that. Importing this file does nothing; runTui() owns the terminal until it exits.
 import fs from 'node:fs'
@@ -8,6 +8,7 @@ import { loadPhase1, startPhase2, TOOL_SKILL_DIRS } from './tui-loader.mjs'
 import { tilde } from './collect.mjs'
 import { ORDER } from './capabilities.mjs'
 import { FIX_KINDS, planClean, planFix, planImpact, executePlan, restoreBackup } from './mutate.mjs'
+import { recoverUnfinished } from './changes.mjs'
 import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
 import { findScript, isMarkdown, outline } from './tui-preview.mjs'
 import { surfaces, nextTheme, saveTheme, startTheme, themeTitle, THEMES, iconSet, isUtf8, startBackground, modeOf, symbol, meter, SLOT, beanImage, DELETE_IMAGES } from './tui-theme.mjs'
@@ -643,45 +644,55 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     try { now = restoreBackup({ id: last.id }) } catch (e) { if (e.code !== 'BACKUP_UNUSABLE') return undoFailed(last) }
     atOnce && now?.rows.every(r => !r.changed) ? applyUndo(last, now.seen) : previewUndo(last, now)
   }
-  const undoFailed = last => finish(false, T.RESULT.undoFailed, [T.RESULT.undoFailedWhy(last.path)]) // last stays in undo, so u works again
+  const undoFailed = (last, why) => finish(false, T.RESULT.undoFailed, [why && sentence(why), T.RESULT.undoFailedWhy(last.path)]) // last stays in undo, so u works again
+  const sentence = why => why.replace(/[^.]$/, '$&.')
   // `now` is what would be undone, and what is on disk at this moment; null when the undo copy is unusable.
   function previewUndo(last, now, note = '') {
     if (!now) drop(last) // or it would stand in the way of the changes before it
-    change = { phase: 'preview', undo: last, rows: now?.rows, expect: now?.seen, note, scroll: 0, seen: false }
+    change = { phase: 'preview', undo: last, rows: now?.rows, blocked: [...new Set(now?.rows.filter(r => r.state === 'blocked').map(r => r.why))], expect: now?.seen, note, scroll: 0, seen: false }
   }
   function finish(ok, title, lines, more = {}) { change = { phase: 'result', ok, title, lines: lines.filter(Boolean), scroll: 0, seen: false, ...more } }
 
   function applyFix() {
-    const { actions, id } = change
-    load() // what is on disk now decides, not what was there when the preview opened
-    const now = proposal(id)
-    if (!sameProposal(now, change)) { startLoading(); return previewFix(now, T.PREVIEW_CHANGE.moved) }
-    const { fix } = now
-    const run = attempt(() => executePlan(actions, { apply: true, label: 'tui' }))
-    const done = run ? run.results.filter(r => r.status === 'applied').length : 0, failed = actions.length - done
-    const backupId = run?.backupDir && base(run.backupDir)
+    const { id } = change
+    let now = null
+    // What is on disk now decides, not what was there when the preview opened. Asked once no other mamemop can write.
+    const run = executePlan([], { apply: true, label: 'tui', again() { load(); now = proposal(id); return sameProposal(now, change) ? now.actions : null } })
+    if (run.moved) { startLoading(); return previewFix(now, T.PREVIEW_CHANGE.moved) }
+    const done = run.results.filter(r => r.status === 'applied').length, failed = run.results.length - done, why = [...new Set(run.results.map(r => r.error).filter(Boolean))].map(sentence).join(' ')
+    const backupId = run.backupDir && base(run.backupDir)
     if (!done) {
-      const cleared = !backupId || attempt(() => restoreBackup({ id: backupId, apply: true, discard: true }))?.discarded // no change, so no copy to keep
       reload()
-      return finish(false, T.RESULT.failed, [T.RESULT.failedWhy, !cleared && T.RESULT.copyKept(tilde(run.backupDir))])
+      return finish(false, T.RESULT.failed, [why || run.why, backupId && T.PREVIEW_CHANGE.copyIn(tilde(run.backupDir))])
     }
+    const { fix } = now
     const last = { id: backupId, path: tilde(run.backupDir), from: { ...place(), id: current()?.id }, title: T.CHANGE[fix.kind].done(done) }
     undo.push(last)
     reload()
     last.to = place()
-    finish(true, last.title, [failed && `${T.RESULT.partly(failed)}. ${T.RESULT.failedWhy}`, T.RESULT.undoHint, change.impact.privateFiles.length && T.RESULT.privateKept], { undo: last })
+    finish(true, last.title, [failed && `${T.RESULT.partly(failed)}. ${why}`, T.RESULT.undoHint, change.impact.privateFiles.length && T.RESULT.privateKept], { undo: last })
   }
   function applyUndo(last, expect) {
     let back, error
-    try { back = restoreBackup({ id: last.id, apply: true, discard: true, expect }) } catch (e) { error = e }
+    try { back = restoreBackup({ id: last.id, apply: true, expect }) } catch (e) { error = e }
     if (back?.moved) return previewUndo(last, back, T.PREVIEW_CHANGE.moved)
     const lost = error?.code === 'BACKUP_UNUSABLE'
-    if (back || lost) drop(last)
+    if (back?.applied || lost) drop(last)
     if (last.to && Object.keys(last.to).every(k => place()[k] === last.to[k])) ({ kind, drill, focus } = last.from) // back to where it was fixed, when nobody has moved since
     reload(last.from?.id)
     if (lost) return finish(false, T.RESULT.undoImpossible, [T.PREVIEW_CHANGE.undoGone(last.path)])
-    if (error) return undoFailed(last)
-    finish(true, T.RESULT.undone, [`${T.PREVIEW_CHANGE.undoes}: ${last.title}.`, back.discarded ? T.RESULT.copyDeleted : T.RESULT.copyKept(last.path)])
+    if (!back?.applied) return undoFailed(last, back?.why)
+    const edited = back.rows.some(r => r.state === 'spot')
+    finish(true, edited ? T.RESULT.undoneOnly : T.RESULT.undone, [`${T.PREVIEW_CHANGE.undoes}: ${last.title}.`, back.discarded ? T.RESULT.copyDeleted : T.RESULT.copyKept(last.path)], { undoing: true })
+  }
+  /** Once, right after the first screen: a mamemop that was stopped in the middle of a change left a record of it. */
+  function putBackUnfinished() {
+    const found = attempt(recoverUnfinished) || []
+    if (!found.length) return
+    const stuck = found.filter(r => !r.ok), back = found.filter(r => r.ok)
+    load()
+    finish(!stuck.length, stuck.length ? T.RESULT.notRecovered : T.RESULT.recovered, [...stuck.flatMap(r => [sentence(r.why), T.RESULT.notRecoveredWhy(tilde(r.dir))]), ...back.map(r => T.RESULT.recoveredWhy(r.label))], { undoing: true })
+    render()
   }
   /** What a preview or a result says, as rows of [[x, text, colour, bold]]. */
   function changeLines(w) {
@@ -700,7 +711,13 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (c.note) { say(c.note, 'body', true); gap() }
     if (c.undo) {
       if (!c.rows) { say(P.undoGone(c.undo.path), 'body', true); return out }
-      say(P.undoTitle, 'body', true); say(P.undoEffect)
+      if (c.blocked.length) {
+        say(P.undoBlocked, 'body', true)
+        for (const why of c.blocked) { gap(); say(sentence(why)) }
+        facts([[P.undoes, [c.undo.title]], [P.savedTo, [c.undo.path]]])
+        return out
+      }
+      say(P.undoTitle, 'body', true); say(c.rows.some(r => r.changed) ? P.undoOnly : P.undoEffect)
       facts([[P.undoes, [c.undo.title]], [P.restores, c.rows.map(r => tilde(r.path))]])
       warn(c.rows.filter(r => r.changed).map(r => P.editedSince(tilde(r.path))))
       return out
@@ -719,7 +736,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     ])
     return out
   }
-  const confirmable = () => change.phase === 'preview' && !!(change.undo ? change.rows : change.actions.length)
+  const confirmable = () => change.phase === 'preview' && !!(change.undo ? change.rows && !change.blocked.length : change.actions.length)
 
   // ---- files ----
   const previews = new Map() // what was read from files, and what was made of it, until the next refresh
@@ -1117,7 +1134,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     function dialog() {
       const done = phase === 'result', x = PAD, from = done ? SLOT : 0, w = cols - PAD * 2 - from, all = changeLines(w)
       info.mode = 'dialog'; info.page = 'change:' + phase; info.sel = null
-      words(2, x, w, info.title = T.DIALOG[done && change.title === T.RESULT.undone || !done && change.undo ? 'undo' : 'fix'], 'muted')
+      words(2, x, w, info.title = T.DIALOG[(done ? change.undoing : change.undo) ? 'undo' : 'fix'], 'muted')
       change.more = Math.max(0, all.length - floor); change.scroll = clamp(0, change.scroll, change.more); lastPage = Math.max(1, floor - 1)
       all.slice(change.scroll, change.scroll + floor).forEach((parts, i) => parts.forEach(([dx, t, ink, bold]) => words(TOP + i, x + from + dx, w - dx, t, ink, bold)))
       if (done && !change.scroll) icon(TOP, x, change.ok ? 'on' : 'attention')
@@ -1396,6 +1413,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     started = true
     clearTimeout(patience)
     render()
+    putBackUnfinished()
     stopLoading = startPhase2(state, update)
     if (process.env.MAMEMOP_TUI_SIMULATE_CRASH === '1') setTimeout(() => { throw new Error('simulated crash after first render') }, 60)
   }

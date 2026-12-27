@@ -8,6 +8,7 @@ import { AGENTS, APP_STATES, linkDirAgent, tilde, collectSkills, collectSkill, c
 import { claudeConfigDir } from './config-roots.mjs'
 import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMcp, collectBloat, collectAudit, collectDiff, InvalidSnapshotDirectoryError } from './collect-extra.mjs'
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
+import { recoverUnfinished, unfinished } from './changes.mjs'
 import { PARTS } from './mcp.mjs'
 import { runTui } from './tui.mjs'
 import { THEMES, BACKGROUNDS, themeCalled, colorDepth } from './tui-theme.mjs'
@@ -309,6 +310,17 @@ const none = () => note('none')
 // mutate.mjs throws plain Errors; a CLI user should see one line, not a stack.
 const guard = fn => { try { return fn() } catch (e) { if (e instanceof CliError) throw e; return fail(e.message) } }
 const BACKUP_ROOT = path.join(os.homedir(), '.mamemop-backups')
+/** Before a command writes: put back what an interrupted mamemop left half done. On stderr, so that --json stays data. Gives what was found. */
+function recover() {
+  const found = guard(() => recoverUnfinished())
+  for (const r of found) process.stderr.write(singleLine(`mamemop: ${r.ok ? `an earlier change (${r.label}) was interrupted, so it was put back as it was before` : `an earlier change (${r.label}) was interrupted and cannot be put back: ${r.why}. Its backup is ${tilde(r.dir)}`}`) + '\n')
+  return found
+}
+/** Commands that only read never write, not even this. */
+function mentionUnfinished() {
+  const found = unfinished()
+  if (found.length) process.stderr.write(`mamemop: ${plural(found.length, 'earlier change')} ${found.length === 1 ? 'was' : 'were'} interrupted halfway. Open mamemop, or run clean, fix or backup --restore with --apply, to put ${found.length === 1 ? 'it' : 'them'} back.\n`)
+}
 export const CONFIG_SCOPE_NOTE = 'CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR are respected for read-only inspection and credential protection; clean, fix and backup ignore them and use the default ~/.claude, ~/.codex and ~/.pi/agent folders.'
 
 // ---- status ----
@@ -802,8 +814,8 @@ function planView(name, what) {
       ...(!rows.length ? [['ok', `nothing to ${name}`]] : []),
     ])
     heading('SAFETY')
-    note(`--apply first copies every file it touches to ${tilde(BACKUP_ROOT)}/<id>`)
-    note('undo with mamemop backup --restore <id> --apply')
+    note(`--apply first copies every file it touches to ${tilde(BACKUP_ROOT)}/<id>, and makes all changes or none`)
+    note('undo with mamemop backup --restore <id> --apply; what you edit in the meantime stays')
     note('rollback backups are exact private copies (mode 600) and can hold secrets; only backup --apply exports are redacted')
   }
 }
@@ -812,9 +824,9 @@ function applyPlan(name, rows, opts) {
   const result = guard(() => executePlan(rows, { apply: true, label: name }))
   const by = state => result.results.filter(r => r.status === state)
   const applied = by('applied'), blocked = by('skipped-blocked'), failed = by('failed')
-  const id = result.backupDir ? path.basename(result.backupDir) : null, restore = id ? `mamemop backup --restore ${id} --apply` : null
+  const id = applied.length && result.backupDir ? path.basename(result.backupDir) : null, restore = id ? `mamemop backup --restore ${id} --apply` : null
   if (failed.length) process.exitCode = 1
-  if (opts.json) return jsonOut({ applied: true, counts: { applied: applied.length, skipped: blocked.length, failed: failed.length }, backupId: id, backupDir: result.backupDir, restore, results: result.results })
+  if (opts.json) return jsonOut({ applied: true, counts: { applied: applied.length, skipped: blocked.length, failed: failed.length }, backupId: id, backupDir: id && result.backupDir, restore, results: result.results })
   title(name, `${applied.length} applied · ${blocked.length} skipped · ${failed.length} failed`, failed.length ? red('APPLIED WITH ERRORS') : applied.length ? green('APPLIED') : yellow('NOTHING TO APPLY'))
   heading('RESULT')
   stat('applied', applied.length ? green(applied.length) : dim(0))
@@ -840,7 +852,7 @@ const planCommand = ({ name, summary, kinds, plan, what, applyHelp, sizes }) => 
   return {
     summary,
     flags: { apply: applyHelp },
-    notes: [`Dry-run by default: without --apply, mamemop ${name} only prints the plan and changes nothing.`, `--apply runs the selected actions (filters narrow them) after copying every touched file to ${tilde(BACKUP_ROOT)}/<id>.`, 'Undo with mamemop backup --restore <id> --apply.', CONFIG_SCOPE_NOTE],
+    notes: [`Dry-run by default: without --apply, mamemop ${name} only prints the plan and changes nothing.`, `--apply runs the selected actions (filters narrow them) after copying every touched file to ${tilde(BACKUP_ROOT)}/<id>. All of them are made, or none; an action that is not possible is left out and named.`, 'Undo with mamemop backup --restore <id> --apply. What was edited in the meantime stays.', 'If mamemop is stopped halfway, the next --apply or the next mamemop tui puts the files back first.', CONFIG_SCOPE_NOTE],
     collect: () => guard(plan),
     columns: [
       { head: 'KIND', get: r => r.kind },
@@ -892,10 +904,6 @@ const fix = planCommand({
 
 // ---- backup ----
 const RESTORE_ACTION = { file: 'restore file', dir: 'restore folder', symlink: 'restore symlink', remove: 'remove (did not exist before)' }
-const restoreGrid = rows => rows.length ? grid([
-  { head: 'PATH', get: r => r.path },
-  { head: 'ACTION', get: r => r.restoreTo === 'remove' ? yellow(RESTORE_ACTION.remove) : RESTORE_ACTION[r.restoreTo] || r.restoreTo },
-], rows) : none()
 const exportGrid = rows => grid([
   { head: 'KIND', get: r => r.kind },
   { head: 'SOURCE', get: r => r.source },
@@ -903,19 +911,33 @@ const exportGrid = rows => grid([
   { head: 'SECRETS', get: r => r.redacted ? yellow('values redacted') : dim('-') },
 ], rows)
 
+const UNDO_STATE = { exact: 'back as it was', spot: 'only the changed place; later edits stay', already: dim('already as it was') }
+const restoreGrid = rows => rows.length ? grid([
+  { head: 'PATH', get: r => r.path },
+  { head: 'ACTION', get: r => r.restoreTo === 'remove' ? yellow(RESTORE_ACTION.remove) : RESTORE_ACTION[r.restoreTo] || r.restoreTo },
+  { head: 'HOW', get: r => UNDO_STATE[r.state] || red('not possible') },
+], rows) : none()
+
 function backupRestore(opts) {
-  const apply = !!opts.apply
-  const result = guard(() => restoreBackup({ id: opts.restore, apply }))
-  const id = singleLine(opts.restore)
+  const apply = !!opts.apply, id = singleLine(opts.restore), recovered = apply && recover().find(r => r.id === opts.restore && r.ok)
+  if (recovered) return opts.json ? jsonOut({ applied: true, id: opts.restore, backupDir: recovered.dir, rows: [] }) : footer(`done — ${id} was interrupted halfway, and is undone now`)
+  const result = guard(() => restoreBackup({ id: opts.restore, apply })), where = singleLine(tilde(result.backupDir))
   const rows = result.rows.map(r => ({ ...r, path: tilde(r.path) }))
-  if (opts.json) return jsonOut({ applied: result.applied, id: result.id, backupDir: result.backupDir, rows })
+  if (apply && !result.applied) fail(`nothing was changed: ${result.why}. The backup is kept in ${where}`)
+  if (opts.json) return jsonOut({ applied: result.applied, id: result.id, backupDir: result.backupDir, rows, ...(apply && { discarded: result.discarded }) })
   title('backup', `restore ${id} · ${plural(rows.length, 'path')}${apply ? '' : ' · nothing changed'}`, apply ? green('RESTORED') : DRY_RUN())
-  heading(apply ? 'RESTORED' : 'RESTORE PREVIEW', apply ? 'each path is back to its state before the change' : 'what --apply would put back')
+  heading(apply ? 'RESTORED' : 'RESTORE PREVIEW', apply ? 'the change is undone' : 'what --apply would undo')
   restoreGrid(forOutput(rows))
-  if (apply) return footer(`done — ${plural(rows.length, 'path')} restored from ${singleLine(tilde(result.backupDir))}`)
+  const blocked = [...new Set(rows.filter(r => r.state === 'blocked').map(r => r.why))]
+  if (apply) return footer(`done — ${plural(rows.length, 'path')} restored · ${result.discarded ? 'the backup was deleted, because it is used up' : `the backup could not be deleted: ${where}`}`)
+  if (blocked.length) {
+    heading('NOT POSSIBLE', 'so --apply would change nothing at all')
+    for (const why of blocked) finding('warn', singleLine(why))
+    note(`the files as they were are in ${where}`)
+  }
   heading('SAFETY')
-  note('restore overwrites the current state of these paths and does not take a new backup')
-  console.log(`\n  ${yellow('dry-run')} — nothing changed · run mamemop backup --restore ${id} --apply to execute`)
+  note('only what the change did is undone: later edits stay, and an edit in the same place is never overwritten')
+  console.log(`\n  ${yellow('dry-run')} — nothing changed${blocked.length ? '' : ` · run mamemop backup --restore ${id} --apply to execute`}`)
 }
 
 function backupExport(opts) {
@@ -951,19 +973,21 @@ function backupOverview(opts) {
   const rollbacks = backups.filter(r => r.kind === 'rollback')
   findings(rollbacks.length ? [['info', `${plural(rollbacks.length, 'rollback backup')} can be restored`, `mamemop backup --restore ${rollbacks[0].id}`]] : [['ok', 'nothing to restore']])
   console.log(`\n  ${yellow('dry-run')} — nothing written · run with --apply to write this export`)
-  note('restore: mamemop backup --restore <id> previews · add --apply to execute (overwrites current paths, no new backup)   help: mamemop backup --help')
+  note('restore: mamemop backup --restore <id> previews · add --apply to undo the change (later edits stay)   help: mamemop backup --help')
 }
 
 const backup = {
-  summary: 'rollback backups: list, restore (overwrites; no new backup), or write a redacted export',
+  summary: 'rollback backups: list, restore (undo a change, keep later edits), or write a redacted export',
   flags: {
     apply: 'write a redacted export (not a rollback backup) or apply --restore',
-    restore: { arg: '<id>', help: 'preview restoring a rollback backup; with --apply, overwrites current paths without a new backup' },
+    restore: { arg: '<id>', help: 'preview undoing the change behind a rollback backup; with --apply, undo it' },
   },
   notes: [
     'Dry-run by default: without --apply nothing is written or restored.',
     `Backups live in ${tilde(BACKUP_ROOT)}. Only rollback backups (written by clean --apply and fix --apply) can be restored.`,
-    'Restoring (--restore --apply) overwrites current paths and does not take a new backup; only clean --apply and fix --apply save an automatic rollback backup first.',
+    'Restoring undoes the change, the same as u in mamemop tui. A file that nobody touched since goes back to the last byte. If something else in it was edited, only the changed place goes back.',
+    'If the changed place itself was edited, or a later change to the same file is still there, nothing is written and mamemop says why.',
+    'A backup is deleted once it is restored. Of those with settings files only, the newest 20 are kept.',
     CONFIG_SCOPE_NOTE,
   ],
   run: (args, opts) => opts.restore !== undefined ? backupRestore(opts) : opts.apply ? backupExport(opts) : backupOverview(opts),
@@ -1001,7 +1025,9 @@ function selector(spec, opts) {
 // hint() adds a dashboard footer line, tableNote() a line under the table (functions, so colour is decided at print time).
 function runList(name, spec, opts) {
   const tableMode = [...Object.keys(spec.filters), ...Object.keys(LIST_FLAGS)].some(flag => opts[flag] !== undefined)
-  const select = selector(spec, opts), data = spec.collect(opts), rows = select(data.rows)
+  const select = selector(spec, opts)
+  if (spec.apply && opts.apply) recover()
+  const data = spec.collect(opts), rows = select(data.rows)
   if (spec.apply && opts.apply) return spec.apply(rows, opts)
   if (opts.json) return jsonOut(spec.json ? spec.json(data, rows, tableMode) : rows)
   if (!tableMode) {
@@ -1106,10 +1132,16 @@ export const COMMANDS = {
   json: { summary: 'everything as one JSON document (for piping into an agent or jq)', run: () => jsonOut(everything()) },
 }
 
+for (const [name, command] of Object.entries(COMMANDS)) {
+  if (name === 'tui') continue // it puts them back
+  const { run } = command
+  command.run = (args, opts) => { if (!opts.apply || (name === 'backup' && opts.restore === undefined)) mentionUnfinished(); return run(args, opts) }
+}
+
 // Help layout. `help` is not in COMMANDS: the entry point answers it.
 export const GROUPS = [
   { title: 'Inspect', note: 'read-only except tui (changes only after you confirm)', commands: ['status', 'tui', 'here', 'skills', 'skill', 'hooks', 'apps', 'plugins', 'mcp', 'worktrees'] },
   { title: 'Diagnose', note: 'read-only', commands: ['bloat', 'audit', 'unused', 'diff'] },
-  { title: 'Maintain', note: 'dry-run by default; --apply with clean, fix or backup executes (clean and fix take an automatic rollback backup first; backup --restore --apply overwrites current paths without a new backup)', commands: ['clean', 'fix', 'backup'] },
+  { title: 'Maintain', note: 'dry-run by default; --apply with clean, fix or backup executes (clean and fix take an automatic rollback backup first; backup --restore --apply undoes a change and keeps later edits)', commands: ['clean', 'fix', 'backup'] },
   { title: 'Export', note: '', commands: ['json', 'help'] },
 ]
