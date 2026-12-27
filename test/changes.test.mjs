@@ -68,6 +68,47 @@ unit('every kind of change at once, and back to the last byte', t => {
   assert.deepEqual([l.all(), l.records(), fs.existsSync(l.backups)], [before, [], false])
 })
 
+unit('a project that was registered again, however it is spelled, stops the undo, and nothing changes', t => {
+  const table = '[projects."/no/such/one"]\ntrust_level = "trusted"\n', mine = 'trust_level = "untrusted"\n'
+  for (const again of [
+    `[projects . "/no/such/one"]\n${mine}`, `[ projects."/no/such/one" ] # back\n${mine}`, `[projects.'/no/such/one']\n${mine}`, `["projects"."/no/such\\u002Fone"]\n${mine}`, `[projects."\\U0000002Fno/such/one"]\n${mine}`,
+    `projects."/no/such/one".${mine}`, `[projects]\n"/no/such/one".${mine}`, `[projects]\n"/no/such/one" = { trust_level = "untrusted" }\n`, `[[projects]]\n${mine}`, 'model = "not closed\n',
+  ]) {
+    const l = lab(t)
+    fs.writeFileSync(l.config, table)
+    const r = works(l.apply(forget(l, 'one'))), manifest = () => fs.readFileSync(path.join(r.dir, 'manifest.json'), 'utf8')
+    fs.writeFileSync(l.config, again)
+    const before = [l.all(), manifest()]
+    assert.deepEqual(l.states(r), ['blocked'], again)
+    refused(l.undo(r), /config\.toml was edited after this change/)
+    assert.deepEqual([[l.all(), manifest()], l.litter()], [before, []], again)
+  }
+  const l = lab(t), r = works(l.apply(forget(l, 'one'))) // a table inside it is not in the way
+  edit(l.config, s => s + '[projects."/no/such/one".more]\na = 1\n')
+  works(l.undo(r)); assert.match(l.read('.codex/config.toml'), /\[projects\."\/no\/such\/one"\]\ntrust_level/)
+})
+
+unit('a byte order mark stays at the start of config.toml, once, wherever the table was', t => {
+  const table = '[projects."/no/such/one"]\ntrust_level = "trusted"\n', other = '[other]\nx = 1\n'
+  for (const eol of ['\n', '\r\n']) for (const [before, after] of [[table + other, table + other + 'y = 2\n'], [table, 'y = 2\n' + table], [other + table, other + 'y = 2\n' + table]]) {
+    const l = lab(t), text = s => '\uFEFF' + s.replace(/\n/g, eol)
+    fs.writeFileSync(l.config, text(before))
+    const r = works(l.apply(forget(l, 'one')))
+    assert.equal(l.read('.codex/config.toml').lastIndexOf('\uFEFF'), 0)
+    edit(l.config, s => s + `y = 2${eol}`)
+    assert.deepEqual(l.states(r), ['spot'])
+    works(l.undo(r)); assert.equal(l.read('.codex/config.toml'), text(after))
+  }
+})
+
+unit('a line in a longer text that looks like a table is not one', t => {
+  const l = lab(t), note = 'note = """\n[projects."/no/such/one"]\n[x]\n"""\n', table = '[projects."/no/such/one"]\ntrust_level = "trusted"\n'
+  fs.writeFileSync(l.config, note + table)
+  const r = works(l.apply(forget(l, 'one'))); assert.equal(l.read('.codex/config.toml'), note)
+  edit(l.config, s => 'a = 1\n' + s)
+  works(l.undo(r)); assert.equal(l.read('.codex/config.toml'), 'a = 1\n' + note + table)
+})
+
 unit('a new file goes away again, with the folders it needed, unless something else is in them now', t => {
   const l = lab(t), file = l.at('repo/.claude/settings.local.json'), before = l.all(), change = json(file, 'alpha', undefined, 'off')
   let r = works(l.apply(change))

@@ -96,46 +96,127 @@ const sameBytes = (a, b) => a === null || b === null ? a === b : a.equals(b)
 const textOf = (bytes, file) => { try { return bytes === null ? null : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { return refuse(file, 'is not UTF-8 text') } }
 
 // ---- tables in TOML ----
+const TEXT = String.raw`[^\\\x00-\x08\x0a-\x1f\x7f`, HEX = '[0-9A-Fa-f]' // one character at a time: a repeat inside a repeat would take forever on a string that is not closed
+const ESCAPE = String.raw`\\(?:[btnfr"\\]|u(?![dD][89a-fA-F])${HEX}{4}|U(?!0000[dD][89a-fA-F])00(?:0${HEX}|10)${HEX}{4})`
+const TOML = Object.fromEntries(Object.entries({
+  space: String.raw`[ \t]*`, lineEnd: String.raw`[ \t]*(?:#[^\x00-\x08\x0a-\x1f\x7f]*)?(?:\r?\n|$)`, gap: String.raw`(?:[ \t]|\r?\n|#[^\x00-\x08\x0a-\x1f\x7f]*(?=\r?\n))*`,
+  bare: '[A-Za-z0-9_-]+', basic: `"(?:${TEXT}"]|${ESCAPE})*"`, literal: String.raw`'[^'\x00-\x08\x0a-\x1f\x7f]*'`,
+  basicLines: String.raw`"""(?:${TEXT}"]|\r?\n|${ESCAPE}|\\[ \t]*\r?\n|"{1,2}(?!"))*"{3,5}`, literalLines: String.raw`'''(?:[^'\x00-\x08\x0a-\x1f\x7f]|\r?\n|'{1,2}(?!'))*'{3,5}`,
+  plain: String.raw`(?:true|false|[+-]?(?:inf|nan)|0x${HEX}(?:_?${HEX})*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*|(?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:[Tt ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?)|(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?|[+-]?(?:0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?)(?=[\s,\]}#]|$)`,
+}).map(([name, source]) => [name, new RegExp(source, 'y')]))
+/**
+ * Reads a whole TOML text the way a program that uses it would, and gives its table headers: [{ line, array, keys }].
+ * Throws for wrong syntax, and for a table or a key that is there twice, however it is spelled.
+ */
+function readToml(text) {
+  const headers = [], table = how => ({ how, inside: new Map() }), root = table('header')
+  let i = text.startsWith('\uFEFF') ? 1 : 0, here = root, line = 0, counted = 0
+  const wrong = () => { throw new Error('is not valid TOML') }
+  const take = kind => { const re = TOML[kind]; re.lastIndex = i; const found = re.exec(text); if (!found) return null; i = re.lastIndex; return found[0] }
+  const is = mark => text.startsWith(mark, i) && !!(i += mark.length)
+  function key() {
+    const plain = take('literal')?.slice(1, -1) ?? take('bare')
+    if (plain !== null) return plain
+    return JSON.parse((take('basic') ?? wrong()).replace(/\t/g, '\\t').replace(/\\(?:U([0-9A-Fa-f]{8})|.)/g, (all, code) => code ? JSON.stringify(String.fromCodePoint(parseInt(code, 16))).slice(1, -1) : all))
+  }
+  function keys() {
+    const out = []
+    do { take('space'); out.push(key()); take('space') } while (is('.'))
+    return out
+  }
+  function assign(at) {
+    const path = keys(), last = path.pop()
+    if (!is('=')) wrong()
+    take('space')
+    for (const k of path) {
+      const next = at.inside.get(k) ?? table('dotted')
+      if (next.how === 'implied') next.how = 'dotted'
+      if (next.how !== 'dotted') wrong()
+      at.inside.set(k, next); at = next
+    }
+    if (at.inside.has(last)) wrong()
+    value(); at.inside.set(last, { how: 'value' })
+  }
+  function value() {
+    if (is('[')) {
+      for (take('gap'); !is(']'); take('gap')) { value(); take('gap'); if (!is(',') && text[i] !== ']') wrong() }
+    } else if (is('{')) {
+      const own = table('inline')
+      take('space')
+      if (!is('}')) do { assign(own); take('space') } while (is(',') || !is('}') && wrong())
+    } else take('basicLines') ?? take('literalLines') ?? take('basic') ?? take('literal') ?? take('plain') ?? wrong()
+  }
+  function header(start) {
+    const array = is('['), path = keys(), last = path.at(-1)
+    if (!is(array ? ']]' : ']')) wrong()
+    let at = root
+    for (const k of path.slice(0, -1)) {
+      const next = at.inside.get(k) ?? table('implied')
+      if (next.how === 'value') wrong()
+      at.inside.set(k, next); at = next.how === 'array' ? next.newest : next
+    }
+    const there = at.inside.get(last)
+    if (there && there.how !== (array ? 'array' : 'implied')) wrong()
+    here = array || !there ? table('header') : Object.assign(there, { how: 'header' })
+    at.inside.set(last, array ? { how: 'array', newest: here } : here)
+    for (; counted < start; counted++) if (text[counted] === '\n') line++
+    headers.push({ line, array, keys: path })
+  }
+  while (i < text.length) {
+    if (take('lineEnd') !== null) continue
+    take('space')
+    const start = i
+    is('[') ? header(start) : assign(here)
+    if (take('lineEnd') === null) wrong()
+  }
+  return headers
+}
+const isToml = text => { try { readToml(text); return true } catch { return false } }
+const headerOf = header => { try { return readToml(header)[0] ?? null } catch { return null } }
 export function tomlHeaderProjectPath(header) {
-  const m = /^\[projects\.("(?:[^"\\]|\\.)*"|'[^']*'|[^\]\s]+)\]\s*(?:#.*)?$/.exec(header)
-  if (!m) return null
-  const raw = m[1]
-  if (raw.startsWith('"')) try { return JSON.parse(raw) } catch { return raw.slice(1, -1) }
-  return raw.startsWith("'") ? raw.slice(1, -1) : raw
+  const h = headerOf(header)
+  return h && !h.array && h.keys.length === 2 && h.keys[0] === 'projects' ? h.keys[1] : null
 }
 /** Every line with its own line end, and which of them belong to which header. */
 export function tomlSections(text) {
   const lines = text.match(/[^\n]*\n|[^\n]+$/g) || [], sections = []
+  let known = null
+  try { known = new Set(readToml(text).map(h => h.line)) } catch {} // in a text that is not valid, every line that looks like a header counts as one
   lines.forEach((line, i) => {
     const bare = line.replace(/^\uFEFF/, '').trim()
-    if (!/^\[\[?.*\]\]?\s*(?:#.*)?$/.test(bare)) return
+    if (known ? !known.has(i) : !/^\[\[?.*\]\]?\s*(?:#.*)?$/.test(bare)) return
     if (sections.length) sections.at(-1).end = i
     sections.push({ start: i, end: lines.length, header: bare, projectPath: tomlHeaderProjectPath(bare) })
   })
   const block = s => lines.slice(s.start, s.end).map(l => l.replace(/\r?\n$/, '')).join('\n').replace(/^\uFEFF/, '').trimEnd()
   return { lines, sections, block }
 }
-const sameHeader = (a, b) => a === b || (tomlHeaderProjectPath(a) !== null && tomlHeaderProjectPath(a) === tomlHeaderProjectPath(b))
+/** The same table, however its name is spelled: with spaces around the dots, or with other quotes. */
+function sameHeader(a, b) {
+  if (a === b) return true
+  const x = headerOf(a), y = headerOf(b)
+  return x !== null && y !== null && x.array === y.array && same(x.keys, y.keys)
+}
 const tableAt = (toml, header) => toml.sections.find(s => sameHeader(s.header, header))
+/** A byte order mark belongs to the file, not to the line that happens to be the first. */
+const splitBom = text => text.startsWith('\uFEFF') ? ['\uFEFF', text.slice(1)] : ['', text]
 
 function removeTable(text, header) {
-  const toml = tomlSections(text), at = tableAt(toml, header)
-  if (!at) return text
-  const bom = at.start === 0 && text.startsWith('\uFEFF') ? '\uFEFF' : ''
-  return bom + [...toml.lines.slice(0, at.start), ...toml.lines.slice(at.end)].join('')
+  const [bom, body] = splitBom(text), toml = tomlSections(body), at = tableAt(toml, header)
+  return at ? bom + [...toml.lines.slice(0, at.start), ...toml.lines.slice(at.end)].join('') : text
 }
 /** Puts the table that `old` has back after the table that it followed there. Never into the middle of one: a line added there since would change its meaning. */
 function putTableBack(text, header, old) {
-  const was = tomlSections(old), now = tomlSections(text), at = tableAt(was, header), eol = /\r\n/.test(text) ? '\r\n' : '\n'
-  const block = was.lines.slice(at.start, at.end).map(l => l.replace(/^\uFEFF/, '').replace(/\r?\n$/, '') + eol)
+  const [bom, body] = splitBom(text), was = tomlSections(splitBom(old)[1]), now = tomlSections(body), at = tableAt(was, header), eol = /\r\n/.test(body) ? '\r\n' : '\n'
+  const block = was.lines.slice(at.start, at.end).map(l => l.replace(/\r?\n$/, '') + eol)
   let after = null
   for (let i = was.sections.indexOf(at) - 1; i >= 0 && !after; i--) {
-    const { header: name } = was.sections[i], nth = was.sections.slice(0, i).filter(s => s.header === name).length, there = now.sections.filter(s => s.header === name)
+    const { header: name } = was.sections[i], nth = was.sections.slice(0, i).filter(s => sameHeader(s.header, name)).length, there = now.sections.filter(s => sameHeader(s.header, name))
     after = there[nth] ?? there.at(-1) ?? null
   }
   const line = after ? after.end : now.sections[0]?.start ?? now.lines.length, before = now.lines.slice(0, line)
   if (before.length && !before.at(-1).endsWith('\n')) before.push(eol)
-  return [...before, ...block, ...now.lines.slice(line)].join('')
+  return bom + [...before, ...block, ...now.lines.slice(line)].join('')
 }
 
 // ---- the places a change can be in ----
@@ -335,6 +416,7 @@ function unitsOf(changes) {
 }
 
 // ---- applying ----
+const inToml = unit => unit.changes.some(c => c.via !== 'json')
 /** What every unit will be, computed and checked. Nothing is written. */
 function prepare(unit, asked) {
   if (unit.path) return preparePath(unit)
@@ -345,6 +427,7 @@ function prepare(unit, asked) {
     if (!same(via.read(next, c, asked), via.becomes(c))) refuse(unit.file, 'could not be changed so that it takes effect')
     return next
   }, old ?? ''))
+  if (inToml(unit) && isToml(old ?? '') && !isToml(text)) refuse(unit.file, 'could not be changed without breaking it')
   return { ...unit, at, to: Buffer.from(text) }
 }
 function preparePath({ path: p, change }) {
@@ -590,6 +673,7 @@ function judge(record, unit, asked) {
       return same(via.read(next, c, asked), via.was(c)) ? next : refuse(unit.file, 'was edited after this change, so that it cannot be put back')
     }, textOf(bytes, unit.file)))
     const to = Buffer.from(text)
+    if (inToml(unit) && !sameBytes(to, bytes) && !isToml(text)) refuse(unit.file, 'was edited after this change, and putting it back would leave a file that cannot be read')
     return sameBytes(to, bytes) ? found('already') : found('spot', old === null && /^\uFEFF?\s*(\{\s*\})?\s*$/.test(text) ? null : to)
   } catch (err) {
     if (!(err instanceof Refusal) && !err.code || err.code === 'BACKUP_UNUSABLE') throw err
