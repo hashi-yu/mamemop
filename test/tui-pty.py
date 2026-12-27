@@ -2426,6 +2426,7 @@ def changes(cols, rows):
 
 def skill_toggle(cols, rows):
     """o turns a skill on or off: whom it is about, what the preview says, that only a y after it writes, and u."""
+    global EXPECTED_CODEX_CALLS
     tag = f'skill toggle {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-toggle-{cols}-{rows}'))
     at = lambda rel: os.path.join(home, rel)
@@ -2524,6 +2525,7 @@ def skill_toggle(cols, rows):
         ok('q while Codex is being asked quits, and leaves no copy of its settings', code == 0 and not left(), (code, left()))
         ok('0 banned words', not banned(a), banned(a)); out.update(a.verdicts(tag))
     ok('0 changes left under HOME, and codex ran on its own folder only for r', contents(home) == original and codex_calls() == calls + 1, codex_calls() - calls)
+    EXPECTED_CODEX_CALLS += 1  # the one r above. A number, not what was counted, so that any other call still fails the invariants
     with App(*MIN_SIZE, home=home, tmpdir=tmp, secrets=secrets, cwd=at('projects/app')) as a:
         a.ready().open('cat:skills').goto(AUTO).key(b'o').ready(); seen = a.keys_shown()[:3], a.pane(); a.key(b'y').ready().key(ENTER).ready(); foot = a.keys_shown()
         ok('the smallest window has the whole preview and every key that matters', seen[0] == ['y apply', 'Tab tools', 'Esc cancel'] and 'Before you apply' in seen[1] and {'← column', '↑↓ move', 'Enter read', 'o turn on', 'u undo', 'Tab agent', '/ search', 'p project', '? keys', 'q quit'} <= set(foot) and not a.st.get('footCut'), (seen, foot))
