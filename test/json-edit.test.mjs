@@ -23,6 +23,12 @@ test('empty: an empty file counts as {}, and an empty object that was there stay
   assert.equal(setJson('{ "skillOverrides": {} }', ALPHA, undefined), '{ "skillOverrides": {} }')
 })
 
+test('an empty object with only space in it takes a key', () => {
+  for (const text of ['{ }', ' { } ', '{\n  \n}', '{\r\n\r\n}\r\n', '\uFEFF{\t}']) for (const path of [['a'], ['a', 'b']]) assert.equal(getJson(setJson(text, path, 3), path), 3, JSON.stringify(text))
+  assert.equal(setJson('{ }', ['a'], 3), '{\n  "a": 3\n}')
+  assert.equal(setJson('{"a":{ }}', ['b'], 3), '{"a":{ },"b":3}')
+})
+
 test('ctor: names that every object has are only what the file says', () => {
   const text = '{"skillOverrides":{}}'
   for (const name of ['constructor', 'toString', '__proto__']) {

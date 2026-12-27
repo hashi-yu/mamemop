@@ -78,7 +78,7 @@ function edit(body, path, value, eol) {
 
   const { members } = node, last = members.at(-1), key = JSON.stringify(path[depth])
   const missing = path.slice(depth + 1).reduceRight((inner, name) => ({ [name]: inner }), value)
-  if (members.length ? oneLine(body.slice(node.start, node.end)) : oneLine(body.trim()) && body.trim() !== '{}') {
+  if (members.length ? oneLine(body.slice(node.start, node.end)) : oneLine(body.trim()) && scan(body).members.length) {
     const space = /^"(?:[^"\\]|\\.)*"\s*:\s/.test(body.slice((last ?? scan(body).members[0]).start)) ? ' ' : ''
     const added = `${key}:${space}${JSON.stringify(missing)}`
     return last ? `${body.slice(0, last.value.end)},${space}${added}${body.slice(last.value.end)}` : `${body.slice(0, node.start + 1)}${added}${body.slice(node.end - 1)}`
