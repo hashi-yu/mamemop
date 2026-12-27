@@ -135,6 +135,33 @@ function configFixture(t, name) {
 
 const skillFile = name => `---\nname: ${name}\ndescription: Skill ${name}.\n---\n# ${name}\n`
 
+test('collectors and the TUI skip FIFOs and links to FIFOs', t => {
+  const fx = configFixture(t, 'fifo')
+  for (const dir of ['.claude', '.codex', '.agents']) fs.mkdirSync(path.join(fx.home, dir))
+  const settings = path.join(fx.home, '.claude', 'settings.json')
+  if (spawnSync('mkfifo', [settings]).status !== 0) return t.skip('mkfifo unavailable')
+  fs.symlinkSync(settings, path.join(fx.home, '.codex', 'config.toml'))
+  fs.symlinkSync(settings, path.join(fx.home, '.agents', '.skill-lock.json'))
+  fs.symlinkSync(settings, path.join(fx.repo, 'AGENTS.md'))
+  fx.write('.agents/skills/sample/SKILL.md', skillFile('sample'))
+  const out = fx.run()
+  assert.deepEqual(out.plugins.rows, [])
+  assert.deepEqual(out.here.instructions, [])
+  assert.equal(out.skills.rows[0].source.kind, 'local')
+})
+
+test('collectors follow config links to regular files', t => {
+  const fx = configFixture(t, 'linked')
+  for (const dir of ['.claude', '.codex', '.agents']) fs.mkdirSync(path.join(fx.home, dir))
+  fs.symlinkSync(fx.write('settings.json', { enabledPlugins: { 'one@m': true } }), path.join(fx.home, '.claude', 'settings.json'))
+  fs.symlinkSync(fx.write('config.toml', '[plugins."two@m"]\nenabled = true\n'), path.join(fx.home, '.codex', 'config.toml'))
+  fs.symlinkSync(fx.write('lock.json', { skills: { sample: { source: 'example/sample' } } }), path.join(fx.home, '.agents', '.skill-lock.json'))
+  fx.write('.agents/skills/sample/SKILL.md', skillFile('sample'))
+  const out = fx.run()
+  assert.deepEqual(out.plugins.rows.map(row => row.name).sort(), ['one', 'two'])
+  assert.equal(out.skills.rows[0].source.ref, 'example/sample')
+})
+
 test('CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR redirect collectors and the TUI loader', t => {
   const fx = configFixture(t, 'custom')
   fx.write('alt-claude/settings.json', {
