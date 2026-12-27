@@ -15,6 +15,8 @@ import { editCodexSkills } from './codex-app.mjs'
  * @typedef {{ via: 'json', file: string, path: string[], before: any, after: any }} JsonChange       undefined: the key is not there
  * @typedef {{ via: 'codex-skill', file: string, skill: string, before: boolean, after: boolean, cwd?: string }} CodexSkillChange   skill: a SKILL.md
  * @typedef {{ via: 'toml-table', file: string, header: string, block: string }} TomlTableChange      takes this table out
+ * @typedef {{ via: 'codex-rule', file: string, block: string }} CodexRuleChange                     takes every [[skills.config]] table that reads like this out
+ * @typedef {{ via: 'tree', from: string, identity: object }} TreeChange                             moves a folder or a link into the record. identity: an identityOf(). A record also has `to`
  * @typedef {{ via: 'path', path: string, before?: string, after: { kind: 'absent' } | { kind: 'symlink', target: string } }} PathChange   before: a stateOf()
  * @typedef {{ version: 2, id: string, kind: 'rollback', label: string, createdAt: string, homeDir: string, pid: number, state: 'applying'|'done'|'undoing', changes: object[] }} Record
  */
@@ -36,6 +38,7 @@ const refuse = (p, why) => { throw new Refusal(`${short(p)} ${why}`) }
 const REASONS = {
   EACCES: 'cannot be opened or changed with your permissions', EPERM: 'is locked, or protected by the system', EROFS: 'is on a read-only disk',
   ENOENT: 'is not there any more', ENOTDIR: 'is not in a folder', EEXIST: 'is taken by something new', ELOOP: 'is a link that leads in a circle',
+  EXDEV: 'is on another disk than your home folder, where undo copies are kept, so it cannot be moved there and back',
   ENOSPC: 'cannot be written, because the disk is full', EDQUOT: 'cannot be written, because your disk quota is used up',
 }
 const reasonOf = err => err instanceof Refusal || err.code === 'BACKUP_UNUSABLE' ? err.message : `${err.path ? short(err.path) : 'A file'} ${REASONS[err.code] || `could not be changed (${err.code || 'unexpected error'})`}`
@@ -48,7 +51,7 @@ const sha1 = bytes => crypto.createHash('sha1').update(bytes).digest('hex')
 const sha1File = file => sha1(fs.readFileSync(file))
 const alive = pid => { try { process.kill(pid, 0); return true } catch (err) { return err.code === 'EPERM' } }
 const inTree = (root, rel) => path.join(root, ...String(rel).split('/'))
-const modeOf = st => st.mode & 0o7777
+const modeOf = st => Number(st.mode) & 0o7777
 
 /** What is at a path, in one line that differs whenever its kind, content, link target or permissions differ. Throws when that cannot be told. */
 export function stateOf(p) {
@@ -61,6 +64,30 @@ export function stateOf(p) {
     const inside = fs.readdirSync(p).sort().map(name => [name, stateOf(path.join(p, name))])
     return `dir:${mode}:${sha1(JSON.stringify(inside))}`
   } catch { return `unreadable:${mode}` }
+}
+
+/**
+ * What a folder or a link is, without opening a file in it: { kind, ino, mode, target } or { kind, ino, mode, entries }, with one line for everything inside.
+ * A move changes none of it, and anything else that is done to it does.
+ */
+export function identityOf(p) {
+  const about = (at, st) => [st.isSymbolicLink() ? 'l' : st.isDirectory() ? 'd' : st.isFile() ? 'f' : 'o', modeOf(st).toString(8), st.ino, st.isFile() ? `${st.size}@${st.mtimeNs}` : st.isSymbolicLink() ? encodeURIComponent(fs.readlinkSync(at)) : '-']
+  const st = fs.lstatSync(p, { bigint: true }), base = { ino: String(st.ino), mode: modeOf(st).toString(8) }, entries = []
+  if (st.isSymbolicLink()) return { kind: 'symlink', ...base, target: fs.readlinkSync(p) }
+  if (!st.isDirectory()) return refuse(p, 'is neither a folder nor a link')
+  ;(function walk(dir, rel) {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const at = path.join(dir, name), st = fs.lstatSync(at, { bigint: true })
+      entries.push([...about(at, st), rel + name].join(' '))
+      if (st.isDirectory()) walk(at, `${rel}${name}/`)
+    }
+  })(p, '')
+  return { kind: 'dir', ...base, entries }
+}
+/** One line of `entries`: { kind, what: size and time, or where a link leads, rel }. */
+export function entryOf(line) {
+  const [kind, , , what, ...rel] = line.split(' ')
+  return { kind, what, rel: rel.join(' ') }
 }
 
 function mustAllow(p, mode, shown = p) {
@@ -231,6 +258,45 @@ function putTableBack(text, header, old) {
   return bom + [...before, ...block, ...now.lines.slice(line)].join('')
 }
 
+// ---- rules for skills in the settings of Codex ----
+const nothingOf = line => /^\s*(#|$)/.test(line)
+/** Where the lines of a part that say something end. Comments after them can belong to what follows. */
+function contentEnd(lines, { start, end }) { while (end > start && nothingOf(lines[end - 1])) end--; return end }
+/** Every [[skills.config]] table: { start, end, block }. The end is after its last line that says something. */
+function rulesIn(toml) {
+  return toml.sections.filter(s => sameHeader(s.header, '[[skills.config]]')).map(({ start, end: to }) => {
+    const end = contentEnd(toml.lines, { start, end: to })
+    return { start, end, block: toml.lines.slice(start, end).map(l => l.replace(/\r?\n$/, '')).join('\n') }
+  })
+}
+/** The text of every such table. Throws when the text cannot be read as a whole. */
+export const codexRules = text => rulesIn(tomlSections(splitBom(text)[1])).map(r => r.block)
+export function withoutRule(text, block) {
+  const [bom, body] = splitBom(text), toml = tomlSections(body), gone = new Set()
+  for (const r of rulesIn(toml).filter(r => r.block === block)) {
+    let { end } = r
+    while (end < toml.lines.length && !toml.lines[end].trim()) end++
+    for (let i = r.start; i < end; i++) gone.add(i)
+  }
+  return bom + toml.lines.filter((_, i) => !gone.has(i)).join('')
+}
+/** Puts the rules that `old` has back after what they followed there, and after the comments that were in between, if those are still the same. */
+function putRuleBack(text, block, old) {
+  const [bom, body] = splitBom(text), was = tomlSections(splitBom(old)[1]), eol = /\r\n/.test(body) ? '\r\n' : '\n', partsOf = toml => [{ start: 0, end: toml.sections[0]?.start ?? toml.lines.length, header: '' }, ...toml.sections]
+  const sayOf = (toml, s) => toml.lines.slice(s.start, contentEnd(toml.lines, s)).map(l => l.trim()).join('\n')
+  let out = body
+  for (const rule of rulesIn(was).filter(r => r.block === block)) {
+    const now = tomlSections(out), parts = partsOf(was), i = parts.findIndex(s => s.header && s.start === rule.start), prev = parts[i - 1], like = partsOf(now).filter(s => s.header === prev.header || prev.header && s.header && sameHeader(s.header, prev.header))
+    const after = like.find(s => sayOf(now, s) === sayOf(was, prev)) ?? like.at(-1) ?? partsOf(now).at(-1), gap = was.lines.slice(contentEnd(was.lines, prev), rule.start).map(l => l.trim())
+    const from = contentEnd(now.lines, after), there = now.lines.slice(from, from + gap.length).map(l => l.trim()), line = same(there, gap) ? from + gap.length : from
+    const before = now.lines.slice(0, line), rest = now.lines.slice(line), raw = was.lines.slice(rule.start, rule.end).map(l => l.replace(/\r?\n$/, '') + eol)
+    if (before.length && !before.at(-1).endsWith('\n')) before.push(eol)
+    if (rest.length && rest[0].trim()) raw.push(eol)
+    out = [...before, ...raw, ...rest].join('')
+  }
+  return bom + out
+}
+
 // ---- the places a change can be in ----
 // read: what is there now. write: the text with something else there; `old` is the whole text from before the change, for whoever needs to know where it was.
 // was / becomes: what the change went from and to. `asked` remembers what Codex said, because every question starts it.
@@ -253,6 +319,11 @@ const VIA = {
     was: c => c.block.trimEnd(), becomes: () => undefined,
     read(text, c) { const toml = tomlSections(text), at = tableAt(toml, c.header); return at && toml.block(at) },
     write: (text, c, value, old) => value === undefined ? removeTable(text, c.header) : putTableBack(text, c.header, old),
+  },
+  'codex-rule': {
+    was: c => c.block, becomes: () => undefined,
+    read: (text, c) => codexRules(text).includes(c.block) ? c.block : undefined,
+    write: (text, c, value, old) => value === undefined ? withoutRule(text, c.block) : putRuleBack(text, c.block, old),
   },
   'codex-skill': {
     was: c => c.before, becomes: c => c.after,
@@ -369,6 +440,7 @@ function clearDead(root) {
 
 // ---- records ----
 const manifestOf = dir => path.join(dir, 'manifest.json')
+const TREE = /^data\/tree-\d+$/
 const RESTORES = { file: 'file', dir: 'dir', symlink: 'symlink', absent: 'remove' }
 const isId = id => typeof id === 'string' && id !== '' && !id.startsWith('.') && !/[/\\\0]/.test(id)
 
@@ -383,7 +455,8 @@ function readRecord(root, id) {
   if (m?.kind !== 'rollback') throw new Error(`backup ${id} is ${m?.kind || 'unknown'}; only rollback backups can be restored`)
   const old = m.version !== 2
   const changes = old ? (Array.isArray(m.items) ? m.items : []).map(({ path: p, after, ...before }) => ({ via: 'path', path: p, before, after })) : m.changes
-  if (!Array.isArray(changes) || !changes.every(c => c.via === 'path' ? Object.hasOwn(RESTORES, c.before?.kind) : Object.hasOwn(VIA, c.via))) throw unusable(`backup ${id} has something in it that this mamemop does not know`)
+  const known = c => c.via === 'path' ? Object.hasOwn(RESTORES, c.before?.kind) : c.via === 'tree' ? !old && ['dir', 'symlink'].includes(c.identity?.kind) && TREE.test(c.to) : Object.hasOwn(VIA, c.via)
+  if (!Array.isArray(changes) || !changes.every(known)) throw unusable(`backup ${id} has something in it that this mamemop does not know`)
   return { ...m, id, dir, old, changes, state: old ? 'done' : m.state }
 }
 export function readRecords(where) {
@@ -401,8 +474,9 @@ function mark(record, state) {
   writeManifest({ ...record, state, pid: process.pid })
   record.state = state
 }
-/** Renamed first, so that half a record is never taken for a whole one. */
-function removeRecord({ dir }) {
+/** Renamed first, so that half a record is never taken for a whole one. One that still has a folder or a link in it that was moved there is the only one there is, and stays. */
+function removeRecord({ dir, changes }) {
+  try { if (changes.some(c => c.via === 'tree' && lstatOrMissing(path.join(dir, c.to)))) return false } catch { return false }
   const gone = path.join(path.dirname(dir), `.gone-${tag()}`)
   try { fs.renameSync(dir, gone) } catch { return false }
   return dropOwn(gone)
@@ -418,6 +492,7 @@ function saved(record, ref) {
 function unitsOf(changes) {
   const units = [], files = new Map()
   for (const c of changes) {
+    if (c.via === 'tree') { units.push({ path: c.from, tree: true, change: c }); continue }
     if (c.via === 'path') { units.push({ path: c.path, change: c }); continue }
     let real = c.file
     try { real = fs.realpathSync(c.file) } catch {}
@@ -431,7 +506,8 @@ function unitsOf(changes) {
 const inToml = unit => unit.changes.some(c => c.via !== 'json')
 const mustReadToml = (file, text) => { if (!isToml(text ?? '')) refuse(file, UNREADABLE_TOML) }
 /** What every unit will be, computed and checked. Nothing is written. */
-function prepare(unit, asked) {
+function prepare(unit, asked, root) {
+  if (unit.tree) return prepareTree(unit, root)
   if (unit.path) return preparePath(unit)
   const at = openConfig(unit.file), old = textOf(at.bytes, unit.file)
   if (inToml(unit)) mustReadToml(unit.file, old)
@@ -467,6 +543,27 @@ function preparePath({ path: p, change }) {
   const kind = !st ? 'absent' : st.isSymbolicLink() ? 'symlink' : st.isFile() ? 'file' : 'dir'
   return { path: p, change, state, before: { kind, ...(st && { mode: modeOf(st) }), ...(kind === 'symlink' && { target: fs.readlinkSync(p) }), ...(kind === 'dir' && { entries }) }, after }
 }
+/** What is inside is not listed again here: check() does that once it has been moved, when nothing can reach it by its old name any more. */
+function prepareTree(unit, root) {
+  const { path: p, change: { identity } } = unit, st = lstatOrMissing(p), changed = () => refuse(p, 'was changed since the preview. Please look again')
+  if (!st || String(fs.lstatSync(p, { bigint: true }).ino) !== identity.ino || modeOf(st).toString(8) !== identity.mode) changed()
+  if (st.isSymbolicLink() ? identity.kind !== 'symlink' || fs.readlinkSync(p) !== identity.target : identity.kind !== 'dir' || !st.isDirectory()) changed()
+  mustTakeFiles(p)
+  if (st.isDirectory()) mustAllow(p, fs.constants.W_OK) // moving a folder changes what is above it
+  let home = root
+  while (!lstatOrMissing(home) && home !== path.dirname(home)) home = path.dirname(home)
+  if (fs.statSync(home).dev !== st.dev) refuse(p, REASONS.EXDEV)
+  return unit
+}
+/** Does the undo copy still have everything that was moved there? Numbers that another disk or another Mac gives out anew do not count, nor does what was added since. */
+function mustBeWhole(at, identity) {
+  const st = lstatOrMissing(at), harmed = () => refuse(at, 'is not complete any more, or was changed, so nothing was put back')
+  if (identity.kind === 'symlink') return st.isSymbolicLink() && fs.readlinkSync(at) === identity.target || harmed()
+  if (!st.isDirectory()) harmed()
+  const say = line => { const { kind, what, rel } = entryOf(line); return `${kind} ${kind === 'f' ? what.replace(/\d{9}$/, '') : what} ${rel}` }, there = new Set(identityOf(at).entries.map(say))
+  if (!identity.entries.every(line => there.has(say(line)))) harmed()
+}
+const canBeRead = file => { try { fs.accessSync(file, fs.constants.R_OK); return fs.statSync(file).isFile() } catch { return false } }
 function missingFolders(p) {
   const out = []
   for (let dir = path.dirname(p); !lstatOrMissing(dir) && dir !== path.dirname(dir); dir = path.dirname(dir)) out.push(dir)
@@ -487,6 +584,8 @@ function save(units, { label, homeDir, root }) {
     const keep = (bytes, mode) => { const backup = `data/file-${n++}`; fs.writeFileSync(path.join(temp, backup), bytes, { mode: 0o600, flag: 'wx' }); return { backup, sha1: sha1(bytes), mode, bytes: bytes.length } }
     const changes = units.flatMap(u => {
       const created = missingFolders(u.path ?? u.at.real), lands = landingOf(u.path ?? u.file, !u.path)
+      // file: for whoever only wants to know what a change is about. skill: whether an undo has to give back a skill that can be read.
+      if (u.tree) return [{ via: 'tree', file: u.path, from: u.path, to: `data/tree-${n++}`, identity: u.change.identity, skill: canBeRead(path.join(u.path, 'SKILL.md')), created, lands }]
       if (!u.path) {
         const old = u.at.bytes === null ? null : keep(u.at.bytes, u.at.mode), now = keep(u.to, u.at.mode ?? 0o600)
         return u.changes.map(c => ({ ...c, old, new: now, created, lands }))
@@ -577,6 +676,29 @@ function pathStep(record, p, from, to, state) {
     finish: () => aside && dropOwn(aside),
   }
 }
+/** Moves a folder or a link, so that it is the very same one afterwards. It is never copied: then something of it could get lost. */
+function moveStep(from, to) {
+  const which = p => { const st = lstatOrMissing(p); return st && `${st.dev}:${st.ino}` }, id = which(from)
+  let made = [], moved = false
+  const move = (a, b) => {
+    if (which(a) !== id) refuse(a, 'was changed just now by something else. Please look again')
+    if (lstatOrMissing(b)) refuse(b, 'is taken by something new')
+    fs.renameSync(a, b)
+  }
+  return {
+    commit() {
+      made = missingFolders(to)
+      if (made.length) fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 })
+      move(from, to); moved = true
+    },
+    back() {
+      if (moved) move(to, from)
+      moved = false
+      for (const dir of made) try { fs.rmdirSync(dir) } catch {}
+    },
+    drop() {}, finish() {},
+  }
+}
 function stageFolder(record, { backup, entries = [], mode }, temp) {
   const tree = backup ?? entries.find(e => e.kind === 'file')?.backup.split('/').slice(0, 2).join('/'), from = tree && path.join(record.dir, tree)
   if (from && lstatOrMissing(from)) { copyFolder(from, temp); fs.chmodSync(temp, 0o700) } else fs.mkdirSync(temp, { mode: 0o700 })
@@ -640,10 +762,10 @@ export function applyChanges(plan, { expect, ...where } = {}) {
     return locked(root, stillMine => {
       const now = typeof plan === 'function' ? plan() : plan
       if (!now || (expect !== undefined && !same(now.seen, expect))) return { ok: false, moved: true, plan: now }
-      const units = unitsOf(now.changes).map(u => prepare(u, asked)), record = save(units, { label: now.label, homeDir, root }), kept = unitsOf(record.changes)
-      const done = runSteps(units.map((u, i) => () => u.path ? pathStep(record, u.path, kept[i].change.before, u.after, u.state) : textStep(u.at, u.to)), stillMine, () => {
+      const units = unitsOf(now.changes).map(u => prepare(u, asked, root)), record = save(units, { label: now.label, homeDir, root }), kept = unitsOf(record.changes)
+      const done = runSteps(units.map((u, i) => () => u.tree ? moveStep(u.path, path.join(record.dir, kept[i].change.to)) : u.path ? pathStep(record, u.path, kept[i].change.before, u.after, u.state) : textStep(u.at, u.to)), stillMine, () => {
         for (const u of units) if (!u.path) mustHold(u, u.to, c => VIA[c.via].becomes(c), asked)
-        for (const u of kept) if (u.path && stateOf(u.path) !== u.change.after) refuse(u.path, 'was changed just now by something else. Please look again')
+        for (const u of kept) if (u.tree ? !same(identityOf(path.join(record.dir, u.change.to)), u.change.identity) || lstatOrMissing(u.path) : u.path && stateOf(u.path) !== u.change.after) refuse(u.path, 'was changed just now by something else. Please look again')
         mark(record, 'done')
       })
       if (done.ok) { prune({ homeDir, backupRoot: root }); return { ok: true, id: record.id, dir: record.dir } }
@@ -654,13 +776,13 @@ export function applyChanges(plan, { expect, ...where } = {}) {
   } catch (err) { if (err instanceof Refusal || err.code) return { ok: false, why: reasonOf(err) }; throw err }
 }
 /** Would this change be refused, whatever else is in the plan? The reason, or null. Writes nothing. */
-export function refusalOf(change) {
-  try { prepare(unitsOf([change])[0], new Map()); return null } catch (err) { if (err instanceof Refusal || err.code) return reasonOf(err); throw err }
+export function refusalOf(change, where) {
+  try { prepare(unitsOf([change])[0], new Map(), placeOf(where).root); return null } catch (err) { if (err instanceof Refusal || err.code) return reasonOf(err); throw err }
 }
 
 /** Records of settings files hold every private value in them, so only the newest stay. One with a folder or a script in it can be the only copy, and stays. */
 function prune(where) {
-  for (const r of readRecords(where).filter(r => !r.old && r.state === 'done' && r.changes.every(c => c.via !== 'path')).slice(KEEP)) removeRecord(r)
+  for (const r of readRecords(where).filter(r => !r.old && r.state === 'done' && r.changes.every(c => c.via !== 'path' && c.via !== 'tree')).slice(KEEP)) removeRecord(r)
 }
 
 // ---- undoing ----
@@ -669,13 +791,14 @@ function prune(where) {
  * edited since stays. already: it is as it was. blocked: `why` says what is in the way. seen: what is there now, to be compared with later.
  */
 function judge(record, unit, asked) {
-  const p = unit.path ?? unit.file, first = unit.change ?? unit.changes[0], row = { path: p, restoreTo: unit.path ? RESTORES[first.before.kind] : first.old ? 'file' : 'remove' }
+  const p = unit.path ?? unit.file, first = unit.change ?? unit.changes[0], row = { path: p, restoreTo: unit.path ? RESTORES[(first.before ?? first.identity).kind] : first.old ? 'file' : 'remove' }
   let seen = null
   try {
     if (!record.old) {
       const lands = seen = landingOf(p, !unit.path)
       if (first.lands !== lands) refuse(p, `leads somewhere else now than when it was changed (${first.lands ? short(first.lands) : 'unknown'}), so nothing was put back`)
     }
+    if (unit.tree) return { ...row, ...judgeTree(record, unit, state => { seen = state }), seen }
     if (unit.path) return { ...row, ...judgePath(record, unit, state => { seen = state }), seen }
     const at = openConfig(unit.file), { bytes } = at, old = first.old && saved(record, first.old), now = saved(record, first.new)
     seen = [at.real, bytes && sha1(bytes), at.mode].join(':')
@@ -698,6 +821,18 @@ function judge(record, unit, asked) {
     if (!(err instanceof Refusal) && !err.code || err.code === 'BACKUP_UNUSABLE') throw err
     return { ...row, state: 'blocked', why: reasonOf(err), seen }
   }
+}
+function judgeTree(record, { path: p, change: { to, identity } }, note) {
+  const at = path.join(record.dir, to), kept = lstatOrMissing(at), there = lstatOrMissing(p)
+  note([there && `${there.dev}:${there.ino}`, kept && sha1(JSON.stringify(identityOf(at)))].join())
+  if (!kept) {
+    if (there && String(there.ino) === identity.ino) return { state: 'already' }
+    throw unusable(`backup ${record.id} is incomplete or damaged`)
+  }
+  if (there) refuse(p, 'is taken by something new, which will not be overwritten')
+  mustBeWhole(at, identity)
+  mustTakeFiles(p)
+  return { state: 'exact', from: at }
 }
 function judgePath(record, { path: p, change: { before, after } }, note) {
   for (const f of [before, ...(before.entries || [])]) if (f.kind === 'file') saved(record, f) // never remove anything that cannot be put back
@@ -744,9 +879,17 @@ export function undoRecord(id, { expect, ...where } = {}) {
       const judged = judgeUndo(readRecord(root, id), { homeDir, backupRoot: root }), about = { id, dir: record.dir, rows: rowsOf(judged), seen: seenOf(judged) }
       if (expect && !same(expect, about.seen)) return { ok: false, moved: true, ...about }
       const done = takeBack(record, stillMine, judged)
-      return done.ok ? { ok: true, ...about, discarded: removeRecord(record) } : { ok: false, why: done.why, ...about }
+      if (done.ok) return { ok: true, ...about, ...settle(record, about.rows) }
+      return { ok: false, why: done.why, ...about }
     })
   } catch (err) { if (err instanceof Refusal || err.code && err.code !== 'BACKUP_UNUSABLE') return { ok: false, why: reasonOf(err), id, dir: record.dir, rows: [], seen: [] }; throw err }
+}
+/** After an undo: the record goes away, unless a link that was put back leads to a skill that is gone. Then its row has dangling: true, and the record stays. */
+function settle(record, rows = []) {
+  const dangling = new Set(record.changes.filter(c => c.via === 'tree' && c.skill && !canBeRead(path.join(c.from, 'SKILL.md'))).map(c => c.from))
+  if (!dangling.size) return { discarded: removeRecord(record) }
+  try { mark(record, 'done') } catch {}
+  return { discarded: false, rows: rows.map(r => dangling.has(r.path) ? { ...r, dangling: true } : r) }
 }
 /** Puts back everything in a record, or nothing. Doing it again after it was interrupted goes on where it stopped. */
 function takeBack(record, stillMine, judged = judgeAll(record, new Map())) {
@@ -754,9 +897,9 @@ function takeBack(record, stillMine, judged = judgeAll(record, new Map())) {
   if (stuck.length) return { ok: false, why: [...new Set(stuck.map(j => j.why))].join('. ') }
   const todo = judged.filter(j => j.state !== 'already').reverse()
   try { mark(record, 'undoing') } catch (err) { return { ok: false, why: reasonOf(err) } }
-  const done = runSteps(todo.map(j => () => j.unit.path ? pathStep(record, j.path, j.from, j.unit.change.before, j.seen) : textStep(j.at, j.to)), stillMine, () => {
+  const done = runSteps(todo.map(j => () => j.unit.tree ? moveStep(j.from, j.path) : j.unit.path ? pathStep(record, j.path, j.from, j.unit.change.before, j.seen) : textStep(j.at, j.to)), stillMine, () => {
     for (const j of todo) if (!j.unit.path) mustHold({ ...j.unit, at: j.at }, j.to, c => VIA[c.via].was(c), new Map())
-    for (const j of todo) if (j.unit.path && !isAsRecorded(record, j.unit.change.before, j.path)) refuse(j.path, 'was changed just now by something else. Please look again')
+    for (const j of todo) if (j.unit.path && !j.unit.tree && !isAsRecorded(record, j.unit.change.before, j.path)) refuse(j.path, 'was changed just now by something else. Please look again')
   })
   if (done.ok) tidyFolders(record.changes)
   else if (was === 'done' && done.whole) try { mark(record, 'done') } catch {}
@@ -802,7 +945,7 @@ export function recoverUnfinished(where) {
           const done = takeBack(record, stillMine)
           if (!done.ok) return { ...about, ok: false, why: done.why }
           sweep(record, { folders: true })
-          removeRecord(record)
+          settle(record)
           return { ...about, ok: true, why: null }
         } catch (err) { if (!err.code && !(err instanceof Refusal)) throw err; return { ...about, ok: false, why: reasonOf(err) } }
       })

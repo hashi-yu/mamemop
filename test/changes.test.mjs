@@ -48,6 +48,10 @@ const off = (l, name = 'alpha') => json(l.settings, name, undefined, 'off')
 const forget = (l, n) => ({ via: 'toml-table', file: l.config, header: `[projects."/no/such/${n}"]`, block: `[projects."/no/such/${n}"]\ntrust_level = "trusted"` })
 const blockOf = (l, n) => { const toml = C.tomlSections(l.read('.codex/config.toml')); return toml.block(toml.sections.find(s => s.projectPath === `/no/such/${n}`)) }
 const link = (l, n = 'alpha') => ({ via: 'path', path: l.at('.claude/skills', n), before: 'absent', after: { kind: 'symlink', target: `../../.agents/skills/${n}` } })
+const tree = p => ({ via: 'tree', from: p, identity: C.identityOf(p) })
+/** The folder of a skill, a link to it, and what is set for it. */
+const skillOf = (l, n = 'alpha') => { if (!fs.existsSync(l.at('.claude/skills', n))) fs.symlinkSync(`../../.agents/skills/${n}`, l.at('.claude/skills', n)); return [tree(l.at('.claude/skills', n)), tree(l.at('.agents/skills', n))] }
+const deleted = (l, r, n = 0) => path.join(r.dir, 'data', `tree-${n}`)
 const drop = p => ({ via: 'path', path: p, after: { kind: 'absent' } })
 const edit = (file, fn) => fs.writeFileSync(file, fn(fs.readFileSync(file, 'utf8')))
 const works = r => { assert.equal(r.ok, true, r.why); return r }
@@ -356,12 +360,110 @@ unit('a dead lock that another window has already replaced is given back', t => 
   assert.deepEqual([fs.readFileSync(lock, 'utf8'), fs.readdirSync(l.backups), l.all()], [other, [`.lock-${other}`, 'lock'], before])
 })
 
+// ---- folders that are moved ----
+const whole = dir => [dir, ...fs.readdirSync(dir, { recursive: true }).sort().map(f => path.join(dir, f))].map(p => { const s = fs.lstatSync(p, { bigint: true }); return [p, s.ino, s.mode, s.nlink, s.size, s.mtimeNs, s.uid, s.gid].join(' ') })
+unit('tree: a folder with everything in it is moved, not copied, and is the very same one afterwards', t => {
+  const l = lab(t), dir = l.at('.agents/skills/alpha')
+  l.write('.agents/skills/alpha/bin/run.sh', '#!/bin/sh\n', 0o755); l.write('.agents/skills/alpha/locked/deep/a.txt', 'x', 0o444); l.write('elsewhere.txt', 'shared'); l.write('.agents/skills/alpha/private', 'x', 0o000)
+  fs.linkSync(l.at('elsewhere.txt'), l.at('.agents/skills/alpha/twin.txt')); fs.symlinkSync('nowhere', l.at('.agents/skills/alpha/ghost')); fs.mkdirSync(l.at('.agents/skills/alpha/empty')); execFileSync('mkfifo', [l.at('.agents/skills/alpha/pipe')])
+  l.write('.agents/skills/alpha/日本語 と 空白/new\nline.md', 'x')
+  if (mac.skip === false) { execFileSync('/usr/bin/xattr', ['-w', 'com.example.tag', 'red', l.at('.agents/skills/alpha/SKILL.md')]); execFileSync('/bin/chmod', ['+a', 'everyone deny delete', l.at('.agents/skills/alpha/bin/run.sh')]) }
+  fs.utimesSync(l.at('.agents/skills/alpha/SKILL.md'), 1e9, 1e9); fs.utimesSync(dir, 1e9, 1e9); fs.chmodSync(l.at('.agents/skills/alpha/locked/deep'), 0o555); fs.chmodSync(l.at('.agents/skills/alpha/locked'), 0o555)
+  const marks = () => mac.skip === false ? execFileSync('/bin/ls', ['-leR@', dir], { encoding: 'utf8' }).replace(/^total.*$/gm, '') : ''
+  const changes = [off(l), ...skillOf(l)], before = [whole(dir), marks()], list = fs.readdirSync(l.home, { recursive: true }).filter(f => !f.startsWith('.mamemop')).sort(), r = works(l.apply(changes))
+  assert.deepEqual([fs.existsSync(dir), fs.lstatSync(l.at('.claude/skills/alpha'), { throwIfNoEntry: false }), l.states(r), fs.readdirSync(path.join(r.dir, 'data')).filter(n => n.startsWith('tree'))], [false, undefined, ['exact', 'exact', 'exact'], ['tree-2', 'tree-3']])
+  assert.equal(whole(deleted(l, r, 3)).length, before[0].length)
+  assert.equal(works(l.undo(r)).discarded, true)
+  assert.deepEqual([[whole(dir), marks()], fs.readdirSync(l.home, { recursive: true }).filter(f => !f.startsWith('.mamemop')).sort(), l.litter()], [before, list, []])
+  if (mac.skip === false) execFileSync('/bin/chmod', ['-N', l.at('.agents/skills/alpha/bin/run.sh')])
+})
+/** Makes one move fail, the first time. from: which one. */
+function failMove(t, fits, code) {
+  const real = fs.renameSync
+  t.mock.method(fs, 'renameSync', (from, to) => { if (fits(from, to)) throw Object.assign(new Error(code), { code, path: from }); return real(from, to) })
+}
+unit('tree: when the second move or anything after it fails, the first one is taken back', t => {
+  for (const [fits, code, why] of [[(l, from) => from === l.at('.agents/skills/alpha'), 'EXDEV', /is on another disk than your home folder/], [(l, from) => from === l.at('.agents/skills/alpha'), 'EACCES', /cannot be opened or changed/], [(l, from, to) => to === l.settings, 'EIO', /could not be changed/]]) {
+    const l = lab(t), changes = [...skillOf(l), off(l)], before = [l.all(), whole(l.at('.agents/skills/alpha'))]
+    failMove(t, (from, to) => fits(l, from, to), code)
+    const r = refused(l.apply(changes), why); t.mock.restoreAll()
+    assert.deepEqual([r.kept, [l.all(), whole(l.at('.agents/skills/alpha'))], l.records(), l.litter()], [null, before, [], []])
+    const done = works(l.apply(changes)), now = l.all()
+    failMove(t, (from, to) => code === 'EIO' ? to === l.settings : to === l.at('.claude/skills/alpha'), code)
+    refused(l.undo(done), why); t.mock.restoreAll()
+    assert.deepEqual([l.all(), l.states(done)], [now, ['exact', 'exact', 'exact']]); works(l.undo(done)); assert.deepEqual([l.all(), whole(l.at('.agents/skills/alpha'))], before)
+  }
+})
+unit('tree: if even the way back is closed, the record with the only copy stays, and says where', t => {
+  const l = lab(t), changes = [...skillOf(l), off(l)]
+  let closed = false
+  failMove(t, (from, to) => { if (to === l.settings) closed = true; return closed && !String(to).endsWith('manifest.json') }, 'EIO')
+  const r = refused(l.apply(changes), /could not be changed/); t.mock.restoreAll()
+  assert.ok(r.kept && fs.existsSync(path.join(r.kept, 'data/tree-1/SKILL.md')))
+  assert.deepEqual([l.recover().map(f => f.ok), l.read('.agents/skills/alpha/SKILL.md'), fs.existsSync(l.at('.claude/skills/alpha/SKILL.md')), l.records()], [[true], 'Body.\n', true, []])
+})
+unit('tree: another disk, a plain file and a change since the preview are refused before anything moves', t => {
+  const l = lab(t), [, folder] = skillOf(l), real = fs.statSync, before = l.all()
+  t.mock.method(fs, 'statSync', (p, o) => { const s = real(p, o); if (p === l.home || p === l.backups) s.dev++; return s })
+  assert.match(C.refusalOf(folder, l.where), /is on another disk than your home folder/); refused(l.apply(folder), /is on another disk/); t.mock.restoreAll()
+  assert.equal(C.refusalOf(folder, l.where), null)
+  assert.throws(() => C.identityOf(l.settings), /neither a folder nor a link/)
+  fs.appendFileSync(l.at('.agents/skills/alpha/SKILL.md'), 'more'); const now = l.all(); refused(l.apply([off(l), folder]), /was changed just now/); assert.deepEqual([l.all(), l.records()], [now, []]); assert.notDeepEqual(now, before)
+  const again = tree(folder.from); fs.renameSync(folder.from, l.at('aside')); fs.cpSync(l.at('aside'), folder.from, { recursive: true }); refused(l.apply(again), /was changed since the preview/)
+})
+unit('backupgone: a delete whose copy is gone or not whole is not called undone', t => {
+  const l = lab(t); l.write('.agents/skills/alpha/two.txt', '2')
+  let r = works(l.apply(skillOf(l))); const now = l.all(), kept = deleted(l, r, 1)
+  fs.renameSync(kept, l.at('.mamemop-backups/.aside'))
+  for (const run of [() => l.look(r), () => l.undo(r)]) assert.throws(run, { code: 'BACKUP_UNUSABLE' })
+  assert.deepEqual(l.all(), now); fs.renameSync(l.at('.mamemop-backups/.aside'), kept)
+  const f = path.join(kept, 'two.txt'), st = fs.statSync(f)
+  for (const [harm, mend] of [[() => fs.renameSync(f, f + '.x'), () => fs.renameSync(f + '.x', f)], [() => fs.writeFileSync(f, 'longer'), () => { fs.writeFileSync(f, '2'); fs.utimesSync(f, st.atime, st.mtime) }]]) {
+    harm(); assert.deepEqual(l.states(r), ['exact', 'blocked']); refused(l.undo(r), /is not complete any more, or was changed/); assert.deepEqual([l.all(), l.records()], [now, [r.id]]); mend()
+  }
+  fs.writeFileSync(path.join(kept, '.DS_Store'), 'x'); works(l.undo(r)) // Finder was here: nothing is missing
+  assert.equal(l.read('.agents/skills/alpha/two.txt'), '2')
+  r = works(l.apply(skillOf(l))); fs.cpSync(deleted(l, r, 1), l.at('moved'), { recursive: true, preserveTimestamps: true }); fs.rmSync(deleted(l, r, 1), { recursive: true }); fs.renameSync(l.at('moved'), deleted(l, r, 1)) // a new Mac gives everything new numbers
+  works(l.undo(r)); assert.equal(l.read('.agents/skills/alpha/SKILL.md'), 'Body.\n')
+})
+unit('parentswap, parentmoved, parentro and a new one in its place: nothing is put back, and the copy stays', t => {
+  const cases = {
+    parentswap: [l => { fs.rmdirSync(l.at('.claude/skills')); fs.symlinkSync('../.agents/skills', l.at('.claude/skills')) }, /leads somewhere else now/],
+    parentmoved: [l => { fs.mkdirSync(l.at('dot')); fs.renameSync(l.at('.claude/skills'), l.at('dot/cs')); fs.symlinkSync('../dot/cs', l.at('.claude/skills')) }, /leads somewhere else now/],
+    parentro: [l => fs.chmodSync(l.at('.claude/skills'), 0o555), /cannot be opened or changed/],
+    again: [l => l.write('.agents/skills/alpha/SKILL.md', 'New.\n'), /is taken by something new, which will not be overwritten/],
+    'again, as a link to nowhere': [l => fs.symlinkSync('nowhere', l.at('.agents/skills/alpha')), /is taken by something new/],
+    'again, empty': [l => fs.mkdirSync(l.at('.agents/skills/alpha')), /is taken by something new/],
+  }
+  for (const [name, [meddle, why]] of Object.entries(cases)) {
+    const l = lab(t); fs.rmSync(l.at('.claude/skills/ghost'))
+    const r = works(l.apply([...skillOf(l), off(l)])); meddle(l); const now = l.all()
+    refused(l.undo(r), why); assert.deepEqual([l.all(), l.records(), fs.existsSync(path.join(deleted(l, r, 1), 'SKILL.md'))], [now, [r.id], true], name)
+    if (name.startsWith('again')) { fs.rmSync(l.at('.agents/skills/alpha'), { recursive: true }); works(l.undo(r)); assert.equal(l.read('.agents/skills/alpha/SKILL.md'), 'Body.\n') }
+  }
+  const l = lab(t), r = works(l.apply(tree(l.at('.agents/skills/beta')))); fs.rmSync(l.at('.agents'), { recursive: true }); works(l.undo(r)); assert.equal(l.read('.agents/skills/beta/SKILL.md'), 'Body.\n') // the folder above it is made again
+})
+unit('a link that is put back and leads nowhere is not called a success, and its record stays until it works', t => {
+  const l = lab(t), [shortcut] = skillOf(l), r = works(l.apply([shortcut, off(l)]))
+  fs.renameSync(l.at('.agents/skills/alpha'), l.at('aside'))
+  const back = works(l.undo(r)); assert.deepEqual([back.discarded, back.rows.map(x => !!x.dangling), l.records(), fs.readlinkSync(l.at('.claude/skills/alpha')), l.read('.claude/settings.json')], [false, [true, false], [r.id], '../../.agents/skills/alpha', SETTINGS])
+  assert.deepEqual([l.recover(), l.states(r)], [[], ['already', 'already']])
+  works(l.undo(works(l.apply(off(l))))) // it is not in the way of anything
+  fs.renameSync(l.at('aside'), l.at('.agents/skills/alpha')); assert.equal(works(l.undo(r)).discarded, true)
+})
+unit('a record says where its folders are, and no other place is believed', t => {
+  const l = lab(t), r = works(l.apply(skillOf(l))), file = path.join(r.dir, 'manifest.json'), text = fs.readFileSync(file, 'utf8')
+  for (const to of ['../../../.agents/skills/beta', '/etc', 'data/tree-0/../../x']) { fs.writeFileSync(file, text.replaceAll('data/tree-1', to)); assert.throws(() => l.undo(r), { code: 'BACKUP_UNUSABLE' }) }
+  fs.writeFileSync(file, text); works(l.undo(r))
+})
+
 // ---- records ----
 unit('seq 12, 13: 20 records of settings files stay, the others are never removed', t => {
   const l = lab(t), script = works(l.apply([drop(l.at('.codex/old.sh'))])), made = []
   for (const [id, manifest] of [['2020-01-01-v1', { version: 1, kind: 'rollback', createdAt: '2020-01-01T00:00:00.000Z', items: [] }], ['2020-01-02-export', { version: 1, kind: 'export', items: [] }]]) l.write(`.mamemop-backups/${id}/manifest.json`, JSON.stringify(manifest))
+  const folder = works(l.apply(skillOf(l)))
   for (let i = 0; i < 30; i++) made.push(works(l.apply(json(l.settings, 'alpha', i % 2 ? 'off' : undefined, i % 2 ? undefined : 'off'))).id)
-  assert.deepEqual(l.records().sort(), ['2020-01-01-v1', '2020-01-02-export', script.id, ...made.slice(10)].sort())
+  assert.deepEqual(l.records().sort(), ['2020-01-01-v1', '2020-01-02-export', script.id, folder.id, ...made.slice(10)].sort())
   for (const r of C.readRecords(l.where).filter(r => r.version === 2)) assert.deepEqual([r.state, r.kind, r.homeDir, typeof r.pid], ['done', 'rollback', l.home, 'number'])
 })
 
@@ -409,13 +511,15 @@ for (const [name, changes, { verb = 'apply', half = false, later = false } = {}]
   ['a new file in a new folder', l => [json(l.at('repo/.claude/settings.local.json'), 'alpha', undefined, 'off')], { half: true }],
   ['undoing settings and links', l => [off(l), forget(l, 'one'), link(l)], { verb: 'undo' }],
   ['undoing a script and a folder', l => [drop(l.at('.codex/old.sh')), { via: 'path', path: l.at('.agents/skills/beta'), after: { kind: 'symlink', target: 'alpha' } }], { verb: 'undo' }],
+  ['deleting a skill', l => [...skillOf(l), off(l), forget(l, 'one')]], ['deleting a skill, half written', l => [...skillOf(l), off(l)], { half: true }],
+  ['undoing the delete of a skill', l => [...skillOf(l), off(l), forget(l, 'one')], { verb: 'undo' }],
   ['undoing after an edit elsewhere', l => [off(l), link(l)], { verb: 'undo', later: true }],
 ]) {
   unit(`killed at every step of ${name}: the next start puts it right`, { concurrency: false }, async t => {
     let next = 1, last = Infinity
     const work = async () => {
       for (let n; (n = next++) < last;) {
-        const l = lab(t), start = l.all(), list = changes(l), r = verb === 'undo' && works(l.apply(list))
+        const l = lab(t), list = changes(l), start = l.all(), r = verb === 'undo' && works(l.apply(list))
         if (later) edit(l.settings, s => setJson(s, ['theirs'], 1))
         const c = child(KILLED, l.home, verb, r ? r.id : JSON.stringify(list), n, half ? 'half' : ''), out = []
         c.stdout.on('data', d => out.push(d)); await closed(c)
@@ -497,6 +601,15 @@ unit('macOS: Finder tags and access rules survive a change and its undo', mac, t
   assert.equal(attributes(l.settings), before[l.settings])
   works(l.undo(r)); for (const f in before) assert.equal(attributes(f), before[f])
 })
+unit('uchg: a folder that is locked, or that settings which are locked are about, is not deleted', mac, t => {
+  for (const locked of ['.agents/skills/alpha', '.claude/settings.json']) {
+    const l = lab(t), changes = [...skillOf(l), off(l)], before = l.all()
+    sh('/usr/bin/chflags', 'uchg', l.at(locked))
+    try { refused(l.apply(changes), /is locked/); assert.deepEqual([l.all(), l.litter(), l.records()], [before, [], []]) } finally { sh('/usr/bin/chflags', 'nouchg', l.at(locked)) }
+  }
+  const l = lab(t), before = l.all(); sh('/usr/bin/chflags', 'uchg', l.at('.agents/skills/beta/SKILL.md')) // one inside it is no hindrance
+  try { works(l.undo(works(l.apply(tree(l.at('.agents/skills/beta')))))); assert.deepEqual(l.all(), before) } finally { sh('/usr/bin/chflags', 'nouchg', l.at('.agents/skills/beta/SKILL.md')) }
+})
 unit('macOS: uchg and a rule against deleting are refused, and no temporary file stays', mac, t => {
   const l = lab(t), before = l.all()
   sh('/usr/bin/chflags', 'uchg', l.settings)
@@ -526,23 +639,28 @@ function fuzz(t, seed, both) {
   if (both) l.write('.codex/config.toml', CONFIG.replace('[mcp_servers.a.env]', '[mcp_servers.a]\ncommand = "/usr/bin/true"\n\n[mcp_servers.a.env]')) // the real Codex reads it
   if (both) for (const n of names) l.write(`.agents/skills/${n}/SKILL.md`, `---\nname: ${n}\ndescription: Lab skill\n---\nhi\n`)
   const begin = both ? l.all() : start, isOff = n => l.read('.codex/config.toml').split(/^(?=\[)/m).some(b => b.startsWith('[[skills.config]]') && b.includes(JSON.stringify(md(n))) && /enabled = false/.test(b))
-  const claude = () => { const f = pick([l.settings, repo]), n = pick(names), before = value(f, n); return json(f, n, before, before === undefined ? pick(['off', 'name-only']) : pick([undefined, 'on'])) }
-  const codex = () => { const n = pick(names), was = !isOff(n); return { via: 'codex-skill', file: l.config, skill: md(n), before: was, after: !was, cwd: l.home } }
+  const claude = () => { const f = pick([l.settings, repo]), n = pick(names), before = value(f, n); return json(f, n, before, pick((before === undefined ? ['off', 'name-only'] : [undefined, 'on']).filter(v => v !== before))) }
+  const codex = () => { const n = pick(names.filter(n => fs.existsSync(md(n)))); if (!n) return null; const was = !isOff(n); return { via: 'codex-skill', file: l.config, skill: md(n), before: was, after: !was, cwd: l.home } }
   const table = () => { const n = pick(['one', 'two']); return l.read('.codex/config.toml')?.includes(`/no/such/${n}"`) ? { ...forget(l, n), block: blockOf(l, n) } : null }
   const shortcut = () => { const n = pick(names), at = link(l, n); return fs.lstatSync(at.path, { throwIfNoEntry: false }) ? drop(at.path) : at }
-  const say = []
+  const say = [], folderOf = n => l.at('.agents/skills', n), body = n => both ? `---\nname: ${n}\ndescription: Lab skill\n---\nhi\n` : 'Body.\n'
+  const remove = () => {
+    const n = pick(names), gone = [l.at('.claude/skills', n), folderOf(n)].filter(p => fs.lstatSync(p, { throwIfNoEntry: false })).map(tree), was = value(l.settings, n)
+    return gone.length ? [...gone, ...(was === undefined ? [] : [json(l.settings, n, was, undefined)]), ...C.codexRules(l.read('.codex/config.toml')).filter(b => b.includes(JSON.stringify(md(n)))).map(block => ({ via: 'codex-rule', file: l.config, block }))] : []
+  }
   for (let step = 0, steps = 3 + r(8); step < steps; step++) {
-    const now = l.all(), what = r(10)
-    if (what < 5) {
-      const changes = Array.from({ length: 1 + r(2) }, () => pick(both ? [claude, codex, codex, shortcut] : [claude, claude, table, shortcut])()).filter(Boolean)
-      const places = changes.map(c => JSON.stringify([c.path, c.file, c.skill, c.header]))
+    const now = l.all(), what = r(12)
+    if (what < 7) {
+      const changes = what > 4 ? remove() : Array.from({ length: 1 + r(2) }, () => pick(both ? [claude, codex, codex, shortcut] : [claude, claude, table, shortcut])()).filter(Boolean)
+      const places = changes.map(c => JSON.stringify([c.path, c.from, c.file, c.via === 'json' && c.path, c.skill, c.header, c.block]))
       if (!changes.length || new Set(places).size < places.length) continue
       const run = l.apply(changes)
-      say.push(`apply ${changes.map(c => `${c.via} ${c.path ?? c.header ?? c.skill} ${JSON.stringify(c.after)}`)}: ${run.why ?? 'ok'}`)
+      say.push(`apply ${changes.map(c => `${c.via} ${c.path ?? c.from ?? c.header ?? c.skill} ${JSON.stringify(c.after)}`)}: ${run.why ?? 'ok'}`)
       if (!run.ok) { assert.deepEqual(l.all(), now, say.join('\n')); assert.fail(`refused: ${say.join('\n')}`) }
       for (const c of changes) if (c.block) for (const token of [...mine.config]) if (c.block.includes(token)) mine.config.delete(token) // a comment behind a table goes, and comes back, with it
+      for (const c of changes) if (c.via === 'tree') assert.ok(!fs.lstatSync(c.from, { throwIfNoEntry: false }), say.join('\n'))
       made.push({ ...run, changes })
-    } else if (what < 8 && made.length) {
+    } else if (what < 10 && made.length) {
       const r = pick(made)
       let run
       try { run = l.undo(r) } catch (err) { assert.equal(err.code, 'BACKUP_UNUSABLE'); assert.ok(r.undone, say.join('\n')); run = { ok: false, why: 'gone' } }
@@ -550,24 +668,27 @@ function fuzz(t, seed, both) {
       if (!run.ok) { assert.deepEqual(l.all(), now, say.join('\n')); continue }
       assert.ok(!r.undone); r.undone = true
       for (const c of r.changes) {
+        if (c.via === 'tree') assert.deepEqual(C.identityOf(c.from), c.identity, say.join('\n'))
+        if (c.via === 'codex-rule') assert.ok(C.codexRules(l.read('.codex/config.toml')).includes(c.block), say.join('\n'))
         if (c.via === 'json') assert.equal(value(c.file, c.path[1]), c.before, say.join('\n'))
         if (c.via === 'codex-skill') assert.equal(!isOff(path.basename(path.dirname(c.skill))), c.before, say.join('\n'))
         if (c.via === 'toml-table') { assert.ok(l.read('.codex/config.toml').replace(/\n+/g, '\n').includes(c.block.replace(/\n+/g, '\n')), say.join('\n')); for (const [token] of c.block.matchAll(/ext_\d+/g)) mine.config.add(token) }
       }
     } else {
       elsewhere = true
-      const token = `ext_${step}`, how = r(4)
+      const token = `ext_${step}`, how = r(5)
       say.push(`elsewhere ${how}`)
       if (how === 0) { edit(l.settings, s => setJson(s, [token], 1)); mine.settings.add(token) }
       else if (how === 1) { edit(l.config, s => pick([`# ${token}\n${s}`, `${s}\n# ${token}\n`, `${s}\n[projects."/${token}"]\ntrust_level = "trusted"\n`])); mine.config.add(token) }
       else if (how === 2) edit(l.settings, s => setJson(s, ['skillOverrides', pick(names)], pick(['off', 'on'])))
-      else fs.rmSync(repo, { force: true })
+      else if (how === 3) fs.rmSync(repo, { force: true })
+      else { const n = pick(names); if (fs.existsSync(folderOf(n))) fs.appendFileSync(md(n), `${token}\n`); else l.write(`.agents/skills/${n}/SKILL.md`, body(n)) } // installed again, or updated
     }
     JSON.parse(l.read('.claude/settings.json'))
     for (const [file, tokens] of Object.entries(mine)) for (const token of tokens) assert.ok(fs.readFileSync(l[file], 'utf8').includes(token), `${token} is lost\n${say.join('\n')}`)
     assert.deepEqual(l.litter(), [])
   }
-  if (!elsewhere) { for (const r of made.filter(r => !r.undone).reverse()) works(l.undo(r)); assert.deepEqual(l.all(), begin, say.join('\n')) }
+  if (!elsewhere) { for (const r of made.filter(r => !r.undone).reverse()) { const back = l.undo(r); assert.ok(back.ok, `${back.why}\n${say.join('\n')}`) } assert.deepEqual(l.all(), begin, say.join('\n')) }
 }
 const [kind, seeds] = (FUZZ || 'claude:200').split(':'), [last, first = 1] = seeds.split('-').map(Number).reverse()
 test(`${last - first + 1} random orders of changes, undos and edits from elsewhere (${kind})`, { concurrency: false }, async t => {
