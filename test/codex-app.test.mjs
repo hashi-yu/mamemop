@@ -1,0 +1,208 @@
+// How mamemop asks Codex which skills are on, with a stand-in for `codex`. What Codex itself makes of a rule is asked of the real one in test/live/skills.mjs.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+const CLI = fileURLToPath(new URL('../mamemop.mjs', import.meta.url)), APP = new URL('../src/codex-app.mjs', import.meta.url).href
+const sleep = ms => new Promise(done => setTimeout(done, ms))
+
+// The stand-in notes how it was started, lists every skill it finds the way Codex does (by real path), and turns off what `off` in its answer file names.
+const FAKE = String.raw`
+const fs = require('fs'), path = require('path'), H = process.env.HOME, X = process.env.CODEX_HOME, lab = path.dirname(H)
+const plan = JSON.parse(fs.readFileSync(lab + '/plan.json', 'utf8'))
+const files = fs.existsSync(X) ? fs.readdirSync(X).sort() : [], mode = p => (fs.statSync(p).mode & 0o777).toString(8)
+fs.appendFileSync(lab + '/calls', JSON.stringify({ pid: process.pid, args: process.argv.slice(2), codexHome: X, home: H, files, mode: mode(X), configMode: files.includes('config.toml') ? mode(X + '/config.toml') : null, config: files.includes('config.toml') ? fs.readFileSync(X + '/config.toml', 'utf8') : null, skills: fs.readdirSync(X + '/skills').sort() }) + '\n')
+if (plan.mode === 'die') process.exit(3)
+if (plan.mode === 'hang') { process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); return }
+if (plan.mode === 'noise') { console.log('not JSON'); console.log('{"method":"configWarning","params":{}}') }
+const list = (dir, scope) => { let names = []; try { names = fs.readdirSync(dir) } catch {} return names.flatMap(n => { try { const p = fs.realpathSync(path.join(dir, n, 'SKILL.md')); return [{ name: n, path: p, scope: n === '.system' ? 'system' : scope, enabled: !(plan.off || []).some(o => p.endsWith(o)), pluginId: null }] } catch { return [] } }) }
+require('readline').createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line), say = body => console.log(JSON.stringify({ id: m.id, ...body }))
+  if (m.method === 'initialize') return say({ result: {} })
+  if (m.method !== 'skills/list') return
+  fs.writeFileSync(X + '/state.sqlite', 'x')
+  const cwd = m.params.cwds[0]
+  if (plan.mode === 'error') return say({ error: { code: 1, message: 'config.toml says TOP-SECRET' } })
+  if (plan.mode === 'bad-config') return say({ result: { data: [{ cwd, skills: [], errors: [{ path: cwd, message: 'failed to reload config: TOP-SECRET' }] }] } })
+  if (plan.mode === 'odd') return say({ result: { data: [{ cwd, skills: [{ path: 1 }], errors: [] }] } })
+  const skills = [...list(H + '/.agents/skills', 'user'), ...list(X + '/skills', 'user'), ...list(cwd + '/.agents/skills', 'repo'), ...list(cwd + '/.codex/skills', 'repo')]
+  say({ result: { data: [{ cwd, errors: [{ path: H + '/.agents/skills/bad/SKILL.md', message: 'x' }], skills: [...skills, { name: 'built-in', path: X + '/skills/.system/built-in/SKILL.md', scope: 'system', enabled: true }, { name: 'p:x', path: H + '/plugin/SKILL.md', scope: 'user', enabled: true, pluginId: 'p@m' }] }] } })
+})
+`
+
+function lab(t) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-codex-app-'))), at = (...parts) => path.join(root, ...parts)
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const write = (rel, body, mode) => { fs.mkdirSync(path.dirname(at(rel)), { recursive: true }); fs.writeFileSync(at(rel), body, { mode }); return at(rel) }
+  const skill = rel => write(`${rel}/SKILL.md`, `---\nname: ${path.basename(rel)}\ndescription: x\n---\n`)
+  const link = (target, rel) => { fs.mkdirSync(path.dirname(at(rel)), { recursive: true }); fs.symlinkSync(target, at(rel)) }
+  const plan = value => write('plan.json', JSON.stringify(value))
+  for (const dir of ['home', 'tmp', 'repo/.git', 'node']) fs.mkdirSync(at(dir), { recursive: true })
+  write('bin/fake.cjs', FAKE)
+  write('bin/codex', `#!/bin/sh\nexec "${process.execPath}" "${at('bin/fake.cjs')}" "$@"\n`, 0o755)
+  plan({})
+  const env = more => ({ HOME: at('home'), TMPDIR: at('tmp'), PATH: `${at('bin')}:/usr/bin:/bin`, NO_COLOR: '1', ...more })
+  const cli = (args, more, cwd = at('repo')) => spawnSync(process.execPath, [CLI, ...args], { cwd, env: env(more), encoding: 'utf8', timeout: 15000 })
+  const json = (...args) => { const r = cli([...args, '--json']); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout) }
+  const calls = () => { try { return fs.readFileSync(at('calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) } catch { return [] } }
+  const alive = () => calls().filter(({ pid }) => { try { process.kill(pid, 0); return true } catch { return false } }).length
+  const copies = () => fs.readdirSync(at('tmp')).filter(n => n.startsWith('mamemop-codex-'))
+  /** What is left of the last question, after a moment: nothing. */
+  const clean = async () => { for (let i = 0; i < 40 && (alive() || copies().length); i++) await sleep(50); assert.deepEqual([alive(), copies()], [0, []]) }
+  const tree = dir => fs.readdirSync(dir, { recursive: true }).sort().map(f => { const s = fs.lstatSync(path.join(dir, f)); return `${f} ${s.mode} ${s.isFile() ? fs.readFileSync(path.join(dir, f), 'utf8') : ''}` })
+  return { root, at, write, skill, link, plan, env, cli, json, calls, alive, copies, clean, tree }
+}
+const codexOf = rows => Object.fromEntries(rows.map(r => [r.name, r.state.codex && `${r.state.codex.value}/${r.state.codex.checked}`]))
+const rule = (body, enabled = false) => `[[skills.config]]\n${body}\nenabled = ${enabled}\n`
+
+test('Codex gets a private copy: the settings and the skills, never a credential, and nothing is written to the real folder', async t => {
+  const l = lab(t)
+  l.write('home/.codex/config.toml', 'model = "x"\n'); l.write('home/.codex/auth.json', '{"OPENAI_API_KEY":"TOP-SECRET"}'); l.write('home/.codex/history.jsonl', 'x')
+  for (const s of ['home/.codex/skills/cxonly', 'home/.codex/skills/.system/built-in', 'home/.agents/skills/alpha', 'repo/.agents/skills/rskill', 'repo/.codex/skills/rcx']) l.skill(s)
+  l.plan({ off: ['cxonly/SKILL.md', 'rskill/SKILL.md'] })
+  const before = l.tree(l.at('home')), rows = l.json('skills')
+  assert.deepEqual(codexOf(rows), { alpha: 'on/agent', cxonly: 'off/agent', rskill: 'off/agent', rcx: 'on/agent' })
+  assert.deepEqual(rows.find(r => r.name === 'cxonly').state, { 'claude-code': null, codex: { value: 'off', by: '~/.codex/config.toml', checked: 'agent', reason: null } })
+  const [call, ...more] = l.calls()
+  assert.deepEqual(more, [])
+  assert.deepEqual(call.args.slice(0, 3), ['app-server', '--disable', 'plugins'])
+  assert.deepEqual([call.files, call.skills, call.config], [['config.toml', 'skills'], ['cxonly'], 'model = "x"\n'])
+  assert.deepEqual([call.mode, call.configMode, call.home], ['700', '600', l.at('home')])
+  assert.equal(path.dirname(call.codexHome), l.at('tmp'))
+  assert.deepEqual(l.tree(l.at('home')), before)
+  await l.clean()
+})
+
+test('a config.toml that leads to a credential file is not copied', async t => {
+  const l = lab(t)
+  l.write('home/.codex/auth.json', 'TOP-SECRET'); l.link('auth.json', 'home/.codex/config.toml'); l.skill('home/.agents/skills/alpha')
+  assert.deepEqual(codexOf(l.json('skills')), { alpha: 'on/file' })
+  assert.deepEqual(l.calls(), [])
+  await l.clean()
+})
+
+test('codex-home: a moved CODEX_HOME is the one that is copied', t => {
+  const l = lab(t)
+  l.write('home/cx/config.toml', 'model = "moved"\n'); l.skill('home/cx/skills/moved'); l.skill('home/.codex/skills/old')
+  const r = l.cli(['skills', '--json'], { CODEX_HOME: l.at('home/cx') })
+  assert.deepEqual(codexOf(JSON.parse(r.stdout)), { moved: 'on/agent' })
+  assert.equal(l.calls()[0].config, 'model = "moved"\n')
+  assert.deepEqual(fs.readdirSync(l.at('home/cx')).sort(), ['config.toml', 'skills'])
+})
+
+test('no-codex: nothing is started, and without its settings Codex is left out', t => {
+  const l = lab(t), run = () => JSON.parse(l.cli(['skills', '--json'], { PATH: '/usr/bin:/bin' }).stdout)
+  l.skill('home/.agents/skills/alpha')
+  assert.equal(run()[0].state.codex, null)
+  l.write('home/.codex/config.toml', rule('name = "alpha"'))
+  const { codex } = run()[0].state
+  assert.deepEqual([codex.value, codex.checked], ['off', 'file'])
+  assert.match(codex.reason, /not confirmed by Codex: codex is not on PATH/)
+  assert.deepEqual([l.calls(), l.copies()], [[], []])
+})
+
+test('codex-shim: a shim that needs the real HOME works, and what it started is stopped with it', async t => {
+  const l = lab(t)
+  l.skill('home/.agents/skills/alpha'); l.write('home/.shimrc', '')
+  l.write('bin/codex', `#!/bin/sh\n[ -f "$HOME/.shimrc" ] || exit 126\n"${process.execPath}" "${l.at('bin/fake.cjs')}" "$@"\n`, 0o755)
+  assert.deepEqual(codexOf(l.json('skills')), { alpha: 'on/agent' })
+  await l.clean()
+})
+
+test('link-on, linkoff, codexlink, literal-on, name-rule-on, tilde-on, two-spellings-on: the answer of Codex counts, by real path, whatever the file looks like', t => {
+  const l = lab(t), alpha = l.at('home/.agents/skills/alpha/SKILL.md')
+  for (const s of ['home/.agents/skills/alpha', 'home/dot/linked', 'home/.codex/skills/cxonly']) l.skill(s)
+  l.link(l.at('home/dot/linked'), 'home/.agents/skills/skill-l'); l.link(l.at('home/.codex/skills/cxonly'), 'home/.claude/skills/cxonly')
+  const state = () => codexOf(l.json('skills')), all = { alpha: 'on/agent', 'skill-l': 'on/agent', cxonly: 'on/agent' }
+  l.plan({ off: ['dot/linked/SKILL.md'] }); assert.deepEqual(state(), { ...all, 'skill-l': 'off/agent' })
+  l.plan({ off: ['cxonly/SKILL.md'] }); assert.deepEqual(state(), { ...all, cxonly: 'off/agent' })
+  for (const [name, text] of [['literal', rule(`path = '${alpha}'`)], ['name', rule('name = "alpha"')], ['tilde', rule('path = "~/.agents/skills/alpha/SKILL.md"')], ['two spellings', rule(`path = "${alpha}"`, true) + rule('path = "~/.agents/skills/alpha/SKILL.md"')]]) {
+    l.write('home/.codex/config.toml', text)
+    l.plan({ off: ['alpha/SKILL.md'] }); assert.deepEqual(state(), { ...all, alpha: 'off/agent' }, name)
+    l.plan({}); assert.deepEqual(state(), all, name)
+  }
+})
+
+test('a relative rule is not guessed at, and Codex is not even asked', t => {
+  const l = lab(t)
+  l.skill('home/.agents/skills/alpha'); l.write('home/.codex/config.toml', rule('path = "../.agents/skills/alpha/SKILL.md"'))
+  const { codex } = l.json('skills')[0].state
+  assert.deepEqual([codex.value, codex.by, codex.checked], ['unknown', '~/.codex/config.toml', 'file'])
+  assert.deepEqual(l.calls(), [])
+  assert.match(l.cli(['skills']).stdout, /on and off in Codex come from its settings file, not from Codex: a skill rule .* relative path/)
+})
+
+const FAILURES = { die: 'Codex stopped early', hang: 'no answer within 3 seconds', error: 'Codex could not read its settings', 'bad-config': 'Codex could not read its settings', odd: 'Codex gave an answer that mamemop does not know' }
+for (const [mode, reason] of Object.entries(FAILURES)) {
+  test(`${mode}: the file is what is left, it says so, and nothing stays behind`, async t => {
+    const l = lab(t)
+    l.skill('home/.agents/skills/alpha'); l.write('home/.codex/config.toml', rule('name = "alpha"')); l.plan({ mode })
+    const start = performance.now(), r = l.cli(['skill', 'alpha', '--json']), ms = performance.now() - start
+    assert.equal(r.status, 0, r.stderr)
+    assert.ok(ms < 3500, `${ms} ms`)
+    assert.deepEqual(JSON.parse(r.stdout).state.codex, { value: 'off', by: '~/.codex/config.toml', checked: 'file', reason: `not confirmed by Codex: ${reason}` })
+    assert.ok(!(r.stdout + r.stderr).includes('TOP-SECRET'))
+    assert.deepEqual([l.calls().length, l.alive(), l.copies()], [1, 0, []])
+  })
+}
+
+test('lines that are no answer are passed over', t => {
+  const l = lab(t)
+  l.skill('home/.agents/skills/alpha'); l.plan({ mode: 'noise' })
+  assert.deepEqual(codexOf(l.json('skills')), { alpha: 'on/agent' })
+})
+
+for (const [name, stop] of [
+  ['Ctrl+C in the terminal', child => process.kill(-child.pid, 'SIGINT')],
+  ['SIGTERM to mamemop alone', child => child.kill('SIGTERM')],
+  ['SIGKILL to mamemop alone', child => child.kill('SIGKILL')],
+]) {
+  test(`${name} while Codex hangs leaves no process and no copy`, async t => {
+    const l = lab(t)
+    l.skill('home/.agents/skills/alpha'); l.plan({ mode: 'hang' })
+    const child = spawn(process.execPath, [CLI, 'skills'], { cwd: l.at('repo'), env: l.env(), stdio: 'ignore', detached: true }), gone = new Promise(done => child.on('exit', done))
+    for (let i = 0; i < 100 && !l.calls().length; i++) await sleep(20)
+    assert.equal(l.alive(), 1)
+    stop(child); await gone
+    await l.clean()
+  })
+}
+
+test('codexList does not block, and an abort stops it at once', async t => {
+  const l = lab(t)
+  l.skill('home/.agents/skills/alpha'); l.plan({ mode: 'hang' })
+  const script = `const { codexList } = await import(${JSON.stringify(APP)}); const stop = new AbortController(); let ticks = 0
+    const beat = setInterval(() => { if (++ticks === 50) stop.abort() }, 10), start = performance.now()
+    const { skills } = await codexList({ signal: stop.signal }); clearInterval(beat); console.log(JSON.stringify({ skills, ticks, ms: performance.now() - start }))`
+  const { skills, ticks, ms } = JSON.parse(spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: l.at('repo'), env: l.env(), encoding: 'utf8' }).stdout)
+  assert.equal(skills, null)
+  assert.ok(ticks >= 50 && ms < 2500, `${ticks} ticks, ${ms} ms`)
+  await l.clean()
+})
+
+test('only skills and skill ask Codex', t => {
+  const l = lab(t)
+  l.skill('home/.agents/skills/alpha')
+  for (const args of [['status'], ['bloat'], ['audit'], ['json'], ['here'], ['unused']]) { const r = l.cli([...args, '--json']); assert.equal(r.status, 0, r.stderr); assert.ok(!r.stdout.includes('"checked"'), args[0]) }
+  assert.deepEqual(l.calls(), [])
+  l.json('skills'); l.json('skill', 'alpha')
+  assert.equal(l.calls().length, 2)
+})
+
+test('skills --json keeps every key it had, in a project it lists the skills of both agents, and it names a settings file that is not used', t => {
+  const l = lab(t)
+  for (const s of ['home/.agents/skills/alpha', 'repo/.claude/skills/rcc', 'repo/.codex/skills/rcx']) l.skill(s)
+  l.link(l.at('home/.agents/skills/alpha'), 'home/.claude/skills/alpha')
+  l.write('home/.claude/settings.json', '{"skillOverrides":{"alpha":"off"}}'); l.write('repo/.claude/settings.json', '{"skillOverrides":{"rcc":false}}')
+  const rows = l.json('skills'), alpha = rows.find(r => r.name === 'alpha')
+  assert.deepEqual(Object.keys(alpha), ['name', 'path', 'source', 'created', 'mode', 'links', 'uses', 'loaded', 'state'])
+  assert.deepEqual(rows.map(r => r.name).sort(), ['alpha', 'rcc', 'rcx'])
+  assert.deepEqual([alpha.state['claude-code'].value, alpha.state['claude-code'].by], ['off', '~/.claude/settings.json'])
+  assert.equal(rows.find(r => r.name === 'rcc').state['claude-code'].value, 'on')
+  assert.match(l.cli(['skills']).stdout, /Claude Code does not use .*repo\/\.claude\/settings\.json: skillOverrides has a value for "rcc"/)
+  assert.match(l.cli(['skill', 'alpha']).stdout, /state\s+claude-code off\s+set by ~\/\.claude\/settings\.json/)
+})
