@@ -1058,7 +1058,8 @@ def terminal_replies(cols, rows):
     whole = LIGHT_REPLY + IMAGES_REPLY + CURSOR_REPLY
     n = len(LIGHT_REPLY)
     for at, where in ((1, 'after its first ESC'), (12, 'inside the colour'), (n - 1, 'inside its end'), (n + 1, 'after the ESC of the images'), (n + 6, 'inside the images'), (len(whole) - 2, 'inside the width')):
-        session(f'light, cut {where}', [whole[:at], whole[at:]], ('light', True), gap=0.12)
+        session(f'light, cut {where}', [whole[:at], whole[at:]], ('light', True), gap=0.03)
+    session('light, cut for long after its first ESC', [whole[:1], whole[1:]], ('light', True), gap=0.15)
     session('light, one byte at a time', [bytes([b]) for b in whole], ('light', True), gap=0.004)
     session('only the width', [CURSOR_REPLY], ('dark', False))
     session('the width first, the background late', [CURSOR_REPLY, LIGHT_REPLY + IMAGES_REPLY], ('light', True), gap=0.3)
@@ -1078,6 +1079,42 @@ def terminal_replies(cols, rows):
         os.write(a.m, LIGHT_REPLY[:9]); time.sleep(0.3); a.key(LIGHT_REPLY[9:] + b'x'); ok('nor is one in two pieces', a.st['filter'] == 'abjqx' and a.st['background'] == 'light', a.st)
         a.key(ESC); ok('Esc still ends the search', a.st['filter'] is None, a.st)
         os.write(a.m, DARK_REPLY + b'q'); ok('q right behind an answer exits 0', a.finish(k=None) == 0); out.update(a.verdicts(f'{tag}, late'))
+    return out, {}, {}
+
+
+def lone_esc(cols, rows):
+    """Esc on its own is answered in under 200 ms, also right after the app has asked the terminal something."""
+    global EXPECTED_CODEX_CALLS
+    tag = f'lone Esc {cols}x{rows}'; out, ok = checks(tag)
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-esc-{cols}'))
+    n0 = codex_calls()
+
+    def esc(a):
+        """/ and then Esc, as fast as they are answered: the time until the search is closed. Frames of the background loading do not count."""
+        os.write(a.m, b'/'); a.wait(lambda: a.st['typing'], 5, 'the search')
+        t = time.perf_counter()
+        os.write(a.m, ESC); a.wait(lambda: not a.st['typing'] and a.st['filter'] is None, 5, 'the end of the search')
+        return (time.perf_counter() - t) * 1000
+
+    for name, reply in (('no answer', b''), ('answered', LIGHT_REPLY + IMAGES_REPLY + CURSOR_REPLY)):
+        startup, refresh = [], []
+        for _ in range(5):
+            with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets) as a:
+                end = time.perf_counter() + 10
+                while b'\x1b[6n' not in a.raw and time.perf_counter() < end:
+                    a.pump(0.005)
+                if reply:
+                    os.write(a.m, reply)
+                a.wait(); startup.append(esc(a))
+                a.wait(lambda: a.st['ready'], what='background loading')
+                os.write(a.m, b'r'); a.wait(lambda: not a.st['ready'] and a.raw.count(ASK_BACKGROUND) == 2, 5, 'refresh')
+                if reply:
+                    os.write(a.m, DARK_REPLY)
+                refresh.append(esc(a))
+                a.wait(lambda: a.st['ready'], what='refresh'); a.finish()
+        for when, ms in (('startup', startup), ('r', refresh)):
+            ok(f'{name}, right after {when}: median {statistics.median(ms):.0f} ms, at most {max(ms):.0f} ms (median under 200)', statistics.median(ms) < 200)
+    EXPECTED_CODEX_CALLS += codex_calls() - n0
     return out, {}, {}
 
 
@@ -2677,6 +2714,7 @@ SCENARIO_DOCS = {
     'too_small_live': 'fixed 160x45 and smaller (ignores --size): page, selection, search and open dialogs come back, and nothing unseen is confirmed',
     'restore': '--size (default 110x24): terminal restored after q, Ctrl+C, crash, SIGTERM, SIGHUP and bare q',
     'terminal_replies': '110x30 (--size picks one): dark, light, cut, late and missing answers about the background and images, with 0 of them taken for a key (used by --smoke)',
+    'lone_esc': '110x30 (--size picks one): Esc on its own right after startup and right after r is answered in under 200 ms (used by --smoke)',
     'background_again': '110x30 (--size picks one): r asks for the background again (used by --smoke)',
     'colorless': '110x30 and 160x45 (--size picks one): colour, --no-color and NO_COLOR output',
     'redaction_smoke': '110x30 and 160x45 (--size picks one): fast mock-HOME redaction and navigation (used by --smoke)',
@@ -2822,7 +2860,7 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
             for how, want in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))
         ] + [task('restore', restore, 'q', 0, (), *restore_size, size=restore_size)]),
         group('terminal_replies', 'what the terminal answers is never a key', [
-            task(fn.__name__, fn, c, r, size=(c, r)) for fn in (terminal_replies, background_again) for c, r in sizes[:1]
+            task(fn.__name__, fn, c, r, size=(c, r)) for fn in (terminal_replies, lone_esc, background_again) for c, r in sizes[:1]
         ]),
         group('colour', 'colour', [
             task('colorless', colorless, c, r, size=(c, r)) for c, r in sizes
@@ -2926,6 +2964,7 @@ TASK_WEIGHTS = {
     'too_small_live': 12.0,
     'restore': 0.45,
     'terminal_replies': 14.0,
+    'lone_esc': 8.0,
     'background_again': 1.5,
     'colorless': {(110, 30): 2.0, (160, 45): 2.2},
     'redaction_smoke': 1.5,

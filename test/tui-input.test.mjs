@@ -58,3 +58,14 @@ test('when nothing more comes, Esc was a key and a piece of an answer was none',
 test('an answer that never ends cannot take Ctrl+C, Enter or an arrow with it', () => {
   for (const key of ['\x03', '\r', '\x1b[B']) { const { keys, types, open } = decode('\x1b]11;rgb:ff', key, 'q'); assert.deepEqual([keys, types, open], [[key, 'q'], [], null]) }
 })
+
+test('when Esc was taken for a key too early, the rest of that answer is still none', () => {
+  for (const [answer, type] of [[LIGHT, 'background'], [IMAGES, 'graphics'], [CURSOR, 'cursor']]) {
+    const { d } = decode('\x1b')
+    d.flush()
+    assert.deepEqual([...d.feed(answer.slice(1, 7)), ...d.feed(answer.slice(7) + 'j')].map(e => e.key ?? e.type), [type, 'j'])
+    d.feed('\x1b'); d.flush()
+    assert.deepEqual(d.feed(']1').map(e => e.key), [']', '1'])
+    assert.deepEqual(d.feed(']11;').map(e => e.key), [...']11;']) // only right behind it
+  }
+})

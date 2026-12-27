@@ -19,9 +19,9 @@ const MIN_COLS = 110, MIN_ROWS = 24 // below this there is only a notice that as
 const WIDTH_PROBE = '\x1b[1;1H─\x1b[6n' // asks where the cursor is after one such character
 const ASK_CURSOR = '\x1b[1;1H\x1b[6n' // the same without the character, for a terminal without UTF-8
 const ASK_BACKGROUND = '\x1b]11;?\x1b\\', ASK_GRAPHICS = '\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\' // the background colour, and whether it can show images
-const ANSWER_MS = 80 // how long the first frame waits for the background colour
-// How long the rest of something may take. Esc may be the start of an answer: right after a question that is likely, and later it is nearly always the key.
-const ESC_MS = 30, ESC_ASKED_MS = 250, ASKED_MS = 1000, PIECE_MS = 1000
+const ANSWER_MS = 80 // how long a question is open, and the first frame waits for the background colour
+// How long the rest of something may take. Esc may be the start of an answer: that is likely while a question is open, and later it is nearly always the key. Either way a key is answered in under 200 ms.
+const ESC_MS = 30, ESC_ASKED_MS = 60, PIECE_MS = 1000
 
 // ---- display width ----
 const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -1098,8 +1098,8 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
   const knownApps = new Map() // what was found out about each app, even about one whose last file was just deleted: an undo brings it back
   function refresh() {
     if (state.loading.codex) return
-    if (asked === 'auto') ask(ASK_BACKGROUND)
     reload(undefined, { runCodex: true })
+    if (asked === 'auto') ask(ASK_BACKGROUND, 'background')
   }
   // Read everything again. The cursor goes to `want`, or stays on its row, or moves to the nearest row that is left.
   function reload(want, options) { load(want, options); startLoading(options) }
@@ -1163,10 +1163,11 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
     else if (k === 'u' && canStart() && undo.length) startUndo(undo.at(-1))
   }
   const decoder = createDecoder()
-  let waiting = null, askedAt = 0
-  function ask(questions) { askedAt = Date.now(); process.stdout.write(questions) }
+  let waiting = null, question = null // question: the answer that comes last, and how long to expect it
+  function ask(questions, last) { question = { last, until: Date.now() + ANSWER_MS }; process.stdout.write(questions) }
   function take(events) {
     for (const e of events) {
+      if (e.type === question?.last) question = null
       if (e.type === 'key') { start(); handle(e.key) } // whoever is typing does not wait for an answer
       else if (e.type === 'background' && asked === 'auto') { mode = modeOf(e.rgb); start() }
       else if (e.type === 'graphics') images = e.ok
@@ -1180,7 +1181,7 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
   function onData(s) {
     clearTimeout(waiting)
     take(decoder.feed(s))
-    if (decoder.open) waiting = setTimeout(() => take(decoder.flush()), decoder.open === 'answer' ? PIECE_MS : Date.now() - askedAt < ASKED_MS ? ESC_ASKED_MS : ESC_MS)
+    if (decoder.open) waiting = setTimeout(() => take(decoder.flush()), decoder.open === 'answer' ? PIECE_MS : Date.now() < question?.until ? ESC_ASKED_MS : ESC_MS)
   }
 
   // ---- terminal lifecycle ----
@@ -1205,7 +1206,7 @@ export function runTui({ color = true, theme: wanted, icons, background } = {}) 
   process.stdout.on('resize', () => { forceClear = true; memo.clear(); if (started) render() })
   process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J')
   const outer = !(process.env.TMUX || process.env.STY || process.env.ZELLIJ) // tmux and screen take the question about images for a new title of the window
-  ask((asked === 'auto' ? ASK_BACKGROUND : '') + (outer ? ASK_GRAPHICS : '') + (utf8 ? WIDTH_PROBE : ASK_CURSOR))
+  ask((asked === 'auto' ? ASK_BACKGROUND : '') + (outer ? ASK_GRAPHICS : '') + (utf8 ? WIDTH_PROBE : ASK_CURSOR), 'cursor')
   let started = false
   const patience = setTimeout(start, ANSWER_MS)
   if (asked !== 'auto') start()

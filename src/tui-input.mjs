@@ -5,6 +5,7 @@ const STRING = /^\x1b(?:\]\d|_G)[^\x00-\x1f]*/ // the start of an OSC or kitty g
 const SEQUENCE = /^\x1b(?:\[[0-?]*[ -/]*[@-~]|O[A-Z])/
 const ESCAPE = /^\x1b[[O]?$/ // the Esc key, or the start of anything else
 const PIECE = /^\x1b(?:\[[0-?]+[ -/]*|[\]_])$/ // no key starts like this
+const REST = /^(?:\]11;|_Gi=|\[\d+;\d+R)/ // an answer without its first character
 
 const channel = hex => parseInt(hex, 16) / (16 ** hex.length - 1) * 255 // 1 to 4 digits, where all of them f is the brightest
 function answer(text) {
@@ -25,9 +26,11 @@ function sequence(text) {
  */
 export function createDecoder() {
   let held = '' // the start of something that is not all there yet
+  let early = false // Esc was just given as a key, and may have been the start of a slow answer
   function feed(text) {
     const out = []
-    held += text
+    held += early && REST.test(text) ? '\x1b' + text : text
+    if (text) early = false
     while (held) {
       const string = STRING.exec(held)?.[0]
       let taken
@@ -53,6 +56,7 @@ export function createDecoder() {
     /** Nothing more came. Esc was a key then, and a piece of an answer is dropped. */
     flush() {
       const keys = ESCAPE.test(held) ? [...held].map(key => ({ type: 'key', key })) : []
+      early = held === '\x1b'
       held = ''
       return keys
     },
