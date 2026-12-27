@@ -39,6 +39,15 @@ test('--help mentions --version, and where --theme and --icons are explained', (
   assert.match(tui, /--icons/)
 })
 
+test('help states config-dir env vars are read-only scope on top-level, clean, fix and backup', () => {
+  for (const args of [['--help'], ['clean', '--help'], ['fix', '--help'], ['backup', '--help']]) {
+    const { status, stdout, stderr } = run(...args)
+    assert.equal(status, 0, `${args.join(' ')}: ${stderr}`)
+    assert.match(stdout, /CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR are respected for read-only inspection and credential protection/)
+    assert.match(stdout, /clean, fix and backup always stay under the default \$HOME\./)
+  }
+})
+
 for (const kind of ['read-only directory', 'regular file']) {
   for (const args of [['--version'], ['--help'], ['status', '--json']]) {
     test(`${args.join(' ')} works with a ${kind} as TMPDIR`, () => {

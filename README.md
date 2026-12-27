@@ -57,15 +57,15 @@ node mamemop/mamemop.mjs
 
 **Keys:** `↑` `↓` move, `Enter` open or read, `←` back, `Esc` close, `Tab` next tool, `p` this project or all Mac, `/` search, `f` preview fix, `u` undo, `t` next theme, `r` refresh, `?` all keys, `q` quit.
 
-**Themes:** `bean` (the default), `berry`, `citrus`, `peach`, `matcha`, `playdate`, `honey`, `strawberry`, `arcade` and `sand`. Press `t` to switch; only that saves the name, in `~/.config/mamemop/theme`. `npx mamemop --theme berry` or `MAMEMOP_THEME=berry` picks one for a single start and saves nothing.
+**Themes:** `bean` (the default), `berry`, `citrus`, `peach`, `matcha`, `playdate`, `honey`, `strawberry`, `arcade` and `sand`. Press `t` to switch; only that saves the name, in `$XDG_CONFIG_HOME/mamemop/theme` when `XDG_CONFIG_HOME` is an absolute path, otherwise `~/.config/mamemop/theme`. `npx mamemop --theme berry` or `MAMEMOP_THEME=berry` picks one for a single start and saves nothing.
 
-**Icons:** Ghostty, WezTerm, kitty and Orca get Nerd Font icons, other terminals plain ones. `--icons nerd` or `--icons plain` (or `MAMEMOP_ICONS`) decides it yourself.
+**Icons:** Ghostty, WezTerm, kitty and Orca get Nerd Font icons outside tmux, screen and zellij; other terminals, or any inside those, get plain ones. `--icons nerd` or `--icons plain` (or `MAMEMOP_ICONS`) decides it yourself.
 
 **Commands:** inspect with `status`, `skills`, `mcp`, or `worktrees`. Diagnose with `audit` or `bloat`. Tidy with `clean` or `fix`, which only preview unless you add `--apply`. See them all with `npx mamemop --help`.
 
 **Repos in other folders:** set `MAMEMOP_REPO_ROOTS="$HOME/clients:/path/to/repos"`.
 
-**Moved config folders:** `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` are respected.
+**Moved config folders:** `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` are respected for reading and credential protection; write commands (`clean`, `fix`, `backup`) always stay under the default `$HOME`.
 
 **Tests:** `npm test` and `npm run test:pty`.
 

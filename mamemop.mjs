@@ -2,7 +2,7 @@
 // mamemop: where AI coding agents' config lives on this machine, who installed it, and which agent loads it.
 // Read-only unless a maintain command is given --apply. Entry point: parses argv, picks a command from the table, reports errors.
 import fs from 'node:fs'
-import { COMMANDS, GROUPS, LIST_FLAGS, CliError, fail } from './src/commands.mjs'
+import { COMMANDS, GROUPS, LIST_FLAGS, CONFIG_SCOPE_NOTE, CliError, fail } from './src/commands.mjs'
 import { setColor, bold, dim, pad } from './src/render.mjs'
 
 const GLOBAL_FLAGS = {
@@ -68,6 +68,7 @@ ${Object.entries({ ...LIST_FLAGS, ...TOP_FLAGS }).map(flagLine).join('\n')}
   With no filter and no --all, --sort, --reverse or --limit, a command prints a summary dashboard.
   With any of them, it prints a table. --json prints data.
   --apply is not a global flag: it is accepted by clean, fix and backup only.
+  ${CONFIG_SCOPE_NOTE}
   --theme and --icons change how the interactive view looks: see mamemop tui --help.
 
 ${bold('Examples')}

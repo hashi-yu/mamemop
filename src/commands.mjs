@@ -287,6 +287,7 @@ const none = () => note('none')
 // mutate.mjs throws plain Errors; a CLI user should see one line, not a stack.
 const guard = fn => { try { return fn() } catch (e) { if (e instanceof CliError) throw e; return fail(e.message) } }
 const BACKUP_ROOT = path.join(os.homedir(), '.mamemop-backups')
+export const CONFIG_SCOPE_NOTE = 'CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR are respected for read-only inspection and credential protection; clean, fix and backup always stay under the default $HOME.'
 
 // ---- status ----
 const statusDetail = text => text.replace(/(\d+) (leaked )?bytes/g, (_, n, leaked) => human(+n) + (leaked ? ' leaked' : '')).replace(/\d{4,}/g, n => num(n))
@@ -817,7 +818,7 @@ const planCommand = ({ name, summary, kinds, plan, what, applyHelp, sizes }) => 
   return {
     summary,
     flags: { apply: applyHelp },
-    notes: [`Dry-run by default: without --apply, mamemop ${name} only prints the plan and changes nothing.`, `--apply runs the selected actions (filters narrow them) after copying every touched file to ${tilde(BACKUP_ROOT)}/<id>.`, 'Undo with mamemop backup --restore <id> --apply.'],
+    notes: [`Dry-run by default: without --apply, mamemop ${name} only prints the plan and changes nothing.`, `--apply runs the selected actions (filters narrow them) after copying every touched file to ${tilde(BACKUP_ROOT)}/<id>.`, 'Undo with mamemop backup --restore <id> --apply.', CONFIG_SCOPE_NOTE],
     collect: () => guard(plan),
     columns: [
       { head: 'KIND', get: r => r.kind },
@@ -941,6 +942,7 @@ const backup = {
     'Dry-run by default: without --apply nothing is written or restored.',
     `Backups live in ${tilde(BACKUP_ROOT)}. Only rollback backups (written by clean --apply and fix --apply) can be restored.`,
     'Restoring (--restore --apply) overwrites current paths and does not take a new backup; only clean --apply and fix --apply save an automatic rollback backup first.',
+    CONFIG_SCOPE_NOTE,
   ],
   run: (args, opts) => opts.restore !== undefined ? backupRestore(opts) : opts.apply ? backupExport(opts) : backupOverview(opts),
 }
