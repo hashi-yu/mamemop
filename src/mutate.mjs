@@ -5,8 +5,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { codexProjects } from './mcp.mjs'
 import { isBlockedCredentialFile, redactInline, safeReadPreview } from './redact.mjs'
-import { applyChanges, inspectUndo, readRecords, refusalOf, stateOf, tomlSections, undoRecord } from './changes.mjs'
+import { applyChanges, inspectUndo, readRecords, refusalOf, isToml, stateOf, tomlSections, undoRecord, UNREADABLE_TOML } from './changes.mjs'
 
 export const CLEAN_KINDS = ['dead-project', 'broken-symlink', 'orphan-hook', 'disabled-plugin']
 export const FIX_KINDS = ['missing-link', 'duplicate-skill', 'sync-instructions']
@@ -30,7 +31,7 @@ function hookAppOf(name) {
 const lstatOrNull = p => { try { return fs.lstatSync(p) } catch { return null } }
 const existsLstat = p => lstatOrNull(p) !== null
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
-// A settings file can be a link into a dotfiles folder. Edit the file behind it, so the link itself survives.
+// A settings file can be a link into a dotfiles folder. What is edited is the file behind it.
 const editTarget = file => lstatOrNull(file)?.isSymbolicLink() ? realOf(file) : file
 const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }
 const git = (dir, ...args) => execFileSync('git', ['-c', 'core.fsmonitor=false', '-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500, maxBuffer: 1 << 24, env: GIT_ENV }).trim()
@@ -146,7 +147,9 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
     const configFile = path.join(homeDir, '.codex', 'config.toml')
     if (fs.existsSync(configFile)) {
       const text = fs.readFileSync(configFile, 'utf8')
-      const toml = tomlSections(text)
+      const readable = isToml(text), toml = readable ? tomlSections(text) : { sections: [] }
+      // Without knowing for sure what is a table, nothing is taken out. It only says that there may be something.
+      if (!readable && codexProjects(text).some(p => !fs.existsSync(p))) add('dead-project', { target: '~/.codex/config.toml', summary: 'dead Codex project entries cannot be removed', detail: `~/.codex/config.toml ${UNREADABLE_TOML}`, sizeBytes: null, reversible: false, blocked: UNREADABLE_TOML, _op: null })
       for (const sec of toml.sections) {
         if (sec.projectPath == null) continue
         if (fs.existsSync(sec.projectPath)) continue
@@ -159,7 +162,7 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
           sizeBytes: Buffer.byteLength(block),
           reversible: true,
           blocked: null,
-          _op: { type: 'remove-config-sections', file: editTarget(configFile), projects: [sec.projectPath], header: sec.header, block: toml.block(sec) },
+          _op: { type: 'remove-config-sections', file: configFile, projects: [sec.projectPath], header: sec.header, block: toml.block(sec) },
         })
       }
     }
@@ -238,7 +241,7 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
           sizeBytes: null,
           reversible: true,
           blocked: null,
-          _op: { type: 'prune-settings-key', file: editTarget(settingsFile), key: name },
+          _op: { type: 'prune-settings-key', file: settingsFile, key: name },
         })
       }
     }
@@ -482,7 +485,7 @@ function missingAncestors(p) {
 function touchedPaths(actions) {
   const out = new Set()
   for (const { _op: op } of actions) {
-    if (op.type === 'remove-config-sections' || op.type === 'prune-settings-key') out.add(op.file)
+    if (op.type === 'remove-config-sections' || op.type === 'prune-settings-key') out.add(editTarget(op.file))
     else if (op.type === 'create-symlink') for (const p of [...missingAncestors(op.path), op.path]) out.add(p)
     else if (['remove-symlink', 'remove-file', 'replace-dir-with-symlink'].includes(op.type)) out.add(op.path)
   }

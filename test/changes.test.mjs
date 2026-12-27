@@ -10,6 +10,8 @@ import { execFileSync, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import * as C from '../src/changes.mjs'
 import { setJson } from '../src/json-edit.mjs'
+import { executePlan, planClean } from '../src/mutate.mjs'
+import { codexProjects } from '../src/mcp.mjs'
 
 const FUZZ = process.env.MAMEMOP_FUZZ
 const unit = FUZZ ? () => {} : test
@@ -80,7 +82,7 @@ unit('a project that was registered again, however it is spelled, stops the undo
     fs.writeFileSync(l.config, again)
     const before = [l.all(), manifest()]
     assert.deepEqual(l.states(r), ['blocked'], again)
-    refused(l.undo(r), /config\.toml was edited after this change/)
+    refused(l.undo(r), /config\.toml (was edited after this change|has something in it that this app cannot read)/)
     assert.deepEqual([[l.all(), manifest()], l.litter()], [before, []], again)
   }
   const l = lab(t), r = works(l.apply(forget(l, 'one'))) // a table inside it is not in the way
@@ -107,6 +109,74 @@ unit('a line in a longer text that looks like a table is not one', t => {
   const r = works(l.apply(forget(l, 'one'))); assert.equal(l.read('.codex/config.toml'), note)
   edit(l.config, s => 'a = 1\n' + s)
   works(l.undo(r)); assert.equal(l.read('.codex/config.toml'), 'a = 1\n' + note + table)
+})
+
+const NOTE = 'developer_instructions = """\n[projects . "/no/such/one"]\njust text\n"""\n', DEAD = '[projects."/no/such/one"]\ntrust_level = "trusted"\n'
+unit('TOML 1.1: tables written over several lines are read, and text that looks like a table stays', t => {
+  const inline = '[other]\ninfo = { # why\n  name = "ok", # a comment\n\n  list = [\n    { a = 1, },\n  ], more = {\n  },\n}\nat = 07:32\nesc = "\\e\\x41"\n'
+  for (const eol of ['\n', '\r\n']) {
+    const l = lab(t), text = (NOTE + inline).replace(/\n/g, eol), dead = DEAD.replace(/\n/g, eol), plan = () => planClean({ homeDir: l.home, kinds: ['dead-project'] }).rows
+    fs.writeFileSync(l.config, text)
+    assert.deepEqual([plan(), codexProjects(text)], [[], []])
+    const before = l.all(), change = forget(l, 'one')
+    refused(l.apply(change), /was changed since the preview/); assert.deepEqual([l.all(), l.records()], [before, []])
+    fs.writeFileSync(l.config, text + dead)
+    assert.deepEqual([plan().length, codexProjects(text + dead)], [1, ['/no/such/one']])
+    const { results: [done], backupDir } = executePlan(plan(), { apply: true, homeDir: l.home })
+    assert.deepEqual([done.status, l.read('.codex/config.toml')], ['applied', text])
+    edit(l.config, s => s + `later = 1${eol}`)
+    works(l.undo({ id: path.basename(backupDir) })); assert.equal(l.read('.codex/config.toml'), `${text}later = 1${eol}${dead}`)
+  }
+})
+
+unit('a config.toml that cannot be read as a whole is never changed, and it says so', t => {
+  for (const odd of ['info = { name = "ok"\n', 'a = 1\na = 2\n', 'when = someday\n', 'text = """\nnot closed\n', '[a]\n[a]\n']) for (const text of [odd + NOTE + DEAD, NOTE + DEAD + odd]) {
+    const l = lab(t)
+    fs.writeFileSync(l.config, text)
+    const before = l.all(), rows = planClean({ homeDir: l.home, kinds: ['dead-project'] }).rows
+    assert.deepEqual(rows.map(r => [r.target, r._op, /cannot read/.test(r.blocked)]), [['~/.codex/config.toml', null, true]])
+    assert.deepEqual(executePlan(rows, { apply: true, homeDir: l.home }).results.map(r => r.status), ['skipped-blocked'])
+    refused(l.apply([link(l), forget(l, 'one')]), /config\.toml has something in it that this app cannot read/)
+    assert.throws(() => C.tomlSections(text))
+    assert.deepEqual([l.all(), l.records()], [before, []])
+  }
+  const l = lab(t), r = works(l.apply(forget(l, 'one'))) // and an undo does not guess either
+  edit(l.config, s => s + 'info = {\n')
+  const now = l.all()
+  refused(l.undo(r), /config\.toml has something in it that this app cannot read/); assert.deepEqual([l.all(), l.records()], [now, [r.id]])
+})
+
+unit('an undo never lands in another file than the change did', t => {
+  const change = { config: l => forget(l, 'one'), settings: l => off(l) }
+  const blocked = (l, r) => { const now = l.all(), kept = l.records(); assert.deepEqual(l.states(r), ['blocked']); refused(l.undo(r), /leads somewhere else now than when it was changed/); assert.deepEqual([l.all(), l.records()], [now, kept]) }
+  const swap = (file, target) => { fs.unlinkSync(file); fs.symlinkSync(target, file) }
+  for (const which of ['config', 'settings']) {
+    const other = which === 'config' ? 'model = "work"\n' : '{"model":"work"}\n', name = l => path.basename(l[which])
+    let l = lab(t), r = works(l.apply(change[which](l))), was = fs.readFileSync(l[which]) // a file of its own becomes a link: with other content, then with the very same
+    l.write('work', other); swap(l[which], '../work'); blocked(l, r)
+    fs.writeFileSync(l.at('work'), was); blocked(l, r)
+    fs.unlinkSync(l[which]); fs.writeFileSync(l[which], was); works(l.undo(r))
+
+    l = lab(t); fs.mkdirSync(l.at('dotfiles')); fs.renameSync(l[which], l.at('dotfiles', name(l))); fs.symlinkSync(`../dotfiles/${name(l)}`, l[which]) // a link from the start
+    const before = l.all()
+    r = works(l.apply(change[which](l))); works(l.undo(r)); assert.deepEqual(l.all(), before)
+    r = works(l.apply(change[which](l))); edit(l[which], s => s.replace(/\n$/, '\n\n')); assert.deepEqual(l.states(r), ['spot']); works(l.undo(r)); assert.equal(fs.readlinkSync(l[which]), `../dotfiles/${name(l)}`)
+    r = works(l.apply(change[which](l))); l.write('dotfiles/other', other); swap(l[which], '../dotfiles/other'); blocked(l, r)
+    swap(l[which], `../dotfiles/${name(l)}`); works(l.undo(r))
+  }
+  let l = lab(t), r = works(l.apply(off(l))) // the folder above it
+  fs.renameSync(l.at('.claude'), l.at('mine')); fs.cpSync(l.at('mine'), l.at('theirs'), { recursive: true, verbatimSymlinks: true }); fs.symlinkSync('theirs', l.at('.claude')); blocked(l, r)
+  l = lab(t); r = works(l.apply(drop(l.at('.codex/old.sh')))); fs.renameSync(l.at('.codex'), l.at('mine')); fs.mkdirSync(l.at('theirs')); fs.symlinkSync('theirs', l.at('.codex')); blocked(l, r)
+  l = lab(t); r = works(l.apply(json(l.at('repo/.claude/settings.local.json'), 'alpha', undefined, 'off'))); works(l.undo(r)); assert.ok(!fs.existsSync(l.at('repo'))) // a file that was new
+})
+
+unit('clean from the command line: a settings file that is a link is blocked too once it leads elsewhere', t => {
+  const l = lab(t)
+  fs.mkdirSync(l.at('dotfiles')); fs.renameSync(l.config, l.at('dotfiles/a.toml')); fs.symlinkSync('../dotfiles/a.toml', l.config)
+  const { backupDir } = executePlan(planClean({ homeDir: l.home, kinds: ['dead-project'] }).rows, { apply: true, homeDir: l.home }), r = { id: path.basename(backupDir) }
+  l.write('dotfiles/b.toml', 'model = "work"\n'); fs.unlinkSync(l.config); fs.symlinkSync('../dotfiles/b.toml', l.config)
+  const now = l.all(); refused(l.undo(r), /leads somewhere else now/); assert.deepEqual([l.all(), l.records()], [now, [r.id]])
+  fs.unlinkSync(l.config); fs.symlinkSync('../dotfiles/a.toml', l.config); works(l.undo(r)); assert.equal(l.read('dotfiles/a.toml'), CONFIG)
 })
 
 unit('a new file goes away again, with the folders it needed, unless something else is in them now', t => {

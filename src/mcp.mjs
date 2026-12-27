@@ -4,6 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { isBlockedCredentialFile, redactInline, REDACTED } from './redact.mjs'
+import { isToml, tomlSections } from './changes.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 
 // ---- minimal TOML readers (no dependencies; key names only where values are sensitive) ----
@@ -42,8 +43,9 @@ export function parseTomlSections(text) {
   return sections
 }
 
-/** Folders in the [projects."..."] and [projects.'...'] headers of Codex's config.toml. Quotes and escapes are read as `clean` reads them. */
+/** Folders in the [projects."..."] and [projects.'...'] headers of Codex's config.toml. Read as `clean` reads them; in a file that cannot be read as a whole, every line that looks like one counts. */
 export function codexProjects(text) {
+  if (isToml(text)) return tomlSections(text).sections.flatMap(s => s.projectPath ?? [])
   return [...text.matchAll(/^[ \t]*\[projects\.(?:("(?:[^"\\\r\n]|\\.)+")|'([^'\r\n]+)')\]/gm)].map(([, quoted, literal]) => {
     if (literal != null) return literal
     try { return JSON.parse(quoted) } catch { return quoted.slice(1, -1) }

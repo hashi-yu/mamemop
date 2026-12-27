@@ -1473,7 +1473,7 @@ env = {{ PLAIN = "{c('toml inline env')}" }}
 url = "https://user:{c('toml url password')}@mcp.example.com/sse?api_key={c('toml url query')}"
 [mcp_servers.remote.http_headers]
 X-Custom = "{c('toml header')}"
-[mcp_servers.local.env]
+[mcp_servers.remote.env]
 PLAIN_NAME = "{c('toml env')}"
 CERT = """
 {c('toml multi-line')}
@@ -2219,7 +2219,6 @@ def changes(cols, rows):
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-changes-{cols}'))
     at = lambda rel: os.path.join(home, rel)
     write(at('.codex/takt-notify.sh'), f'#!/bin/sh\nexport TAKT_TOKEN={secrets["script export"]}\n', 0o755)  # its app was removed
-    write(at('.codex/config.toml'), read(at('.codex/config.toml')).replace('[mcp_servers.local.env]', '[mcp_servers.remote.env]'))  # the mock has this table twice, and an undo never writes a file that Codex cannot read
     takt = glob.glob('/Applications/*[tT]akt*') or subprocess.run(['pgrep', '-f', r'/\.takt/'], capture_output=True).stdout
     backups, seen = at('.mamemop-backups'), []
     lines = lambda text: sorted(l for l in text.split('\n') if l)  # tables that stood at the end come back after what was added there since

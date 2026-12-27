@@ -79,6 +79,19 @@ function mustBeOurs(p, st) {
   if (!(st.mode & 0o200)) refuse(p, 'is read-only')
 }
 
+/**
+ * Where a change to `p` really lands: folders above it can be links, and for a settings file (`follow`) it can be one itself. What is not there yet is
+ * named below the nearest folder that is. A record keeps this, because an undo must never land in another file than the change did.
+ */
+function landingOf(p, follow) {
+  const tail = []
+  let at = p
+  if (!follow) { tail.push(path.basename(p)); at = path.dirname(p) }
+  for (; ; at = path.dirname(at)) {
+    try { return path.join(fs.realpathSync(at), ...tail) } catch (err) { if (!isMissing(err) || at === path.dirname(at)) throw err }
+    tail.unshift(path.basename(at))
+  }
+}
 /** A settings file that may be written. A link into another folder is followed, so the link itself survives. bytes is null when there is no file yet. */
 function openConfig(file) {
   let real = file
@@ -96,16 +109,17 @@ const sameBytes = (a, b) => a === null || b === null ? a === b : a.equals(b)
 const textOf = (bytes, file) => { try { return bytes === null ? null : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { return refuse(file, 'is not UTF-8 text') } }
 
 // ---- tables in TOML ----
+export const UNREADABLE_TOML = 'has something in it that this app cannot read, so nothing in it can be changed safely'
 const TEXT = String.raw`[^\\\x00-\x08\x0a-\x1f\x7f`, HEX = '[0-9A-Fa-f]' // one character at a time: a repeat inside a repeat would take forever on a string that is not closed
-const ESCAPE = String.raw`\\(?:[btnfr"\\]|u(?![dD][89a-fA-F])${HEX}{4}|U(?!0000[dD][89a-fA-F])00(?:0${HEX}|10)${HEX}{4})`
+const ESCAPE = String.raw`\\(?:[btnfre"\\]|x${HEX}{2}|u(?![dD][89a-fA-F])${HEX}{4}|U(?!0000[dD][89a-fA-F])00(?:0${HEX}|10)${HEX}{4})`
 const TOML = Object.fromEntries(Object.entries({
   space: String.raw`[ \t]*`, lineEnd: String.raw`[ \t]*(?:#[^\x00-\x08\x0a-\x1f\x7f]*)?(?:\r?\n|$)`, gap: String.raw`(?:[ \t]|\r?\n|#[^\x00-\x08\x0a-\x1f\x7f]*(?=\r?\n))*`,
   bare: '[A-Za-z0-9_-]+', basic: `"(?:${TEXT}"]|${ESCAPE})*"`, literal: String.raw`'[^'\x00-\x08\x0a-\x1f\x7f]*'`,
   basicLines: String.raw`"""(?:${TEXT}"]|\r?\n|${ESCAPE}|\\[ \t]*\r?\n|"{1,2}(?!"))*"{3,5}`, literalLines: String.raw`'''(?:[^'\x00-\x08\x0a-\x1f\x7f]|\r?\n|'{1,2}(?!'))*'{3,5}`,
-  plain: String.raw`(?:true|false|[+-]?(?:inf|nan)|0x${HEX}(?:_?${HEX})*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*|(?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:[Tt ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?)|(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?|[+-]?(?:0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?)(?=[\s,\]}#]|$)`,
+  plain: String.raw`(?:true|false|[+-]?(?:inf|nan)|0x${HEX}(?:_?${HEX})*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*|(?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:[Tt ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?)|(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|[+-]?(?:0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?)(?=[\s,\]}#]|$)`,
 }).map(([name, source]) => [name, new RegExp(source, 'y')]))
 /**
- * Reads a whole TOML text the way a program that uses it would, and gives its table headers: [{ line, array, keys }].
+ * Reads a whole TOML 1.1 text the way a program that uses it would, and gives its table headers: [{ line, array, keys }].
  * Throws for wrong syntax, and for a table or a key that is there twice, however it is spelled.
  */
 function readToml(text) {
@@ -117,7 +131,7 @@ function readToml(text) {
   function key() {
     const plain = take('literal')?.slice(1, -1) ?? take('bare')
     if (plain !== null) return plain
-    return JSON.parse((take('basic') ?? wrong()).replace(/\t/g, '\\t').replace(/\\(?:U([0-9A-Fa-f]{8})|.)/g, (all, code) => code ? JSON.stringify(String.fromCodePoint(parseInt(code, 16))).slice(1, -1) : all))
+    return JSON.parse((take('basic') ?? wrong()).replace(/\t/g, '\\t').replace(/\\(?:U([0-9A-Fa-f]{8})|x([0-9A-Fa-f]{2})|(e)|.)/g, (all, long, short, esc) => esc ? '\\u001b' : long || short ? JSON.stringify(String.fromCodePoint(parseInt(long || short, 16))).slice(1, -1) : all))
   }
   function keys() {
     const out = []
@@ -130,7 +144,6 @@ function readToml(text) {
     take('space')
     for (const k of path) {
       const next = at.inside.get(k) ?? table('dotted')
-      if (next.how === 'implied') next.how = 'dotted'
       if (next.how !== 'dotted') wrong()
       at.inside.set(k, next); at = next
     }
@@ -142,8 +155,7 @@ function readToml(text) {
       for (take('gap'); !is(']'); take('gap')) { value(); take('gap'); if (!is(',') && text[i] !== ']') wrong() }
     } else if (is('{')) {
       const own = table('inline')
-      take('space')
-      if (!is('}')) do { assign(own); take('space') } while (is(',') || !is('}') && wrong())
+      for (take('gap'); !is('}'); take('gap')) { assign(own); take('gap'); if (!is(',') && text[i] !== '}') wrong() }
     } else take('basicLines') ?? take('literalLines') ?? take('basic') ?? take('literal') ?? take('plain') ?? wrong()
   }
   function header(start) {
@@ -171,23 +183,23 @@ function readToml(text) {
   }
   return headers
 }
-const isToml = text => { try { readToml(text); return true } catch { return false } }
+export const isToml = text => { try { readToml(text); return true } catch { return false } }
 const headerOf = header => { try { return readToml(header)[0] ?? null } catch { return null } }
 export function tomlHeaderProjectPath(header) {
   const h = headerOf(header)
   return h && !h.array && h.keys.length === 2 && h.keys[0] === 'projects' ? h.keys[1] : null
 }
-/** Every line with its own line end, and which of them belong to which header. */
+/**
+ * Every line with its own line end, and which of them belong to which header. Throws when the text cannot be read as a whole: then nobody can say whether a
+ * line is a header or part of a longer text, and nothing in the file may be changed.
+ */
 export function tomlSections(text) {
   const lines = text.match(/[^\n]*\n|[^\n]+$/g) || [], sections = []
-  let known = null
-  try { known = new Set(readToml(text).map(h => h.line)) } catch {} // in a text that is not valid, every line that looks like a header counts as one
-  lines.forEach((line, i) => {
-    const bare = line.replace(/^\uFEFF/, '').trim()
-    if (known ? !known.has(i) : !/^\[\[?.*\]\]?\s*(?:#.*)?$/.test(bare)) return
-    if (sections.length) sections.at(-1).end = i
-    sections.push({ start: i, end: lines.length, header: bare, projectPath: tomlHeaderProjectPath(bare) })
-  })
+  for (const { line } of readToml(text)) {
+    const header = lines[line].replace(/^\uFEFF/, '').trim()
+    if (sections.length) sections.at(-1).end = line
+    sections.push({ start: line, end: lines.length, header, projectPath: tomlHeaderProjectPath(header) })
+  }
   const block = s => lines.slice(s.start, s.end).map(l => l.replace(/\r?\n$/, '')).join('\n').replace(/^\uFEFF/, '').trimEnd()
   return { lines, sections, block }
 }
@@ -417,17 +429,19 @@ function unitsOf(changes) {
 
 // ---- applying ----
 const inToml = unit => unit.changes.some(c => c.via !== 'json')
+const mustReadToml = (file, text) => { if (!isToml(text ?? '')) refuse(file, UNREADABLE_TOML) }
 /** What every unit will be, computed and checked. Nothing is written. */
 function prepare(unit, asked) {
   if (unit.path) return preparePath(unit)
   const at = openConfig(unit.file), old = textOf(at.bytes, unit.file)
+  if (inToml(unit)) mustReadToml(unit.file, old)
   const text = inFile(unit.file, () => unit.changes.reduce((text, c) => {
     const via = VIA[c.via], next = via.write(text, c, via.becomes(c), undefined, asked)
+    if (inToml(unit) && !isToml(next)) refuse(unit.file, 'could not be changed without breaking it')
     if (!same(via.read(text, c, asked), via.was(c))) refuse(unit.file, 'was changed since the preview. Please look again')
     if (!same(via.read(next, c, asked), via.becomes(c))) refuse(unit.file, 'could not be changed so that it takes effect')
     return next
   }, old ?? ''))
-  if (inToml(unit) && isToml(old ?? '') && !isToml(text)) refuse(unit.file, 'could not be changed without breaking it')
   return { ...unit, at, to: Buffer.from(text) }
 }
 function preparePath({ path: p, change }) {
@@ -472,10 +486,10 @@ function save(units, { label, homeDir, root }) {
     let n = 0
     const keep = (bytes, mode) => { const backup = `data/file-${n++}`; fs.writeFileSync(path.join(temp, backup), bytes, { mode: 0o600, flag: 'wx' }); return { backup, sha1: sha1(bytes), mode, bytes: bytes.length } }
     const changes = units.flatMap(u => {
-      const created = missingFolders(u.path ?? u.at.real)
+      const created = missingFolders(u.path ?? u.at.real), lands = landingOf(u.path ?? u.file, !u.path)
       if (!u.path) {
         const old = u.at.bytes === null ? null : keep(u.at.bytes, u.at.mode), now = keep(u.to, u.at.mode ?? 0o600)
-        return u.changes.map(c => ({ ...c, old, new: now, created }))
+        return u.changes.map(c => ({ ...c, old, new: now, created, lands }))
       }
       const before = { ...u.before }, copy = `data/${before.kind === 'dir' ? 'tree' : 'file'}-${n++}`, to = path.join(temp, copy)
       if (before.kind === 'file') {
@@ -489,7 +503,7 @@ function save(units, { label, homeDir, root }) {
         })
       }
       if (stateOf(u.path) !== u.state) refuse(u.path, 'was changed just now by something else. Please look again')
-      return [{ via: 'path', path: u.path, before, after: u.after.kind === 'symlink' ? `symlink:${u.after.target}` : 'absent', created }]
+      return [{ via: 'path', path: u.path, before, after: u.after.kind === 'symlink' ? `symlink:${u.after.target}` : 'absent', created, lands }]
     })
     const record = { version: 2, id, kind: 'rollback', label: String(label), createdAt, homeDir, pid: process.pid, state: 'applying', changes, dir: path.join(root, id), old: false }
     for (const c of changes) if (c.before?.kind === 'file' || c.before?.kind === 'dir') for (const f of [c.before, ...(c.before.entries || [])]) if (f.kind === 'file') saved({ ...record, dir: temp }, f)
@@ -658,6 +672,10 @@ function judge(record, unit, asked) {
   const p = unit.path ?? unit.file, first = unit.change ?? unit.changes[0], row = { path: p, restoreTo: unit.path ? RESTORES[first.before.kind] : first.old ? 'file' : 'remove' }
   let seen = null
   try {
+    if (!record.old) {
+      const lands = seen = landingOf(p, !unit.path)
+      if (first.lands !== lands) refuse(p, `leads somewhere else now than when it was changed (${first.lands ? short(first.lands) : 'unknown'}), so nothing was put back`)
+    }
     if (unit.path) return { ...row, ...judgePath(record, unit, state => { seen = state }), seen }
     const at = openConfig(unit.file), { bytes } = at, old = first.old && saved(record, first.old), now = saved(record, first.new)
     seen = [at.real, bytes && sha1(bytes), at.mode].join(':')
@@ -665,15 +683,16 @@ function judge(record, unit, asked) {
     if (sameBytes(bytes, old)) return found('already')
     if (bytes === null) refuse(unit.file, 'was deleted after this change')
     if (sameBytes(bytes, now)) return found(at.mode === first.new.mode ? 'exact' : 'spot', old)
+    if (inToml(unit)) mustReadToml(unit.file, textOf(bytes, unit.file))
     const before = textOf(old, unit.file), text = inFile(unit.file, () => [...unit.changes].reverse().reduce((text, c) => {
       const via = VIA[c.via], value = via.read(text, c, asked)
       if (same(value, via.was(c))) return text
       if (!same(value, via.becomes(c))) refuse(unit.file, 'was edited after this change, in the same place')
       const next = via.write(text, c, via.was(c), before, asked)
+      if (inToml(unit) && !isToml(next)) refuse(unit.file, 'was edited after this change, and putting it back would leave a file that cannot be read')
       return same(via.read(next, c, asked), via.was(c)) ? next : refuse(unit.file, 'was edited after this change, so that it cannot be put back')
     }, textOf(bytes, unit.file)))
     const to = Buffer.from(text)
-    if (inToml(unit) && !sameBytes(to, bytes) && !isToml(text)) refuse(unit.file, 'was edited after this change, and putting it back would leave a file that cannot be read')
     return sameBytes(to, bytes) ? found('already') : found('spot', old === null && /^\uFEFF?\s*(\{\s*\})?\s*$/.test(text) ? null : to)
   } catch (err) {
     if (!(err instanceof Refusal) && !err.code || err.code === 'BACKUP_UNUSABLE') throw err
@@ -699,7 +718,7 @@ const seenOf = judged => judged.map(j => j.seen)
 
 /** A newer change to the same file or path, which has to be undone first, or null. One that cannot be undone any more is not in the way. */
 function laterChange(record, where) {
-  const names = r => new Set(r.changes.map(c => { const p = c.path && c.via === 'path' ? c.path : c.file; try { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)) } catch { return p } })), mine = names(record)
+  const names = r => new Set(r.changes.map(c => { const p = c.via === 'path' ? c.path : c.file; try { return c.lands ?? landingOf(p, c.via !== 'path') } catch { return p } })), mine = names(record)
   return readRecords(where).find(r => r.id !== record.id && r.state === 'done' && r.createdAt > record.createdAt && [...names(r)].some(p => mine.has(p)) && (() => {
     try { const all = judgeAll(r, new Map()); return all.every(j => j.state !== 'blocked') && all.some(j => j.state !== 'already') } catch { return false }
   })()) ?? null
@@ -750,7 +769,7 @@ const deadOwner = m => { const pid = Number(m?.[1] ?? m?.[2]); return pid > 0 &&
 const namesIn = dir => { try { return fs.readdirSync(dir) } catch { return [] } }
 /** Temporary files that were left next to what a record was about. A folder among them can be the original, so it waits until everything is back. */
 function sweep(record, { folders }) {
-  for (const p of new Set(record.changes.flatMap(c => { const p = c.via === 'path' ? c.path : c.file; try { return [p, fs.realpathSync(p)] } catch { return [p] } }))) {
+  for (const p of new Set(record.changes.flatMap(c => { const p = c.via === 'path' ? c.path : c.file; const all = c.lands ? [p, c.lands] : [p]; try { return [...all, fs.realpathSync(p)] } catch { return all } }))) {
     for (const name of namesIn(path.dirname(p))) {
       const at = path.join(path.dirname(p), name)
       if (name.startsWith(`.${path.basename(p)}.`) && deadOwner(TEMP.exec(name)) && (folders || !lstatOrMissing(at)?.isDirectory())) dropOwn(at)
