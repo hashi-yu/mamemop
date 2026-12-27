@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1084 662" width="1084" height="662" role="img" aria-labelledby="t d">
+<title id="t">mamemop tui: Skills, with a skill that is off selected</title>
+<desc id="d">The Skills screen of mamemop at 110 by 30. Above are tabs for All, Claude Code and Codex. On the left are the kinds of things, with Skills selected. In the middle are seven skills: a sprout marks the five that are on, a seed the two that are off. On the right is the selected skill, release-notes, with the settings file that turned it off for Claude Code and the one for Codex. Below that the bean mascot with its mop says Fast asleep. The footer has o to turn the skill on and d to delete it. Example data.</desc>
+<style>text{font:16px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;white-space:pre}.b{font-weight:700}</style>
+<rect x=".5" y=".5" width="1083" height="661" rx="12" fill="#121812" stroke="#39513b"/>
+<circle cx="26" cy="24" r="5.5" fill="#39513b"/>
+<circle cx="46" cy="24" r="5.5" fill="#39513b"/>
+<circle cx="66" cy="24" r="5.5" fill="#39513b"/>
+<rect x="23.6" y="48" width="48" height="20" fill="#87d75f" shape-rendering="crispEdges"/>
+<rect x="81.2" y="48" width="124.8" height="20" fill="#1b261b" shape-rendering="crispEdges"/>
+<rect x="215.6" y="48" width="67.2" height="20" fill="#1b261b" shape-rendering="crispEdges"/>
+<rect x="14" y="68" width="1056" height="20" fill="#87d75f" shape-rendering="crispEdges"/>
+<rect x="14" y="88" width="240" height="60" fill="#1b261b" shape-rendering="crispEdges"/>
+<rect x="254" y="88" width="336" height="60" fill="#28392a" shape-rendering="crispEdges"/>
+<rect x="590" y="88" width="480" height="260" fill="#39513b" shape-rendering="crispEdges"/>
+<rect x="14" y="148" width="576" height="20" fill="#28392a" shape-rendering="crispEdges"/>
+<rect x="14" y="168" width="240" height="440" fill="#1b261b" shape-rendering="crispEdges"/>
+<rect x="254" y="168" width="336" height="180" fill="#28392a" shape-rendering="crispEdges"/>
+<rect x="254" y="348" width="9.6" height="40" fill="#87d75f" shape-rendering="crispEdges"/>
+<rect x="263.6" y="348" width="806.4" height="40" fill="#39513b" shape-rendering="crispEdges"/>
+<rect x="254" y="388" width="336" height="120" fill="#28392a" shape-rendering="crispEdges"/>
+<rect x="590" y="388" width="480" height="120" fill="#39513b" shape-rendering="crispEdges"/>
+<rect x="254" y="508" width="816" height="100" fill="#28392a" shape-rendering="crispEdges"/>
+<g id="bean" transform="translate(618.8 528) scale(3.75)" shape-rendering="crispEdges">
+<path fill="#d7875f" d="M11 0h1v1h-1zM11 1h1v1h-1zM11 2h1v1h-1zM12 3h1v1h-1zM12 4h1v1h-1zM12 5h1v1h-1zM13 6h1v1h-1zM13 7h1v1h-1z"/>
+<path fill="#d7ffaf" d="M1 2h1v1h-1zM0 3h1v1h-1zM2 3h1v1h-1zM1 4h1v1h-1zM3 5h1v1h-1zM2 6h1v1h-1z"/>
+<path fill="#87d75f" d="M3 4h5v1h-5zM2 5h1v1h-1zM4 5h5v1h-5zM1 6h1v1h-1zM5 6h1v1h-1zM8 6h2v1h-2zM1 7h1v1h-1zM3 7h5v1h-5zM9 7h1v1h-1zM0 8h5v1h-5zM6 8h8v1h-8zM0 9h10v1h-10zM0 10h10v1h-10zM0 11h10v1h-10zM0 12h10v1h-10zM1 13h8v1h-8zM2 14h2v1h-2zM6 14h2v1h-2z"/>
+<path fill="#005f00" d="M3 6h2v1h-2zM6 6h2v1h-2zM5 8h1v1h-1z"/>
+<path fill="#ffafaf" d="M2 7h1v1h-1zM8 7h1v1h-1z"/>
+<path fill="#ffaf5f" d="M12 9h3v1h-3zM11 10h5v1h-5z"/>
+<path fill="#e4e4e4" d="M11 11h1v1h-1zM13 11h1v1h-1zM15 11h1v1h-1zM11 12h1v1h-1zM13 12h1v1h-1zM15 12h1v1h-1zM10 13h7v1h-7zM10 14h1v1h-1zM12 14h3v1h-3zM16 14h1v1h-1z"/>
+<path fill="#c6c6c6" d="M12 11h1v1h-1zM14 11h1v1h-1zM12 12h1v1h-1zM14 12h1v1h-1zM11 14h1v1h-1zM15 14h1v1h-1z"/>
+</g>
+<text x="33.2" y="63" fill="#000000" class="b" textLength="28.8">All</text>
+<text x="90.8" y="63" fill="#ececec" textLength="105.6">Claude Code</text>
+<text x="225.2" y="63" fill="#ececec" textLength="48">Codex</text>
+<text x="887.6" y="63" fill="#9ae072" class="b" textLength="38.4">mame</text>
+<text x="926" y="63" fill="#ececec" class="b" textLength="28.8">mop</text>
+<text x="974" y="63" fill="#c2c2c2" textLength="76.8">This Mac</text>
+<text x="62" y="123" fill="#ececec" textLength="76.8">This Mac</text>
+<g transform="translate(274.4 110)"><path fill="#9ae072" d="M1 14.5C3.5 13 5.5 12.6 8 12.6S12.5 13 15 14.5V15.5H1zM7.2 12V9C3.4 9.6 1.6 7.4 1.4 3.4C5 3 7.3 4.4 7.9 7C8.6 3.4 11 1.6 14.8 1.8C14.9 6 12.8 8.3 8.8 8.3V12z"/></g>
+<text x="302" y="123" fill="#ececec" textLength="76.8">api-docs</text>
+<text x="618.8" y="123" fill="#ececec" class="b" textLength="124.8">release-notes</text>
+<text x="302" y="143" fill="#c2c2c2" textLength="57.6">1 tool</text>
+<text x="618.8" y="143" fill="#c2c2c2" textLength="297.6">[Claude Code: off] [Codex: off]</text>
+<text x="62" y="163" fill="#ececec" class="b" textLength="57.6">Skills</text>
+<text x="225.2" y="163" fill="#c2c2c2" class="b" textLength="9.6">7</text>
+<text x="62" y="183" fill="#ececec" textLength="105.6">MCP Servers</text>
+<text x="225.2" y="183" fill="#c2c2c2" textLength="9.6">2</text>
+<g transform="translate(274.4 170)"><path fill="#9ae072" d="M1 14.5C3.5 13 5.5 12.6 8 12.6S12.5 13 15 14.5V15.5H1zM7.2 12V9C3.4 9.6 1.6 7.4 1.4 3.4C5 3 7.3 4.4 7.9 7C8.6 3.4 11 1.6 14.8 1.8C14.9 6 12.8 8.3 8.8 8.3V12z"/></g>
+<text x="302" y="183" fill="#ececec" textLength="105.6">code-review</text>
+<text x="618.8" y="183" fill="#ececec" textLength="384">Turns merged changes into release notes.</text>
+<text x="62" y="203" fill="#ececec" textLength="48">Hooks</text>
+<text x="225.2" y="203" fill="#c2c2c2" textLength="9.6">2</text>
+<text x="302" y="203" fill="#c2c2c2" textLength="67.2">2 tools</text>
+<text x="62" y="223" fill="#c2c2c2" textLength="67.2">Plugins</text>
+<text x="225.2" y="223" fill="#c2c2c2" textLength="9.6">0</text>
+<text x="618.8" y="223" fill="#c2c2c2" textLength="57.6">Status</text>
+<text x="743.6" y="223" fill="#ececec" textLength="28.8">off</text>
+<g transform="translate(792.8 210)"><path fill="none" stroke="#c2c2c2" stroke-width="1.7" stroke-linejoin="round" d="M13.6 2.4C7.4 1.8 2.6 4.6 2.4 9.2C2.3 11.8 4.2 13.7 6.8 13.6C11.4 13.4 14.2 8.6 13.6 2.4z"/></g>
+<text x="62" y="243" fill="#c2c2c2" textLength="38.4">Apps</text>
+<text x="225.2" y="243" fill="#c2c2c2" textLength="9.6">0</text>
+<g transform="translate(274.4 230)"><path fill="#9ae072" d="M1 14.5C3.5 13 5.5 12.6 8 12.6S12.5 13 15 14.5V15.5H1zM7.2 12V9C3.4 9.6 1.6 7.4 1.4 3.4C5 3 7.3 4.4 7.9 7C8.6 3.4 11 1.6 14.8 1.8C14.9 6 12.8 8.3 8.8 8.3V12z"/></g>
+<text x="302" y="243" fill="#ececec" textLength="134.4">commit-message</text>
+<text x="618.8" y="243" fill="#c2c2c2" textLength="57.6">Starts</text>
+<text x="743.6" y="243" fill="#ececec" textLength="288">when you ask or the AI decides</text>
+<text x="62" y="263" fill="#ececec" textLength="105.6">Chat Memory</text>
+<text x="196.4" y="263" fill="#c2c2c2" textLength="38.4">1 KB</text>
+<text x="302" y="263" fill="#c2c2c2" textLength="67.2">2 tools</text>
+<text x="618.8" y="263" fill="#c2c2c2" textLength="105.6">Chat memory</text>
+<text x="743.6" y="263" fill="#ececec" textLength="76.8">55 bytes</text>
+<text x="62" y="283" fill="#ececec" textLength="115.2">Config Files</text>
+<text x="225.2" y="283" fill="#c2c2c2" textLength="9.6">4</text>
+<text x="618.8" y="283" fill="#c2c2c2" textLength="57.6">Source</text>
+<text x="743.6" y="283" fill="#ececec" textLength="134.4">added directly</text>
+<g transform="translate(274.4 290)"><path fill="none" stroke="#c2c2c2" stroke-width="1.7" stroke-linejoin="round" d="M13.6 2.4C7.4 1.8 2.6 4.6 2.4 9.2C2.3 11.8 4.2 13.7 6.8 13.6C11.4 13.4 14.2 8.6 13.6 2.4z"/></g>
+<text x="302" y="303" fill="#c2c2c2" textLength="115.2">design-check</text>
+<text x="618.8" y="303" fill="#c2c2c2" textLength="48">Where</text>
+<text x="743.6" y="303" fill="#ececec" textLength="288">~/.agents/skills/release-notes</text>
+<text x="62" y="323" fill="#ececec" textLength="86.4">Worktrees</text>
+<text x="225.2" y="323" fill="#c2c2c2" textLength="9.6">1</text>
+<text x="302" y="323" fill="#c2c2c2" textLength="28.8">off</text>
+<text x="618.8" y="343" fill="#c2c2c2" textLength="384">Turned off for Claude Code by ~/.claude/</text>
+<g transform="translate(274.4 350)"><path fill="none" stroke="#c2c2c2" stroke-width="1.7" stroke-linejoin="round" d="M13.6 2.4C7.4 1.8 2.6 4.6 2.4 9.2C2.3 11.8 4.2 13.7 6.8 13.6C11.4 13.4 14.2 8.6 13.6 2.4z"/></g>
+<text x="302" y="363" fill="#ececec" class="b" textLength="124.8">release-notes</text>
+<text x="618.8" y="363" fill="#c2c2c2" textLength="134.4">settings.json.</text>
+<text x="302" y="383" fill="#c2c2c2" class="b" textLength="28.8">off</text>
+<text x="618.8" y="403" fill="#c2c2c2" textLength="316.8">Turned off for Codex by ~/.codex/</text>
+<g transform="translate(274.4 410)"><path fill="#9ae072" d="M1 14.5C3.5 13 5.5 12.6 8 12.6S12.5 13 15 14.5V15.5H1zM7.2 12V9C3.4 9.6 1.6 7.4 1.4 3.4C5 3 7.3 4.4 7.9 7C8.6 3.4 11 1.6 14.8 1.8C14.9 6 12.8 8.3 8.8 8.3V12z"/></g>
+<text x="302" y="423" fill="#ececec" textLength="96">sql-helper</text>
+<text x="618.8" y="423" fill="#c2c2c2" textLength="115.2">config.toml.</text>
+<text x="302" y="443" fill="#c2c2c2" textLength="57.6">1 tool</text>
+<g transform="translate(274.4 470)"><path fill="#9ae072" d="M1 14.5C3.5 13 5.5 12.6 8 12.6S12.5 13 15 14.5V15.5H1zM7.2 12V9C3.4 9.6 1.6 7.4 1.4 3.4C5 3 7.3 4.4 7.9 7C8.6 3.4 11 1.6 14.8 1.8C14.9 6 12.8 8.3 8.8 8.3V12z"/></g>
+<text x="302" y="483" fill="#ececec" textLength="105.6">test-writer</text>
+<text x="302" y="503" fill="#c2c2c2" textLength="67.2">2 tools</text>
+<g transform="translate(716 530)"><path fill="none" stroke="#c2c2c2" stroke-width="1.7" stroke-linejoin="round" d="M13.6 2.4C7.4 1.8 2.6 4.6 2.4 9.2C2.3 11.8 4.2 13.7 6.8 13.6C11.4 13.4 14.2 8.6 13.6 2.4z"/></g>
+<text x="743.6" y="543" fill="#9ae072" class="b" textLength="115.2">Fast asleep.</text>
+<text x="743.6" y="563" fill="#c2c2c2" textLength="268.8">It is off, and does nothing.</text>
+<text x="33.2" y="643" fill="#ececec" class="b" textLength="9.6">←</text>
+<text x="52.4" y="643" fill="#c2c2c2" textLength="57.6">column</text>
+<text x="138.8" y="643" fill="#ececec" class="b" textLength="19.2">↑↓</text>
+<text x="167.6" y="643" fill="#c2c2c2" textLength="38.4">move</text>
+<text x="234.8" y="643" fill="#ececec" class="b" textLength="48">Enter</text>
+<text x="292.4" y="643" fill="#c2c2c2" textLength="38.4">read</text>
+<text x="359.6" y="643" fill="#ececec" class="b" textLength="9.6">o</text>
+<text x="378.8" y="643" fill="#c2c2c2" textLength="67.2">turn on</text>
+<text x="474.8" y="643" fill="#ececec" class="b" textLength="9.6">d</text>
+<text x="494" y="643" fill="#c2c2c2" textLength="57.6">delete</text>
+<text x="580.4" y="643" fill="#ececec" class="b" textLength="28.8">Tab</text>
+<text x="618.8" y="643" fill="#c2c2c2" textLength="48">agent</text>
+<text x="695.6" y="643" fill="#ececec" class="b" textLength="9.6">/</text>
+<text x="714.8" y="643" fill="#c2c2c2" textLength="57.6">search</text>
+<text x="801.2" y="643" fill="#ececec" class="b" textLength="9.6">p</text>
+<text x="820.4" y="643" fill="#c2c2c2" textLength="67.2">project</text>
+<text x="916.4" y="643" fill="#ececec" class="b" textLength="9.6">?</text>
+<text x="935.6" y="643" fill="#c2c2c2" textLength="38.4">keys</text>
+<text x="1002.8" y="643" fill="#ececec" class="b" textLength="9.6">q</text>
+<text x="1022" y="643" fill="#c2c2c2" textLength="38.4">quit</text>
+</svg>
