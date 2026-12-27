@@ -7,7 +7,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { parseTomlSections, tomlBool, tomlGet } from './mcp.mjs'
-import { redactInline } from './redact.mjs'
+import { isBlockedCredentialFile, redactInline } from './redact.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 
 const HOME = os.homedir()
@@ -26,7 +26,28 @@ const exists = p => fs.existsSync(p)
 
 // ---- the project a command was started in (file reads only) ----
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
+const canonicalPath = p => { try { return fs.realpathSync(p) } catch { return path.resolve(String(p)) } }
 const readText = file => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
+const readTextSafe = file => {
+  if (isBlockedCredentialFile(file)) return null
+  let real
+  try { real = fs.realpathSync(file) } catch { return null }
+  if (isBlockedCredentialFile(real)) return null
+  try {
+    if (!fs.statSync(real).isFile()) return null
+    return fs.readFileSync(real, 'utf8')
+  } catch { return null }
+}
+const dedupeDirs = entries => {
+  const seen = new Set(), out = []
+  for (const entry of entries) {
+    const key = canonicalPath(entry.path)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(entry)
+  }
+  return out
+}
 /** The Git project around `cwd`, or `cwd` itself. A linked worktree belongs to the project of its main folder. */
 export function findProject(cwd) {
   for (let dir = cwd; ; dir = path.dirname(dir)) {
@@ -47,6 +68,47 @@ export function findProject(cwd) {
 export function projectTest(cwd, project) {
   const here = new Set([path.resolve(cwd), realOf(cwd), project.root, realOf(project.root), project.mainReal])
   return dir => here.has(dir) || ([...here].some(p => path.basename(p) === path.basename(dir)) && here.has(realOf(dir)))
+}
+
+/** The Git project root around cwd, or cwd itself. */
+export function projectRootOf(cwd = process.cwd()) {
+  const abs = path.resolve(cwd)
+  return findProject(abs).root
+}
+const dirsBetween = (cwd, root) => {
+  const dirs = []
+  let dir = path.resolve(cwd)
+  const top = path.resolve(root)
+  for (;;) {
+    dirs.push(dir)
+    if (dir === top || path.dirname(dir) === dir) break
+    dir = path.dirname(dir)
+  }
+  return dirs.reverse()
+}
+/** Skill folders documented for project scopes: Codex ancestor .agents/skills, pi .pi/skills, OpenCode .opencode/skills. */
+export function projectSkillDirs(cwd = process.cwd()) {
+  const abs = path.resolve(cwd), root = projectRootOf(abs), entries = []
+  for (const dir of dirsBetween(abs, root)) {
+    const at = path.join(dir, '.agents/skills')
+    entries.push({ rel: path.relative(root, at) || '.agents/skills', path: at, agent: 'codex', shared: true })
+  }
+  entries.push({ rel: '.pi/skills', path: path.join(root, '.pi/skills'), agent: 'pi' })
+  entries.push({ rel: '.opencode/skills', path: path.join(root, '.opencode/skills'), agent: 'opencode' })
+  return dedupeDirs(entries)
+}
+/** Codex project layers: .codex folders from the project root down to cwd. */
+export function projectCodexDirs(cwd = process.cwd()) {
+  const abs = path.resolve(cwd), root = projectRootOf(abs)
+  return dedupeDirs(dirsBetween(abs, root).map(dir => ({ path: path.join(dir, '.codex') })))
+}
+/** Project add-on folders: pi .pi/extensions and OpenCode .opencode/plugins. */
+export function projectPluginDirs(cwd = process.cwd()) {
+  const root = projectRootOf(cwd)
+  return [
+    { agent: 'pi', rel: '.pi/extensions', path: path.join(root, '.pi/extensions') },
+    { agent: 'opencode', rel: '.opencode/plugins', path: path.join(root, '.opencode/plugins') },
+  ]
 }
 
 // ---- folders that are searched for Git projects ----
@@ -133,15 +195,20 @@ export const AGENTS = [
   { id: 'opencode', abbr: 'OC', name: 'opencode' },
   { id: 'antigravity', abbr: 'AG', name: 'Antigravity' },
 ]
-const skillDirs = () => [
-  { rel: '.agents/skills', path: home('.agents/skills'), shared: true },
-  { rel: '.claude/skills', path: path.join(claudeConfigDir(HOME), 'skills') },
-  { rel: '.codex/skills', path: path.join(codexHome(HOME), 'skills'), codex: true },
-  { rel: '.pi/agent/skills', path: path.join(piAgentDir(HOME), 'skills') },
-  { rel: '.config/opencode/skills', path: home('.config/opencode/skills') },
-  { rel: '.gemini/skills', path: home('.gemini/skills') },
-  { rel: '.gemini/config/skills', path: home('.gemini/config/skills') },
-]
+export function collectSkillDirs(cwd = process.cwd()) {
+  return dedupeDirs([
+    { rel: '.agents/skills', path: home('.agents/skills'), shared: true },
+    { rel: '.claude/skills', path: path.join(claudeConfigDir(HOME), 'skills') },
+    { rel: '.codex/skills', path: path.join(codexHome(HOME), 'skills'), codex: true },
+    { rel: '.pi/agent/skills', path: path.join(piAgentDir(HOME), 'skills') },
+    { rel: '.config/opencode/skills', path: home('.config/opencode/skills') },
+    { rel: '.gemini/skills', path: home('.gemini/skills') },
+    { rel: '.gemini/config/skills', path: home('.gemini/config/skills') },
+    { rel: '/etc/codex/skills', path: '/etc/codex/skills', codex: true },
+    ...projectSkillDirs(cwd),
+  ])
+}
+const skillDirs = (cwd = process.cwd()) => collectSkillDirs(cwd)
 export const LINK_DIR_AGENT = { '~/.claude/skills': 'cc', '~/.gemini/config/skills': 'ag', '~/.codex/skills': 'cx', '~/.pi/agent/skills': 'pi', '~/.config/opencode/skills': 'oc' }
 export function linkDirAgent(dir) {
   const map = {
@@ -254,9 +321,9 @@ export function detectSkillOrigin(real) {
   return null
 }
 
-/** True when a real path lives inside one of the standard per-user skills folders. */
-export function isInStandardSkillDir(real) {
-  return skillDirs().some(({ path: base }) => {
+// True when a real path lives inside one of the standard skills folders (global or project scoped).
+export function isInStandardSkillDir(real, cwd = process.cwd(), dirs = skillDirs(cwd)) {
+  return dirs.some(({ path: base }) => {
     let root = base
     try { root = fs.realpathSync(base) } catch {}
     return real === root || real.startsWith(root + path.sep)
@@ -270,7 +337,9 @@ export function skillFrontmatter(text) {
 }
 
 function frontmatter(file) {
-  const { lines } = skillFrontmatter(fs.readFileSync(file, 'utf8'))
+  const text = readTextSafe(file)
+  if (text == null) return null
+  const { lines } = skillFrontmatter(text)
   const fields = {}
   for (const line of lines) { const kv = /^([A-Za-z_-]+):\s*(.*)/.exec(line); if (kv) fields[kv[1]] = kv[2] }
   return fields
@@ -335,33 +404,46 @@ export function codexDisabled(sections) {
   }
 }
 
-function skillIndex(disabledRows) {
-  const disabled = disabledRows && codexDisabled(parseTomlSections(readText(path.join(codexHome(HOME), 'config.toml'))))
+function skillIndex(disabledRows, cwd = process.cwd()) {
+  const disabledConfig = readTextSafe(path.join(codexHome(HOME), 'config.toml'))
+  const disabled = disabledRows && codexDisabled(parseTomlSections(disabledConfig ?? ''))
   const lock = readJson(home('.agents/.skill-lock.json')).skills || {}
   const shipped = shippedIndex()
+  const dirs = skillDirs(cwd)
   const sourceOf = (name, real) => {
     if (lock[name]) return { kind: 'skills-cli', ref: redactInline(lock[name].source), record: '~/.agents/.skill-lock.json', installedAt: (lock[name].installedAt || '').slice(0, 10) }
     const origin = detectSkillOrigin(real)
     if (origin) return origin
-    const copy = shipped[sha1(path.join(real, 'SKILL.md'))]
+    let copy = null
+    try { copy = shipped[sha1(path.join(real, 'SKILL.md'))] } catch {}
     if (copy) return { kind: 'plugin-copy', ref: tilde(path.dirname(copy.path)), record: null }
-    return isInStandardSkillDir(real) ? { kind: 'local', ref: null, record: null } : { kind: 'unknown', ref: null, record: null }
+    return isInStandardSkillDir(real, cwd, dirs) ? { kind: 'local', ref: null, record: null } : { kind: 'unknown', ref: null, record: null }
   }
   const byRealPath = new Map(), ownNames = new Map()
-  for (const d of skillDirs()) for (const name of list(d.path)) {
+  for (const d of dirs) for (const name of list(d.path)) {
     const p = path.join(d.path, name)
     if (!exists(path.join(p, 'SKILL.md'))) continue
-    const real = fs.realpathSync(p)
+    let real
+    try { real = fs.realpathSync(p) } catch { continue }
     if (!byRealPath.has(real)) {
-      const fm = frontmatter(path.join(real, 'SKILL.md')), userOnly = fm['disable-model-invocation'] === 'true'
+      const fm = frontmatter(path.join(real, 'SKILL.md'))
+      if (!fm) continue // never open a credential file through a skill link
+      const userOnly = fm['disable-model-invocation'] === 'true'
       if (disabled) ownNames.set(real, fm.name || name)
-      byRealPath.set(real, { name, path: tilde(real), source: sourceOf(name, real), created: day(fs.statSync(real).birthtimeMs), mode: userOnly ? 'user' : 'auto', links: [] })
+      let created = ''
+      try { created = day(fs.statSync(real).birthtimeMs) } catch {}
+      byRealPath.set(real, { name, path: tilde(real), source: sourceOf(name, real), created, mode: userOnly ? 'user' : 'auto', links: [] })
     }
     if (disabled && (d.shared || d.codex)) {
       const row = byRealPath.get(real)
       if (disabled(ownNames.get(real), real)) disabledRows.add(row)
     }
-    if (fs.lstatSync(p).isSymbolicLink()) byRealPath.get(real).links.push(tilde(p))
+    let linkStat = null
+    try { linkStat = fs.lstatSync(p) } catch {}
+    if (linkStat?.isSymbolicLink()) {
+      const row = byRealPath.get(real), link = tilde(p)
+      if (row && !row.links.includes(link)) row.links.push(link)
+    }
   }
   return [...byRealPath.values()]
 }
@@ -465,9 +547,9 @@ function agentsLoaded(ask) {
 
 const baseName = name => name.split(':').pop() // plugin skills are listed as plugin:skill
 
-export function collectSkills({ ask = false } = {}) {
+export function collectSkills({ ask = false, cwd = process.cwd() } = {}) {
   const agents = agentsLoaded(ask), codex = agents.find(a => a.id === 'codex')
-  const disabled = new Set(), index = skillIndex(codex.skills && disabled), counts = usage()
+  const disabled = new Set(), index = skillIndex(codex.skills && disabled, cwd), counts = usage()
   if (disabled.size) {
     const on = new Set(index.filter(s => !disabled.has(s)).map(s => s.name))
     const off = new Set([...disabled].map(s => s.name))
@@ -491,15 +573,40 @@ export function collectSkills({ ask = false } = {}) {
   return { rows, agents }
 }
 
-export function collectSkill(name) {
-  const { rows } = collectSkills()
+export function collectSkill(name, { cwd = process.cwd() } = {}) {
+  const { rows } = collectSkills({ cwd })
   const row = rows.find(r => r.name === name)
   if (!row) return { row: null, similar: rows.filter(r => r.name.includes(name)).map(r => r.name).slice(0, 8) }
   return { row: { ...row, size: dirSize(row.path.replace('~', HOME)) } }
 }
 
 // ---- hooks ----
-function hookRows() {
+const parseJsonRecord = text => {
+  if (text == null) return null
+  try {
+    const value = JSON.parse(text)
+    return isRecord(value) ? value : null
+  } catch { return null }
+}
+/** Hook entries from Codex inline tables in config.toml: [[hooks.<Event>]] and [[hooks.<Event>.hooks]]. */
+function hookRowsFromToml(text) {
+  const found = []
+  for (const section of parseTomlSections(text ?? '')) {
+    const header = /^hooks\.(.+)$/.exec(section.name)
+    if (!header) continue
+    const handler = /^(.*)\.hooks$/.exec(header[1])
+    if (!handler) continue
+    const event = handler[1].replace(/^["']|["']$/g, '')
+    if (!event) continue
+    const command = tomlGet(section.lines, 'command'), type = tomlGet(section.lines, 'type')
+    if (command != null && typeof command !== 'string') continue
+    if (type != null && typeof type !== 'string') continue
+    const raw = (typeof command === 'string' && command) || (typeof type === 'string' && type) || null
+    if (raw) found.push(`${event}: ${raw}`)
+  }
+  return found
+}
+function hookRows(cwd = process.cwd()) {
   const rows = []
   const add = (agent, file, raw) => {
     const what = redactInline(raw)
@@ -522,23 +629,58 @@ function hookRows() {
       }
     }
   }
+  const seenFiles = new Set()
+  const claimFile = file => {
+    const key = canonicalPath(file)
+    if (seenFiles.has(key)) return false
+    seenFiles.add(key)
+    return true
+  }
+  const addJsonHooks = (agent, file, unwrap = false) => {
+    if (!claimFile(file)) return
+    const doc = parseJsonRecord(readTextSafe(file))
+    if (!doc) return
+    addHooks(agent, file, unwrap && Object.hasOwn(doc, 'hooks') ? doc.hooks : doc)
+  }
+  const addTomlHooks = (agent, file) => {
+    if (!claimFile(file)) return
+    const text = readTextSafe(file)
+    if (text == null) return
+    for (const raw of hookRowsFromToml(text)) add(agent, file, raw)
+  }
+  const addDirEntries = (agent, dir) => {
+    for (const name of list(dir)) {
+      const file = path.join(dir, name)
+      if (!claimFile(file) || isBlockedCredentialFile(file)) continue
+      add(agent, file, name)
+    }
+  }
   const claudeDir = claudeConfigDir(HOME)
   for (const file of [path.join(claudeDir, 'settings.json'), path.join(claudeDir, 'settings.local.json')]) {
-    addHooks('claude-code', file, readJson(file).hooks)
+    if (!claimFile(file)) continue
+    const doc = parseJsonRecord(readTextSafe(file))
+    if (doc) addHooks('claude-code', file, doc.hooks)
   }
   const codexDir = codexHome(HOME)
-  const codexFile = path.join(codexDir, 'hooks.json'), codex = readJson(codexFile)
-  addHooks('codex', codexFile, Object.hasOwn(codex, 'hooks') ? codex.hooks : codex)
-  for (const name of list(codexDir).filter(n => n.endsWith('.sh'))) add('codex', path.join(codexDir, name), name)
-  const piExt = path.join(piAgentDir(HOME), 'extensions')
-  for (const name of list(piExt)) add('pi', path.join(piExt, name), name)
-  for (const name of list(home('.config/opencode/plugins'))) add('opencode', home('.config/opencode/plugins', name), name)
+  addJsonHooks('codex', path.join(codexDir, 'hooks.json'), true)
+  addTomlHooks('codex', path.join(codexDir, 'config.toml'))
+  for (const dir of projectCodexDirs(cwd)) {
+    addJsonHooks('codex', path.join(dir.path, 'hooks.json'), true)
+    addTomlHooks('codex', path.join(dir.path, 'config.toml'))
+  }
+  for (const name of list(codexDir).filter(n => n.endsWith('.sh'))) {
+    const file = path.join(codexDir, name)
+    if (claimFile(file)) add('codex', file, name)
+  }
+  addDirEntries('pi', path.join(piAgentDir(HOME), 'extensions'))
+  addDirEntries('opencode', home('.config/opencode/plugins'))
+  for (const dir of projectPluginDirs(cwd)) addDirEntries(dir.agent, dir.path)
   return rows
 }
 
 // ---- apps that drive agents ----
-function appRows({ sizes = true } = {}) {
-  const installed = list('/Applications').join(' ').toLowerCase().replace(/ /g, ''), hooks = hookRows()
+function appRows({ sizes = true, cwd = process.cwd() } = {}) {
+  const installed = list('/Applications').join(' ').toLowerCase().replace(/ /g, ''), hooks = hookRows(cwd)
   const names = [...new Set([...Object.keys(APP_DIRS), ...hooks.map(h => h.by).filter(Boolean)])]
   return names.map(app => {
     const dirs = APP_DIRS[app] || []
@@ -551,21 +693,21 @@ function appRows({ sizes = true } = {}) {
   }).filter(Boolean)
 }
 
-export const collectHooks = () => ({ rows: hookRows(), apps: appRows({ sizes: false }) })
-export const collectApps = () => ({ rows: appRows() })
+export const collectHooks = ({ cwd = process.cwd() } = {}) => ({ rows: hookRows(cwd), apps: appRows({ sizes: false, cwd }) })
+export const collectApps = ({ cwd = process.cwd() } = {}) => ({ rows: appRows({ cwd }) })
 
 // ---- things nobody uses any more ----
 export const SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i
 
-export function collectUnused() {
-  const skills = skillIndex(), counts = usage(), rows = []
+export function collectUnused({ cwd = process.cwd() } = {}) {
+  const skills = skillIndex(undefined, cwd), counts = usage(), rows = []
   for (const s of skills) if (!counts[s.name]) rows.push({ kind: 'skill', name: s.name, source: s.source, path: s.path })
-  for (const a of appRows()) if (a.state !== 'installed') rows.push({ kind: 'app', name: a.app, state: a.state, dirs: a.dirs, size: a.size, hooks: a.hooks })
+  for (const a of appRows({ cwd })) if (a.state !== 'installed') rows.push({ kind: 'app', name: a.app, state: a.state, dirs: a.dirs, size: a.size, hooks: a.hooks })
   const claudeSettingsFile = path.join(claudeConfigDir(HOME), 'settings.json')
   const settings = readJson(claudeSettingsFile)
   for (const [plugin, enabled] of Object.entries(settings.enabledPlugins || {})) if (!enabled) rows.push({ kind: 'plugin', name: plugin, agent: 'claude-code' })
   const codexConfigFile = path.join(codexHome(HOME), 'config.toml')
-  const codexConfig = exists(codexConfigFile) ? fs.readFileSync(codexConfigFile, 'utf8') : ''
+  const codexConfig = readTextSafe(codexConfigFile) ?? ''
   const projects = [...codexConfig.matchAll(/^\[projects\."([^"]+)"\]/gm)].map(m => m[1])
   for (const p of projects) if (!exists(p)) rows.push({ kind: 'project', name: tilde(p), agent: 'codex' })
   // Names only: the values are never read out of the settings object.
@@ -573,7 +715,7 @@ export function collectUnused() {
   return { rows, totals: { skills: skills.length, projects: projects.length, pluginStoreSize: dirSize(path.join(claudeConfigDir(HOME), 'plugins')) } }
 }
 
-export function collectAll() {
-  const { rows: skills, agents } = collectSkills()
-  return { skills, agents, hooks: hookRows(), apps: appRows(), unused: collectUnused(), usage: usage() }
+export function collectAll({ cwd = process.cwd() } = {}) {
+  const { rows: skills, agents } = collectSkills({ cwd })
+  return { skills, agents, hooks: hookRows(cwd), apps: appRows({ cwd }), unused: collectUnused({ cwd }), usage: usage() }
 }

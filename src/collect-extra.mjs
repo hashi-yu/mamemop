@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, repoRoots, findProject, projectTest, skillFrontmatter } from './collect.mjs'
+import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, repoRoots, findProject, projectTest, skillFrontmatter, collectSkillDirs, projectSkillDirs, projectPluginDirs, projectRootOf, projectCodexDirs } from './collect.mjs'
 import { isBlockedCredentialFile } from './redact.mjs'
 import { readMcp, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
@@ -24,6 +24,16 @@ const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store').sort() } catch { return [] } }
 const readText = file => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
+const readTextSafe = file => {
+  if (isBlockedCredentialFile(file)) return null
+  let real
+  try { real = fs.realpathSync(file) } catch { return null }
+  if (isBlockedCredentialFile(real)) return null
+  try {
+    if (!fs.statSync(real).isFile()) return null
+    return fs.readFileSync(real, 'utf8')
+  } catch { return null }
+}
 const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
 const unique = values => [...new Set(values)]
 const preview = (values, max = 8) => values.length <= max ? values.join(', ') : `${values.slice(0, max).join(', ')}, +${values.length - max} more`
@@ -64,15 +74,7 @@ export function projectRoot(cwd) {
 const claudeDir = () => claudeConfigDir(HOME)
 const codexDir = () => codexHome(HOME)
 const piDir = () => piAgentDir(HOME)
-const skillDirs = () => [
-  home('.agents/skills'),
-  path.join(claudeDir(), 'skills'),
-  path.join(codexDir(), 'skills'),
-  path.join(piDir(), 'skills'),
-  home('.config/opencode/skills'),
-  home('.gemini/skills'),
-  home('.gemini/config/skills'),
-]
+const skillDirs = (cwd = process.cwd()) => collectSkillDirs(cwd)
 
 // ---- frontmatter ----
 function parseFrontmatter(text) {
@@ -159,7 +161,6 @@ const PROJECT_CONFIGS = [
   ['.opencode', 'opencode'],
   ['.mcp.json', 'mcp'],
 ]
-const LOCAL_SKILL_DIRS = ['.claude/skills', '.agents/skills']
 
 function countFiles(dir, { max = 20000, budgetMs = 250 } = {}) {
   const started = Date.now()
@@ -181,7 +182,7 @@ function countFiles(dir, { max = 20000, budgetMs = 250 } = {}) {
 
 export function collectHere({ cwd = process.cwd() } = {}) {
   const { abs, repoRoot } = projectRoot(cwd)
-  const root = repoRoot || abs
+  const root = repoRoot || projectRootOf(abs)
 
   const candidates = [
     ...PROJECT_INSTRUCTIONS.map(name => ({ scope: 'project', name, file: path.join(root, name), base: true })),
@@ -248,14 +249,25 @@ export function collectHere({ cwd = process.cwd() } = {}) {
   }
 
   const localSkills = []
-  for (const rel of LOCAL_SKILL_DIRS) {
-    const base = path.join(root, rel)
+  const localSkillDirs = [
+    { rel: '.claude/skills', path: path.join(root, '.claude/skills') },
+    ...projectSkillDirs(abs),
+  ]
+  const seenLocalSkillDirs = new Set()
+  for (const spec of localSkillDirs) {
+    const base = spec.path
+    const key = realOf(base)
+    if (seenLocalSkillDirs.has(key)) continue
+    seenLocalSkillDirs.add(key)
+    const rel = path.relative(root, base) || spec.rel
     for (const name of list(base)) {
       const p = path.join(base, name)
       const md = path.join(p, 'SKILL.md')
       if (!exists(md)) continue
+      const mdText = readTextSafe(md)
+      if (mdText == null) continue // never open a credential file through a skill link
       const linkStat = lstatSafe(p)
-      const fields = parseFrontmatter(readText(md)).fields
+      const fields = parseFrontmatter(mdText).fields
       localSkills.push({
         name,
         dir: rel,
@@ -442,7 +454,7 @@ export function collectWorktrees({ cwd = process.cwd() } = {}) {
 }
 
 // ---- plugins ----
-export function collectPlugins() {
+export function collectPlugins({ cwd = process.cwd() } = {}) {
   const rows = []
 
   // Claude Code: enabledPlugins + installed_plugins.json.
@@ -526,42 +538,33 @@ export function collectPlugins() {
     })
   }
 
-  // pi: extension files and folders.
-  const piExt = path.join(piDir(), 'extensions')
-  for (const name of list(piExt)) {
-    const p = path.join(piExt, name)
-    if (!exists(p)) continue
-    rows.push({
-      agent: 'pi',
-      name,
-      marketplace: null,
-      enabled: true,
-      scope: 'user',
-      version: null,
-      installedAt: null,
-      path: tilde(p),
-      size: sizeOf(p),
-      onDisk: true,
-    })
-  }
-
-  // opencode: plugin files and folders.
-  const ocExt = home('.config/opencode/plugins')
-  for (const name of list(ocExt)) {
-    const p = path.join(ocExt, name)
-    if (!exists(p)) continue
-    rows.push({
-      agent: 'opencode',
-      name,
-      marketplace: null,
-      enabled: true,
-      scope: 'user',
-      version: null,
-      installedAt: null,
-      path: tilde(p),
-      size: sizeOf(p),
-      onDisk: true,
-    })
+  // pi: extension files and folders; opencode: plugin files and folders (global and project).
+  const addOnDirs = [
+    { agent: 'pi', dir: path.join(piDir(), 'extensions'), scope: 'user' },
+    { agent: 'opencode', dir: home('.config/opencode/plugins'), scope: 'user' },
+    ...projectPluginDirs(cwd).map(({ agent, path: at }) => ({ agent, dir: at, scope: 'project' })),
+  ]
+  const seenAddOns = new Set()
+  for (const { agent, dir, scope } of addOnDirs) {
+    for (const name of list(dir)) {
+      const p = path.join(dir, name)
+      if (!exists(p) || isBlockedCredentialFile(p)) continue
+      const key = `${agent}\0${realOf(p)}`
+      if (seenAddOns.has(key)) continue
+      seenAddOns.add(key)
+      rows.push({
+        agent,
+        name,
+        marketplace: null,
+        enabled: true,
+        scope,
+        version: null,
+        installedAt: null,
+        path: tilde(p),
+        size: sizeOf(p),
+        onDisk: true,
+      })
+    }
   }
 
   const claudeStore = path.join(claudeDir(), 'plugins')
@@ -604,7 +607,7 @@ const PROJECT_INSTRUCTION_LOADS = [
 
 // With skills, mcp and root given it only reads files: no subprocess, no Codex.
 export function collectBloat({ cwd = process.cwd(), skills: sharedSkills = null, mcp: sharedMcp = null, root: knownRoot = null } = {}) {
-  const skills = sharedSkills || collectSkills()
+  const skills = sharedSkills || collectSkills({ cwd })
   const rows = []
 
   // Per-turn skill catalog entries for every agent with a loaded skill list.
@@ -638,7 +641,7 @@ export function collectBloat({ cwd = process.cwd(), skills: sharedSkills = null,
 
   // Exact instruction file bytes (global and current-project).
   let root = knownRoot
-  if (!root) { const { abs, repoRoot } = projectRoot(cwd); root = repoRoot || abs }
+  if (!root) { const { abs, repoRoot } = projectRoot(cwd); root = repoRoot || projectRootOf(abs) }
   const instructionFiles = [
     ...[...globalInstructionLoads(), ...(isFile(home('.config/opencode/AGENTS.md')) ? [] : [opencodeFallback()])].map(item => ({ ...item, path: item.file })),
     ...PROJECT_INSTRUCTION_LOADS.map(item => ({ ...item, path: path.join(root, item.name) })),
@@ -715,10 +718,11 @@ export function collectBloat({ cwd = process.cwd(), skills: sharedSkills = null,
 }
 
 // ---- audit ----
-const jsonConfigFiles = () => [
+const jsonConfigFiles = (cwd = process.cwd()) => [
   path.join(claudeDir(), 'settings.json'),
   path.join(claudeDir(), 'settings.local.json'),
   path.join(codexDir(), 'hooks.json'),
+  ...projectCodexDirs(cwd).map(dir => path.join(dir.path, 'hooks.json')),
   home('.agents/.skill-lock.json'),
   path.join(claudeDir(), 'plugins/installed_plugins.json'),
 ]
@@ -774,8 +778,8 @@ function auditSecrets(root, rows) {
   }
 }
 
-function auditSymlinks(rows) {
-  for (const base of skillDirs()) {
+function auditSymlinks(rows, cwd = process.cwd()) {
+  for (const { path: base } of skillDirs(cwd)) {
     for (const name of list(base)) {
       const p = path.join(base, name)
       const linkStat = lstatSafe(p)
@@ -793,9 +797,9 @@ function auditSymlinks(rows) {
   }
 }
 
-function auditDuplicates(rows) {
+function auditDuplicates(rows, cwd = process.cwd()) {
   const byName = new Map()
-  for (const base of skillDirs()) {
+  for (const { path: base } of skillDirs(cwd)) {
     for (const name of list(base)) {
       const p = path.join(base, name)
       if (!exists(path.join(p, 'SKILL.md'))) continue
@@ -817,10 +821,12 @@ function auditDuplicates(rows) {
   }
 }
 
-function auditConfigs(root, rows) {
-  const broken = jsonConfigFiles().filter(file => {
-    if (!isFile(file)) return false
-    try { JSON.parse(fs.readFileSync(file, 'utf8')); return false } catch { return true }
+function auditConfigs(root, rows, cwd = process.cwd()) {
+  const broken = unique(jsonConfigFiles(cwd)).filter(file => {
+    if (!isFile(file) || isBlockedCredentialFile(file)) return false
+    const real = realOf(file)
+    if (isBlockedCredentialFile(real)) return false
+    try { JSON.parse(fs.readFileSync(real, 'utf8')); return false } catch { return true }
   })
   for (const file of unique([...broken, ...readMcp({ home: HOME, root }).malformed])) {
     const spec = tilde(file)
@@ -898,13 +904,14 @@ function auditSkillRisks(skills, rows) {
 export function collectAudit({ cwd = process.cwd(), skills: sharedSkills = null, hooks: sharedHooks = null } = {}) {
   const rows = []
   const { abs, repoRoot } = projectRoot(cwd)
-  auditSecrets(repoRoot || abs, rows)
-  const skills = sharedSkills || collectSkills()
+  const root = repoRoot || projectRootOf(abs)
+  auditSecrets(root, rows)
+  const skills = sharedSkills || collectSkills({ cwd })
   auditLeaks(skills, rows)
-  auditConfigs(repoRoot || abs, rows)
-  auditSymlinks(rows)
-  auditDuplicates(rows)
-  auditOrphans(sharedHooks || collectHooks(), rows)
+  auditConfigs(root, rows, cwd)
+  auditSymlinks(rows, cwd)
+  auditDuplicates(rows, cwd)
+  auditOrphans(sharedHooks || collectHooks({ cwd }), rows)
   auditSkillRisks(skills, rows)
   const totals = {
     bad: rows.filter(r => r.severity === 'bad').length,
@@ -1056,11 +1063,11 @@ export function collectDiff({ save = false } = {}) {
 
 // ---- status ----
 export function collectStatus({ cwd = process.cwd() } = {}) {
-  const skills = collectSkills()
-  const hooks = collectHooks()
+  const skills = collectSkills({ cwd })
+  const hooks = collectHooks({ cwd })
   const appRows = hooks.apps
   const worktrees = collectWorktrees({ cwd })
-  const plugins = collectPlugins()
+  const plugins = collectPlugins({ cwd })
   const mcp = collectMcp({ cwd })
   const bloat = collectBloat({ cwd, skills, mcp })
   const audit = collectAudit({ cwd, skills, hooks })

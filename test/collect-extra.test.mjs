@@ -736,3 +736,143 @@ for (const kind of ['directory', 'file']) {
     assert.ok(agents.every(agent => !agent.skills?.includes('linked-skill')))
   })
 }
+
+test('project-scoped Codex hooks, inline TOML hooks, pi and OpenCode add-ons are collected', t => {
+  const fx = configFixture(t, 'project-scope')
+  const canary = 'PROJECT_SCOPE_CANARY_106'
+  fx.write('.codex/hooks.json', { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo global-stop' }] }] } })
+  fx.write('.codex/config.toml', `model = "gpt"\n[[hooks.SessionStart]]\nmatcher = "startup"\n[[hooks.SessionStart.hooks]]\ntype = "command"\ncommand = "echo global-inline --token ${canary}"\n[[hooks.Broken.hooks]]\ncommand = ["not", "a", "string"]\n`)
+  fx.write('projects/app/.codex/hooks.json', { hooks: { Stop: [{ hooks: [{ type: 'command', command: `echo project-stop --token ${canary}` }] }] } })
+  fx.write('projects/app/.codex/config.toml', `[[hooks.PreToolUse]]\nmatcher = "Bash"\n[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "echo project-inline --token ${canary}"\n[[hooks.Stop.hooks]]\ntype = "prompt"\n`)
+  fx.write('projects/app/.pi/skills/pi-project/SKILL.md', skillFile('pi-project'))
+  fx.write('projects/app/.pi/extensions/pi-ext.ts', 'export default function piExt() {}\n')
+  fx.write('projects/app/.opencode/skills/oc-project/SKILL.md', skillFile('oc-project'))
+  fx.write('projects/app/.opencode/plugins/oc-plugin.ts', 'export default function ocPlugin() {}\n')
+  fx.write('.pi/agent/extensions/global-ext.ts', 'export default function globalExt() {}\n')
+  fx.write('.config/opencode/plugins/global-plugin.js', 'export default function globalPlugin() {}\n')
+  const out = fx.run({})
+  assert.ok(!JSON.stringify(out).includes(canary), 'hook command canary leaked')
+  const hooks = out.hooks.rows
+  const find = (agent, file) => hooks.filter(h => h.agent === agent && h.file === file)
+  assert.deepEqual(find('codex', '~/.codex/hooks.json').map(h => h.what), ['Stop: echo global-stop'])
+  assert.deepEqual(find('codex', '~/.codex/config.toml').map(h => h.what), [`SessionStart: echo global-inline --token ${'<REDACTED>'}`])
+  assert.deepEqual(find('codex', '~/projects/app/.codex/hooks.json').map(h => h.what), [`Stop: echo project-stop --token ${'<REDACTED>'}`])
+  assert.deepEqual(find('codex', '~/projects/app/.codex/config.toml').map(h => h.what).sort(), ['PreToolUse: echo project-inline --token <REDACTED>', 'Stop: prompt'])
+  assert.ok(!hooks.some(h => h.what.includes('Broken')))
+  for (const [agent, file] of [['pi', '~/.pi/agent/extensions/global-ext.ts'], ['pi', '~/projects/app/.pi/extensions/pi-ext.ts'], ['opencode', '~/.config/opencode/plugins/global-plugin.js'], ['opencode', '~/projects/app/.opencode/plugins/oc-plugin.ts']]) {
+    assert.equal(find(agent, file).length, 1, `${agent}:${file}`)
+  }
+
+  const skills = out.skills.rows
+  assert.equal(skills.find(r => r.name === 'pi-project')?.path, '~/projects/app/.pi/skills/pi-project')
+  assert.equal(skills.find(r => r.name === 'oc-project')?.path, '~/projects/app/.opencode/skills/oc-project')
+  const hereSkills = out.here.localSkills.map(r => `${r.dir}:${r.name}`)
+  for (const entry of ['.pi/skills:pi-project', '.opencode/skills:oc-project']) assert.ok(hereSkills.includes(entry), entry)
+
+  const pi = out.plugins.rows.find(p => p.agent === 'pi' && p.name === 'pi-ext.ts')
+  assert.deepEqual([pi.scope, pi.path, pi.onDisk], ['project', '~/projects/app/.pi/extensions/pi-ext.ts', true])
+  const oc = out.plugins.rows.find(p => p.agent === 'opencode' && p.name === 'oc-plugin.ts')
+  assert.deepEqual([oc.scope, oc.path, oc.onDisk], ['project', '~/projects/app/.opencode/plugins/oc-plugin.ts', true])
+
+  const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+  const env = { HOME: fx.home, TMPDIR: fx.tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+  const status = spawnSync(process.execPath, [cli, 'status', '--json'], { cwd: fx.repo, env, encoding: 'utf8', timeout: 20000 })
+  assert.equal(status.status, 0, status.stderr)
+  const summary = JSON.parse(status.stdout)
+  assert.equal(summary.rows.find(r => r.area === 'skills').count, out.skills.rows.length)
+  assert.equal(summary.rows.find(r => r.area === 'hooks').count, out.hooks.rows.length)
+  const hookJson = spawnSync(process.execPath, [cli, 'hooks', '--json'], { cwd: fx.repo, env, encoding: 'utf8', timeout: 20000 })
+  assert.equal(hookJson.status, 0, hookJson.stderr)
+  assert.ok(!hookJson.stdout.includes(canary))
+  assert.ok(JSON.parse(hookJson.stdout).some(h => h.agent === 'codex' && h.file === '~/projects/app/.codex/hooks.json'))
+})
+
+test('Codex ancestor .agents/skills from cwd to the repository root are collected', t => {
+  const fx = configFixture(t, 'ancestor-skills')
+  const pkg = path.join(fx.repo, 'packages/pkg')
+  fs.mkdirSync(pkg, { recursive: true })
+  fx.write('.agents/skills/global-home/SKILL.md', skillFile('global-home'))
+  fx.write('projects/.agents/skills/above-root/SKILL.md', skillFile('above-root'))
+  fx.write('projects/app/.agents/skills/root-skill/SKILL.md', skillFile('root-skill'))
+  fx.write('projects/app/packages/.agents/skills/mid-skill/SKILL.md', skillFile('mid-skill'))
+  fx.write('projects/app/packages/pkg/.agents/skills/sub-skill/SKILL.md', skillFile('sub-skill'))
+  fx.write('projects/app/.pi/skills/root-pi/SKILL.md', skillFile('root-pi'))
+  fx.write('projects/app/.opencode/skills/root-oc/SKILL.md', skillFile('root-oc'))
+  const out = fx.run({}, pkg)
+  const names = out.skills.rows.map(r => r.name).sort()
+  assert.deepEqual(names, ['global-home', 'mid-skill', 'root-oc', 'root-pi', 'root-skill', 'sub-skill'].sort())
+  const pathOf = name => out.skills.rows.find(r => r.name === name).path
+  assert.equal(pathOf('root-skill'), '~/projects/app/.agents/skills/root-skill')
+  assert.equal(pathOf('mid-skill'), '~/projects/app/packages/.agents/skills/mid-skill')
+  assert.equal(pathOf('sub-skill'), '~/projects/app/packages/pkg/.agents/skills/sub-skill')
+  assert.equal(pathOf('root-pi'), '~/projects/app/.pi/skills/root-pi')
+  assert.equal(pathOf('root-oc'), '~/projects/app/.opencode/skills/root-oc')
+  assert.ok(!names.includes('above-root'))
+  const hereSkills = out.here.localSkills.map(r => `${r.dir}:${r.name}`)
+  for (const entry of ['.agents/skills:root-skill', 'packages/.agents/skills:mid-skill', 'packages/pkg/.agents/skills:sub-skill', '.pi/skills:root-pi', '.opencode/skills:root-oc']) {
+    assert.ok(hereSkills.includes(entry), entry)
+  }
+})
+
+test('global and project roots overlap at cwd === HOME without double counting', t => {
+  const fx = configFixture(t, 'overlap-home')
+  const canary = 'OVERLAP_CANARY_106'
+  fx.write('.agents/skills/shared/SKILL.md', skillFile('shared'))
+  fx.write('.pi/skills/home-pi/SKILL.md', skillFile('home-pi'))
+  fx.write('.opencode/skills/home-oc/SKILL.md', skillFile('home-oc'))
+  fx.write('.codex/hooks.json', { hooks: { Stop: [{ hooks: [{ type: 'command', command: `echo home-hook --token ${canary}` }] }] } })
+  fx.write('.codex/config.toml', '[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "echo home-inline"\n')
+  fx.write('.pi/extensions/shared-ext.ts', 'export default 1\n')
+  const out = fx.run({ PI_CODING_AGENT_DIR: '~/.pi' }, fx.home)
+  assert.equal(out.skills.rows.filter(r => r.name === 'shared').length, 1)
+  assert.equal(out.skills.rows.filter(r => r.name === 'home-pi').length, 1)
+  assert.equal(out.skills.rows.filter(r => r.name === 'home-oc').length, 1)
+  assert.equal(new Set(out.skills.rows.map(r => r.path)).size, out.skills.rows.length)
+  assert.ok(!JSON.stringify(out).includes(canary))
+  assert.equal(out.hooks.rows.filter(h => h.file === '~/.codex/hooks.json').length, 1)
+  assert.equal(out.hooks.rows.filter(h => h.file === '~/.codex/config.toml').length, 1)
+  assert.equal(out.hooks.rows.filter(h => h.file === '~/.pi/extensions/shared-ext.ts').length, 1)
+  const sharedExt = out.plugins.rows.filter(p => p.agent === 'pi' && p.name === 'shared-ext.ts')
+  assert.equal(sharedExt.length, 1)
+  assert.equal(sharedExt[0].path, '~/.pi/extensions/shared-ext.ts')
+  assert.equal(out.here.localSkills.filter(r => r.name === 'shared').length, 1)
+})
+
+test('project hooks tolerate malformed shapes and credential links without leaking', t => {
+  const fx = configFixture(t, 'project-safe')
+  const canary = 'PROJECT_SAFE_CANARY_106'
+  fx.write('projects/app/.codex/auth.json', JSON.stringify({ apiKey: canary }))
+  fx.write('projects/app/.codex/hooks.json', { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo valid-project' }] }] } })
+  fx.write('projects/app/.codex/config.toml', '[[hooks.Stop.hooks]]\ntype = "command"\ncommand = ["bad"]\n[[hooks.Stop.hooks]]\ntype = "command"\n')
+  let out = fx.run({})
+  assert.deepEqual(out.hooks.rows.filter(h => h.file === '~/projects/app/.codex/hooks.json').map(h => h.what), ['Stop: echo valid-project'])
+  assert.deepEqual(out.hooks.rows.filter(h => h.file === '~/projects/app/.codex/config.toml').map(h => h.what), ['Stop: command'])
+  for (const shape of ['null', '[]', '"text"', '{"hooks": null}', '{"hooks": {"Stop": [null, {"hooks": [{"command": {"toString": 1}}, {"type": 1}]}]}}', '{ bad']) {
+    fx.write('projects/app/.codex/hooks.json', shape)
+    out = fx.run({})
+    assert.deepEqual(out.hooks.rows.filter(h => h.file === '~/projects/app/.codex/hooks.json'), [], shape)
+  }
+
+  const hooksFile = path.join(fx.repo, '.codex/hooks.json')
+  fs.rmSync(hooksFile, { force: true })
+  fs.symlinkSync('auth.json', hooksFile)
+  fs.mkdirSync(path.join(fx.repo, '.pi/skills/leak'), { recursive: true })
+  fs.symlinkSync('../../../.codex/auth.json', path.join(fx.repo, '.pi/skills/leak/SKILL.md'))
+  fs.mkdirSync(path.join(fx.repo, '.pi/extensions'), { recursive: true })
+  fs.symlinkSync('../../.codex/auth.json', path.join(fx.repo, '.pi/extensions/leak.json'))
+  out = fx.run({})
+  assert.ok(!JSON.stringify(out).includes(canary))
+  assert.deepEqual(out.hooks.rows.filter(h => h.file === '~/projects/app/.codex/hooks.json'), [])
+  assert.ok(!out.hooks.rows.some(h => h.file.endsWith('/leak.json')))
+  assert.ok(!out.skills.rows.some(r => r.name === 'leak'))
+  assert.ok(!out.here.localSkills.some(r => r.name === 'leak'))
+  assert.ok(!out.plugins.rows.some(p => p.name === 'leak.json'))
+
+  const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+  const status = spawnSync(process.execPath, [cli, 'status', '--json'], {
+    cwd: fx.repo, env: { HOME: fx.home, TMPDIR: fx.tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1' }, encoding: 'utf8', timeout: 20000,
+  })
+  assert.equal(status.error, undefined, String(status.error))
+  assert.equal(status.status, 0, status.stderr)
+  assert.ok(!(status.stdout + status.stderr).includes(canary))
+})
