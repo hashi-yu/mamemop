@@ -123,3 +123,15 @@ for (const args of [['skills', '--json'], ['status', '--json'], ['json']]) {
     if (args[0] === 'json') assert.deepEqual(result.agents.find(a => a.id === 'claude-code').skills, ['normal'])
   })
 }
+
+
+test('skills reports zero usage instead of NaN when no skills are installed', t => {
+  const home = fs.mkdtempSync(`${os.tmpdir()}/mamemop-empty-skills-`)
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const env = { HOME: home, USERPROFILE: home, TMPDIR: home, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+  const { status, stdout, stderr } = spawnSync(process.execPath, [CLI, 'skills', '--no-color'], { cwd: home, env, encoding: 'utf8' })
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /skills\s+0 total/)
+  assert.match(stdout, /0%/)
+  assert.doesNotMatch(stdout, /NaN/)
+})
