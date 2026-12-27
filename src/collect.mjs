@@ -9,6 +9,8 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { codexProjects, parseTomlSections, tomlBool, tomlGet } from './mcp.mjs'
 import { isBlockedCredentialFile, redactInline } from './redact.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
+import { claudeLayers, dirsBetween, hasRelativeSkillRule, skillPlaces, skillRoots, skillStates } from './skill-state.mjs'
+import { codexCommand, codexListSync } from './codex-app.mjs'
 
 const HOME = os.homedir()
 const HOME_REAL = (() => { try { return fs.realpathSync(HOME) } catch { return HOME } })()
@@ -80,17 +82,6 @@ export function projectTest(cwd, project) {
 export function projectRootOf(cwd = process.cwd()) {
   const abs = path.resolve(cwd)
   return findProject(abs).root
-}
-const dirsBetween = (cwd, root) => {
-  const dirs = []
-  let dir = path.resolve(cwd)
-  const top = path.resolve(root)
-  for (;;) {
-    dirs.push(dir)
-    if (dir === top || path.dirname(dir) === dir) break
-    dir = path.dirname(dir)
-  }
-  return dirs.reverse()
 }
 /** Skill folders documented for project scopes: Codex ancestor .agents/skills, pi .pi/skills, OpenCode .opencode/skills. */
 export function projectSkillDirs(cwd = process.cwd()) {
@@ -407,12 +398,23 @@ export function codexDisabled(sections) {
   }
 }
 
-function skillIndex(disabledRows, cwd = process.cwd()) {
+/** What codexState() needs to know about Codex. answer: what Codex said, or null. null when neither Codex nor its settings are here. */
+export function codexFacts(answer = null) {
+  const file = path.join(codexHome(HOME), 'config.toml'), text = readTextSafe(file)
+  if (text == null && !codexCommand()) return null
+  const disabled = /skills/.test(text ?? '') && codexDisabled(parseTomlSections(text)), nameOf = real => frontmatter(path.join(real, 'SKILL.md'))?.name || path.basename(real)
+  return { config: tilde(file), relative: hasRelativeSkillRule(text ?? ''), isOff: real => !!disabled && disabled(nameOf(real), real), answer }
+}
+/** Claude Code's settings files for `cwd`, with their paths as they are shown. */
+export const claudeFacts = where => claudeLayers(where).map(layer => ({ ...layer, file: tilde(layer.file) }))
+
+// moreDirs: folders to read as well. What is found only there goes into moreRows too.
+function skillIndex(disabledRows, cwd = process.cwd(), moreDirs = [], moreRows = new Set()) {
   const disabledConfig = readTextSafe(path.join(codexHome(HOME), 'config.toml'))
   const disabled = disabledRows && codexDisabled(parseTomlSections(disabledConfig ?? ''))
   const lock = readJson(home('.agents/.skill-lock.json')).skills || {}
   const shipped = shippedIndex()
-  const dirs = skillDirs(cwd)
+  const dirs = dedupeDirs([...skillDirs(cwd), ...moreDirs.map(d => ({ ...d, more: true }))])
   const sourceOf = (name, real) => {
     if (lock[name]) return { kind: 'skills-cli', ref: redactInline(lock[name].source), record: '~/.agents/.skill-lock.json', installedAt: (lock[name].installedAt || '').slice(0, 10) }
     const origin = detectSkillOrigin(real)
@@ -436,6 +438,7 @@ function skillIndex(disabledRows, cwd = process.cwd()) {
       let created = ''
       try { created = day(fs.statSync(real).birthtimeMs) } catch {}
       byRealPath.set(real, { name, path: tilde(real), source: sourceOf(name, real), created, mode: userOnly ? 'user' : 'auto', links: [] })
+      if (d.more) moreRows.add(byRealPath.get(real))
     }
     if (disabled && (d.shared || d.codex)) {
       const row = byRealPath.get(real)
@@ -564,9 +567,12 @@ function agentsLoaded(ask) {
 
 const baseName = name => name.split(':').pop() // plugin skills are listed as plugin:skill
 
-export function collectSkills({ ask = false, cwd = process.cwd() } = {}) {
+/** state: also say whether each skill is on or off in Claude Code and Codex. This starts Codex once, on a copy of its settings, and lists every folder those two read. */
+export function collectSkills({ ask = false, cwd = process.cwd(), state = false } = {}) {
+  const where = { home: HOME, cwd: path.resolve(cwd), project: findProject(path.resolve(cwd)) }
   const agents = agentsLoaded(ask), codex = agents.find(a => a.id === 'codex')
-  const disabled = new Set(), index = skillIndex(codex.skills && disabled, cwd), counts = usage()
+  const disabled = new Set(), projectRows = new Set(), counts = usage()
+  const index = skillIndex(codex.skills && disabled, cwd, state ? skillRoots(where).map(r => ({ path: r.dir, codex: r.agent === 'codex' })) : [], projectRows)
   if (disabled.size) {
     const on = new Set(index.filter(s => !disabled.has(s)).map(s => s.name))
     const off = new Set([...disabled].map(s => s.name))
@@ -574,11 +580,12 @@ export function collectSkills({ ask = false, cwd = process.cwd() } = {}) {
   }
   const rows = index.map(s => {
     const loaded = {}
-    for (const a of agents) loaded[a.id] = a.skills ? a.skills.map(baseName).includes(s.name) : null
+    for (const a of agents) loaded[a.id] = a.skills && !projectRows.has(s) ? a.skills.map(baseName).includes(s.name) : null // agents were asked outside of this project
     if (disabled.has(s)) loaded.codex = false
     return { ...s, uses: counts && (counts[s.name] || 0), loaded }
   })
-  const names = new Set(rows.map(r => r.name)), userOnly = new Set(rows.filter(r => r.mode === 'user').map(r => r.name))
+  const listed = rows.filter((_, i) => !projectRows.has(index[i]))
+  const names = new Set(listed.map(r => r.name)), userOnly = new Set(rows.filter(r => r.mode === 'user').map(r => r.name))
   for (const a of agents) {
     if (!a.skills) continue
     const loaded = new Set(a.skills.map(baseName))
@@ -587,11 +594,24 @@ export function collectSkills({ ask = false, cwd = process.cwd() } = {}) {
     a.missing = [...names].filter(n => !userOnly.has(n) && !loaded.has(n)) // auto skills the agent does not load
     a.external = [...loaded].filter(n => !names.has(n)).length // loaded from somewhere other than the skill dirs
   }
-  return { rows, agents, usageKnown: counts !== null }
+  const out = { rows, agents, usageKnown: counts !== null }
+  return state ? { ...out, ...addStates(rows, where) } : out
+}
+
+/** Adds `state` to each row: { 'claude-code', codex }, null where the agent does not have the skill. Gives what the reader should know about the sources. */
+function addStates(rows, where) {
+  const places = skillPlaces(where), layers = claudeFacts(where), inCodex = places.some(p => p.agent === 'codex')
+  let codex = codexFacts()
+  if (codex && inCodex && !codex.relative) codex = { ...codex, answer: codexListSync({ cwd: where.cwd }) }
+  const byReal = new Map()
+  for (const p of places) byReal.set(tilde(p.real), [...(byReal.get(tilde(p.real)) || []), p])
+  for (const row of rows) row.state = skillStates(byReal.get(row.path) || [], layers, codex)
+  const unconfirmed = !codex || !inCodex ? null : codex.relative ? `a skill rule in ${codex.config} has a relative path` : codex.answer.reason
+  return { ignoredSettings: layers.filter(l => l.status === 'ignored').map(({ file, why }) => ({ file, why })), codexUnconfirmed: unconfirmed }
 }
 
 export function collectSkill(name, { cwd = process.cwd() } = {}) {
-  const { rows } = collectSkills({ cwd })
+  const { rows } = collectSkills({ cwd, state: true })
   const row = rows.find(r => r.name === name)
   if (!row) return { row: null, similar: rows.filter(r => r.name.includes(name)).map(r => r.name).slice(0, 8) }
   return { row: { ...row, size: dirSize(row.path.replace('~', HOME)) } }

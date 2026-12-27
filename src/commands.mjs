@@ -48,15 +48,21 @@ const loadedGlyph = (row, id) => {
 const linkAgents = row => row.links.map(l => linkDirAgent(path.dirname(l))).join(',') || dim('-')
 const leaks = row => row.mode === 'user' && Object.values(row.loaded).includes(true)
 
+const STATE_AGENTS = AGENTS.filter(a => ['claude-code', 'codex'].includes(a.id))
+const stateWord = s => !s ? dim('-') : s.value === 'on' ? green('on') : s.value === 'unknown' ? dim('?') : yellow(s.value)
+const stateLine = (a, s) => `${a.id} ${stateWord(s)}${s.by ? dim(`  set by ${s.by}`) : ''}${s.reason ? dim(`  (${s.reason})`) : ''}`
+
 const skills = {
   summary: 'where skills live, where they came from, which agent loads them',
   flags: { ask: 'launch each agent once and ask what it loads (costs tokens)' },
-  collect: opts => collectSkills({ ask: !!opts.ask }),
+  collect: opts => collectSkills({ ask: !!opts.ask, state: true }),
+  notes: ['Says which skills are on in Claude Code and Codex. Codex is asked once, on a temporary copy of its settings, so nothing of yours changes. Skills that come with Codex or its plugins are not listed.'],
   columns: [
     { head: 'NAME', get: r => r.name },
     { head: 'SOURCE', get: r => sourceLabel(r.source) },
     { head: 'MODE', get: r => r.mode },
     { head: 'LINKS', get: linkAgents },
+    ...STATE_AGENTS.map(a => ({ head: `${a.abbr} SET`, get: r => stateWord(r.state[a.id]) })),
     { head: 'USES', get: r => r.uses ?? dim('-'), right: true },
     ...AGENTS.map(a => ({ head: a.abbr, get: r => loadedGlyph(r, a.id) })),
     { head: 'CREATED', get: r => r.created },
@@ -80,7 +86,7 @@ const skills = {
     links: (a, b) => b.links.length - a.links.length,
   },
   defaultSort: 'name',
-  dashboard({ rows, agents, usageKnown }) {
+  dashboard({ rows, agents, usageKnown, ignoredSettings, codexUnconfirmed }) {
     const total = rows.length, unused = rows.filter(r => r.uses === 0).length
     title('skills', `${total} total`)
     heading('STORES')
@@ -97,6 +103,12 @@ const skills = {
       stat('used', total - unused, `${bar((total - unused) / total)} ${Math.round((total - unused) / total * 100)}%`)
       stat('not used', unused)
     } else usageUnknown()
+    heading('ON AND OFF', 'what each agent does with the skills it has')
+    for (const a of STATE_AGENTS) {
+      const own = rows.filter(r => r.state[a.id]), n = value => own.filter(r => r.state[a.id].value === value).length
+      const off = n('off'), unknown = n('unknown')
+      stat(a.id, own.length - off - unknown, `on   ${off} off${unknown ? `   ${unknown} unknown` : ''}`)
+    }
     heading('VISIBILITY', 'what each agent actually loads')
     const num = (n, paint) => n ? paint(n) : dim(0), answered = a => a.skills !== null
     grid([
@@ -109,6 +121,8 @@ const skills = {
     ], agents)
     const seen = agents.filter(a => a.skills !== null)
     findings([
+      ...ignoredSettings.map(f => ['warn', `Claude Code does not use ${f.file}: ${f.why}`]),
+      ...(codexUnconfirmed ? [['warn', `on and off in Codex come from its settings file, not from Codex: ${codexUnconfirmed}`]] : []),
       ...seen.filter(a => a.leaked).map(a => ['bad', `${a.id} loads ${a.leaked} user-only skills into the model`, 'mamemop skills --leak']),
       ...seen.filter(a => a.missing.length).map(a => ['warn', `${a.id} cannot see ${a.missing.length}: ${a.missing.join(', ')}`]),
       ...agents.filter(a => a.how === 'failed').map(a => ['warn', `${a.id} gave no skill list: ${a.reason}`]),
@@ -128,6 +142,7 @@ function skillView(row) {
     ['real', `${row.path}  ${dim(row.created)}`],
     ...row.links.map(l => ['link', l]),
     ['model', AGENTS.map(a => `${a.abbr} ${loadedGlyph(row, a.id)}`).join('   ')],
+    ...STATE_AGENTS.filter(a => row.state[a.id]).map(a => ['state', stateLine(a, row.state[a.id])]),
     ['impact', `removing the real dir breaks ${plural(row.links.length, 'link')}; gone from every agent`],
   ], leakedTo.length ? [`${red('✖')} loaded into the model by ${leakedTo.join(', ')} despite user-only`] : [])
 }
@@ -1042,7 +1057,8 @@ export const COMMANDS = {
       'If yours has 24-bit color and mamemop does not see it, start it with COLORTERM=truecolor mamemop.',
       '↑ ↓ move, → or Enter goes to the next column or opens, ← goes back, Tab and Shift+Tab switch agents, p shows this project or all of this Mac, / searches, q quits.',
       'Read-only until you confirm a change. f previews a fix, Enter or y applies it (Esc cancels), u undoes the last change.',
-      'r refreshes and asks Codex what it loads; Codex is never started otherwise.',
+      'After the first screen, Codex is asked once in the background which skills are on, on a temporary copy of its settings, so nothing of yours changes.',
+      'r refreshes, asks that again, and also asks Codex what it loads. Only r runs Codex on its own folder.',
       't switches the theme and saves its name in ~/.config/mamemop/theme, or in $XDG_CONFIG_HOME/mamemop/theme when XDG_CONFIG_HOME is an absolute path.',
       `Themes: ${THEMES.join(', ')}. The names of earlier themes, such as bean or berry, give green.`,
       'The theme comes from --theme, then MAMEMOP_THEME, then the saved one, then green.',

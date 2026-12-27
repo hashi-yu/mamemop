@@ -1824,15 +1824,23 @@ function codexProbeHome(t) {
   return { ...h, stub, run, cache: 'tmp/mamemop-cache/codex-native.json' }
 }
 
-test('default skills and json never wait for Codex, even with MCP configured', t => {
+test('json never waits for Codex, and skills asks it once on a copy of its settings, even with MCP configured', t => {
   const h = codexProbeHome(t)
-  h.stub('exec /bin/sleep 1')
-  for (const cmd of ['skills', 'json']) {
-    const start = performance.now()
-    h.run(cmd)
-    assert.equal(h.read('calls'), '')
-    assert.ok(performance.now() - start < 500, cmd)
-  }
+  h.put('.codex/config.toml', `[mcp_servers.demo]\ncommand = "/usr/bin/touch"\nargs = ["${h.at('mcp-started')}"]\n`)
+  h.stub('echo "$CODEX_HOME" >> "$HOME/codex-homes"\nexec /bin/sleep 1')
+  const start = performance.now()
+  h.run('json')
+  assert.equal(h.read('calls'), '')
+  assert.ok(performance.now() - start < 500, 'json')
+  h.run('skills')
+  const calls = h.read('calls').trim().split('\n'), copy = h.read('codex-homes').trim()
+  assert.equal(calls.length, 1)
+  assert.match(calls[0], /^app-server --disable plugins /)
+  assert.match(path.basename(copy), /^mamemop-codex-/)
+  assert.equal(path.dirname(copy), fs.realpathSync(h.at('tmp')))
+  assert.equal(fs.existsSync(copy), false)
+  assert.equal(fs.existsSync(h.at('mcp-started')), false)
+  h.stub('exit 1')
   h.put(h.cache, JSON.stringify({ skills: ['demo'] }))
   const loaded = () => JSON.parse(h.run('skills', '--json')).find(s => s.name === 'demo').loaded.codex
   assert.equal(loaded(), true)
@@ -1840,7 +1848,7 @@ test('default skills and json never wait for Codex, even with MCP configured', t
   assert.equal(loaded(), false)
   fs.utimesSync(h.at(h.cache), 0, 0)
   assert.equal(loaded(), null)
-  assert.equal(h.read('calls'), '')
+  assert.doesNotMatch(h.read('calls'), /debug/)
 })
 
 test('Codex refresh runs once per process and only caches skill names from a successful answer', t => {
