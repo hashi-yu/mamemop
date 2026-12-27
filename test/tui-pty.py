@@ -1037,10 +1037,12 @@ def terminal_replies(cols, rows):
             while b'\x1b[6n' not in a.raw and time.perf_counter() < end:
                 a.pump(0.005)
             for i, piece in enumerate(pieces):
-                if i:
-                    time.sleep(gap)
+                end = time.perf_counter() + (gap if i else 0)
+                while time.perf_counter() < end:  # reads on, so that the first frame is timed when it is there
+                    a.pump(0.002)
                 os.write(a.m, piece)
-            a.wait(lambda: a.st['ready'] and (a.st['background'], a.st['images']) == want, 5, name)
+            wide = 1 if pieces else 2  # CURSOR_REPLY says 1, and it is in every session with an answer
+            a.wait(lambda: a.st['ready'] and (a.st['background'], a.st['images'], a.st['ambiguous']) == (*want, wide), 5, name)
             a.scr = {n: sc for n, sc in a.scr.items() if sc.amb == a.st['ambiguous']}; a.P = next(iter(a.scr.values())); a.check_frame()
             st = a.st
             ok(f'{name}: {want[0]}, and nothing was taken for a key', (st['page'], st['mode'], st['index'], st['typing'], st['scope'], st['theme']) == ('all:', 'two', 0, False, 'global', 'bean'), st)
@@ -1067,8 +1069,7 @@ def terminal_replies(cols, rows):
     ok('MAMEMOP_BACKGROUND asks for no colour', ASK_BACKGROUND not in a.raw)
     a = session('in tmux', [LIGHT_REPLY + CURSOR_REPLY], ('light', False), env={'TMUX': 'x'})
     ok('tmux is not asked about images', ASK_IMAGES not in a.raw)
-    slow = statistics.median(first)
-    ok(f'first frame: median {slow:.0f} ms, at most {max(first):.0f} ms (under 500)', slow < 500)
+    ok(f'first frame: median {statistics.median(first):.0f} ms, at most {max(first):.0f} ms (median under 500)', statistics.median(first) < 500)
 
     with App(cols, rows) as a:  # late, and between keys
         a.ready().key(b'/').type('ab')
