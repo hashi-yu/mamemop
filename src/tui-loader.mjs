@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter, usageCacheName } from './collect.mjs'
+import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter, usageCacheName, readText } from './collect.mjs'
 import { collectBloat, plaintextKeys } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
 import { readOverview } from './capabilities.mjs'
@@ -25,11 +25,10 @@ const exists = p => { try { return fs.existsSync(p) } catch { return false } }
 const statSafe = p => { try { return fs.statSync(p) } catch { return null } }
 const lstatSafe = p => { try { return fs.lstatSync(p) } catch { return null } }
 const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store').sort() } catch { return [] } }
-const readText = file => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 // A settings file can hold anything under any key. What does not have the expected shape counts as not there.
 const entriesOf = v => isObject(v) ? Object.entries(v) : [], listOf = v => Array.isArray(v) ? v.filter(isObject) : [], textOf = v => typeof v === 'string' ? v : ''
-const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
+const readJson = file => { try { return JSON.parse(readText(file)) } catch { return null } }
 
 const claudeDir = () => claudeConfigDir(HOME)
 const codexDir = () => codexHome(HOME)

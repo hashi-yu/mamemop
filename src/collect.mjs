@@ -27,7 +27,13 @@ const exists = p => fs.existsSync(p)
 // ---- the project a command was started in (file reads only) ----
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
 const canonicalPath = p => { try { return fs.realpathSync(p) } catch { return path.resolve(String(p)) } }
-const readText = file => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
+// Follow links, but never open a named pipe while waiting for a writer.
+export function readText(file) {
+  try {
+    const stat = typeof file === 'number' ? fs.fstatSync(file) : fs.statSync(file)
+    return stat.isFile() ? fs.readFileSync(file, 'utf8') : ''
+  } catch { return '' }
+}
 const readTextSafe = file => {
   if (isBlockedCredentialFile(file)) return null
   let real
@@ -122,7 +128,7 @@ const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_St
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 function readJson(file, fallback = {}) {
   try {
-    const value = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const value = JSON.parse(readText(file))
     return isRecord(value) ? value : {}
   } catch { return fallback }
 }
@@ -289,13 +295,10 @@ function gitOriginOf(dir) {
   if (!gitDir) return null
   let cfgFile = path.join(gitDir, 'config')
   if (!exists(cfgFile)) { // a linked worktree keeps its config in the common dir
-    try {
-      const common = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()
-      if (common) cfgFile = path.join(path.resolve(gitDir, common), 'config')
-    } catch {}
+    const common = readText(path.join(gitDir, 'commondir')).trim()
+    if (common) cfgFile = path.join(path.resolve(gitDir, common), 'config')
   }
-  let text = ''
-  try { text = fs.readFileSync(cfgFile, 'utf8') } catch { return null }
+  const text = readText(cfgFile)
   const section = /\[remote\s+"origin"\]([\s\S]*?)(?=\r?\n\s*\[|$)/.exec(text)
   const url = section && /^\s*url\s*=\s*(.+?)\s*$/m.exec(section[1])
   if (!url) return null

@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, repoRoots, findProject, projectTest, skillFrontmatter, collectSkillDirs, projectSkillDirs, projectPluginDirs, projectRootOf, projectCodexDirs } from './collect.mjs'
+import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, repoRoots, findProject, projectTest, skillFrontmatter, collectSkillDirs, projectSkillDirs, projectPluginDirs, projectRootOf, projectCodexDirs, readText } from './collect.mjs'
 import { isBlockedCredentialFile } from './redact.mjs'
 import { readMcp, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
@@ -23,7 +23,6 @@ const isFile = p => { const st = statSafe(p); return !!st && st.isFile() }
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store').sort() } catch { return [] } }
-const readText = file => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
 const readTextSafe = file => {
   if (isBlockedCredentialFile(file)) return null
   let real
@@ -34,7 +33,7 @@ const readTextSafe = file => {
     return fs.readFileSync(real, 'utf8')
   } catch { return null }
 }
-const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
+const readJson = file => { try { return JSON.parse(readText(file)) } catch { return null } }
 const unique = values => [...new Set(values)]
 const preview = (values, max = 8) => values.length <= max ? values.join(', ') : `${values.slice(0, max).join(', ')}, +${values.length - max} more`
 
