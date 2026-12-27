@@ -1,5 +1,6 @@
 // Compares mamemop with the real Claude Code and the real Codex. Not part of `npm test`: it needs both on PATH, and macOS.
 //   node test/live/skills.mjs --case state [--only <shape>]    what is on and off, against the lists of the agents
+//   node test/live/skills.mjs --case toggle [--only <shape>]   turning a skill on or off, against the lists of the agents before, after and once undone
 //   node test/live/skills.mjs --case write [--only <shape>]    Codex edits config.toml for a change, and the undo gives every byte and attribute back
 //   node test/live/skills.mjs --case fuzz                      random orders: 2000 with Claude Code, 400 with both
 //   node test/live/skills.mjs --case full                      a full disk, on a disk image that is made and detached again
@@ -21,7 +22,7 @@ const REAL_HOME = os.homedir()
 const arg = name => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1] }
 if (process.platform !== 'darwin') { console.log('skipped: this needs the macOS sandbox'); process.exit(0) }
 const CASE = arg('--case')
-if (!['state', 'write', 'fuzz', 'full', 'race'].includes(CASE)) { console.error('usage: node test/live/skills.mjs --case state|write|fuzz|full|race [--only <shape>]'); process.exit(2) }
+if (!['state', 'toggle', 'write', 'fuzz', 'full', 'race'].includes(CASE)) { console.error('usage: node test/live/skills.mjs --case state|toggle|write|fuzz|full|race [--only <shape>]'); process.exit(2) }
 
 const LAB = fs.realpathSync(fs.mkdtempSync('/private/tmp/mm-live.'))
 const PROFILE = path.join(LAB, 'sandbox.sb')
@@ -224,6 +225,7 @@ async function check(l, cwd, bad, { env = {}, codex = true, unknown: mayBeUnknow
   }
   for (const n of claude) if (fs.existsSync(path.join(l.home, '.claude/skills', n)) && !env.CLAUDE_CONFIG_DIR && !seen.has(n)) bad(`Claude Code lists ${n}, mamemop does not`)
   for (const md of truth.keys()) if (!seen.has(md)) bad(`Codex lists ${path.relative(l.root, md)}, mamemop does not`)
+  return { claude, codex: truth }
 }
 
 // ---- writing: the engine of mamemop, in the sandbox, with a disposable HOME ----
@@ -284,6 +286,100 @@ async function writes(l, bad, name) {
   if (!back.ok) return bad(`undo: ${back.why}`)
   unchanged(); if (leftovers(l.home, l.tmp).length) bad(`left behind: ${leftovers(l.home, l.tmp)}`)
   if ((await codexSkills(l, l.repo)).get(md) !== before.get(md)) bad('Codex says something else after the undo')
+}
+
+// ---- turning skills on and off: planned, applied and undone by mamemop, and looked at by the agents each time ----
+const PLAN = JSON.stringify(new URL('../../src/skill-plan.mjs', import.meta.url).href)
+const TOGGLE = `const C = await import(${ENGINE}), { planSkill } = await import(${PLAN}), [request, cwd] = process.argv.slice(1).map(x => JSON.parse(x)), where = { cwd }
+  const plan = planSkill(request, where), again = known => { const p = planSkill(request, { ...where, known }); return p.ok ? p : null }
+  const r = plan.ok ? C.applyChanges(() => again(plan.codex), { expect: plan.seen }) : null
+  console.log(JSON.stringify({ plan, r: r && { ok: r.ok, why: r.why, moved: r.moved, id: r.id } }))`
+const LATER = l => ({ [l.user]: ['"mine": 1', '"mine": 2'], [l.local]: ['"mine": 1', '"mine": 2'], [configOf(l)]: ['# mine', '# mine too'] })
+// name: { set: what is set up, as in SHAPES, folder, scope, who, action, no: why it has to be refused, note: a note it has to have }
+const TOGGLED = {}
+for (const [scope, folder] of [['user', 'alpha'], ['repo', 'rskill']]) for (const who of ['both', 'claude-code', 'codex']) for (const action of ['off', 'on']) {
+  TOGGLED[`${scope}-${who}-${action}`] = { folder, scope, who, action, set(l) {
+    if (action === 'off') return
+    settings(scope === 'user' ? l.user : l.local, { [folder]: 'off', beta: 'name-only' })
+    l.rule(`path = "${scope === 'user' ? l.md('alpha') : path.join(l.repo, '.agents/skills/rskill/SKILL.md')}"`)
+  } }
+}
+Object.assign(TOGGLED, {
+  later: { later: true, set: l => { write(l.user, '{\n  "mine": 1\n}\n') } },
+  'later-on': { later: true, action: 'on', set: l => { write(l.user, '{\n  "mine": 1,\n  "skillOverrides": {\n    "alpha": "off"\n  }\n}\n'); l.rule(`path = "${l.md('alpha')}"`) } },
+  'later-repo': { later: true, folder: 'rskill', scope: 'repo', set: l => { write(l.local, '{\n  "mine": 1\n}\n') } },
+  'wt-main-off': { folder: 'rskill', scope: 'repo', note: 'all-worktrees', set: l => { l.worktree() } },
+  'wt-on': { folder: 'rskill', scope: 'repo', who: 'claude-code', action: 'on', no: /is stronger, and has this skill off/, set: SHAPES['wt-on'] },
+  'wt-off': { folder: 'rskill', scope: 'repo', who: 'claude-code', no: /is stronger, and has this skill on/, set: SHAPES['wt-off'] },
+  'wt-own': { folder: 'rskill', scope: 'repo', note: 'this-worktree', set: l => ({ cwd: l.worktree() }) },
+  'wt-sub': { folder: 'rskill', scope: 'repo', who: 'claude-code', no: /does not count here/, set: l => ({ cwd: sub(l.worktree()) }) },
+  'sub-local': { folder: 'rskill', scope: 'repo', who: 'claude-code', set: l => ({ cwd: sub(l.repo) }) },
+  'shared-on-vs-user-off': { who: 'claude-code', no: /is stronger, and has this skill on/, set: l => settings(l.shared, { alpha: 'on' }) },
+  'shared-off': { folder: 'rskill', scope: 'repo', who: 'claude-code', action: 'on', set: l => settings(l.shared, { rskill: 'off' }) },
+  'link-off': { folder: 'skill-l', set: l => { skill(path.join(l.home, 'dot/linked'), 'skill-l'); for (const d of ['.agents', '.claude']) link(path.join(l.home, 'dot/linked'), path.join(l.home, d, 'skills/skill-l')) } },
+  'link-on': { folder: 'skill-l', who: 'codex', action: 'on', set: SHAPES['link-on'] },
+  linkoff: { folder: 'x-l', who: 'codex', set: l => { skill(path.join(l.home, 'dot/x-l')); link(path.join(l.home, 'dot/x-l'), path.join(l.home, '.agents/skills/x-l')) } },
+  'literal-on': { who: 'codex', action: 'on', set: SHAPES['literal-on'] },
+  'link-spelled-elsewhere': { who: 'codex', action: 'on', set: SHAPES['link-spelled-elsewhere'] },
+  'name-rule-on': { who: 'codex', action: 'on', no: /by hand/, set: SHAPES['name-rule-on'] },
+  'tilde-on': { who: 'codex', action: 'on', no: /by hand/, set: SHAPES['tilde-on'] },
+  'two-spellings-on': { who: 'codex', action: 'on', no: /by hand/, set: l => { l.rule(`path = "${l.md('alpha')}"`); l.rule('path = "~/.agents/skills/alpha/SKILL.md"') } },
+  'inline-loses': { who: 'codex', no: /Codex would/, set: SHAPES['inline-rule'] },
+  comment: { who: 'codex', action: 'on', note: 'comment-lost', set: l => { fs.appendFileSync(configOf(l), '\n# why I turned this off'); l.rule(`path = "${l.md('alpha')}"`) } },
+  'crlf-bom': { set: l => { reshape(l, s => '\uFEFF' + s.replace(/\n/g, '\r\n')); write(l.user, '\uFEFF{\r\n  "model": "sonnet"\r\n}\r\n') } },
+  empty: { who: 'claude-code', set: SHAPES.empty },
+  backslash: { folder: 'x-back\\slash', who: 'codex', set: l => skill(path.join(l.home, '.agents/skills/x-back\\slash')) },
+  'codex-skills-dir': { folder: 'cxonly', who: 'codex', set: () => {} },
+  'codexcopy-off': { who: 'codex', set: l => skill(path.join(l.home, '.codex/skills/alpha')) },
+  'claude-config-dir': { folder: 'elsewhere', who: 'claude-code', set: SHAPES['claude-config-dir'] },
+  'codex-home': { folder: 'moved', who: 'codex', set: SHAPES['codex-home'] },
+  'codex-shim': { folder: 'alpha', who: 'codex', set: SHAPES['codex-shim'] },
+  'no-codex': { set: SHAPES['no-codex'] },
+  'invalid-value': { folder: 'solo', who: 'claude-code', no: /value for "alpha"/, set: SHAPES['invalid-value'] },
+  null: { who: 'claude-code', no: /not an object/, set: SHAPES.null },
+  proto: { folder: '__proto__', who: 'claude-code', no: /cannot hold this folder name/, set: l => skill(path.join(l.home, '.claude/skills/__proto__')) },
+  case: { folder: 'x-gamma', note: 'not-there', set: l => { skill(path.join(l.home, '.claude/skills/x-Gamma')); skill(path.join(l.home, '.agents/skills/x-gamma')) } },
+  'nameonly-on': { who: 'claude-code', action: 'on', no: /on already/, set: SHAPES['nameonly-on'] },
+  'nameonly-off': { who: 'claude-code', note: 'value-lost', set: SHAPES['nameonly-on'] },
+  'command-twin': { who: 'claude-code', note: 'command', set: l => write(path.join(l.home, '.claude/commands/alpha.md'), 'FROM-COMMAND\n') },
+  profile: { who: 'codex', note: 'profile', set: l => write(path.join(l.home, '.codex/work.config.toml'), '[[skills.config]]\nname = "alpha"\nenabled = true\n') },
+  'same-name': { folder: 'solo', scope: 'repo', who: 'claude-code', note: 'same-name', set: l => skill(path.join(l.repo, '.claude/skills/solo')) },
+})
+async function toggles(l, bad, name) {
+  const { set, folder = 'alpha', scope = 'user', who = 'both', action = 'off', no, note, later } = TOGGLED[name], more = set(l) || {}, cwd = [more.cwd || l.repo].flat()[0], env = more.env || {}, hasCodex = more.codex !== false
+  const claudeDir = env.CLAUDE_CONFIG_DIR || path.join(l.home, '.claude'), codexDir = env.CODEX_HOME || path.join(l.home, '.codex')
+  const files = [path.join(claudeDir, 'settings.json'), path.join(codexDir, 'config.toml'), l.shared, l.local, path.join(l.root, 'wt/.claude/settings.local.json')], there = files.filter(fs.existsSync)
+  for (const f of there) { fs.chmodSync(f, 0o640); sh('/usr/bin/xattr', '-w', 'com.example.tag', 'red', f); sh('/bin/chmod', '+a', 'everyone allow read', f) }
+  const all = () => files.map(f => fs.existsSync(f) ? everything(f) : null), was = all(), look = when => check(l, cwd, text => bad(`${when}: ${text}`), { env, codex: hasCodex }), before = await look('before')
+  const { out, err } = await run(l, cwd, env, 'node', '--input-type=module', '-e', TOGGLE, JSON.stringify({ action, scope, who, folder }), JSON.stringify(cwd))
+  if (!out) return bad(`crashed: ${err.slice(0, 500)}`)
+  const { plan, r } = JSON.parse(out), clean = () => { const left = leftovers(l.home, l.tmp, l.repo); if (left.length) bad(`left behind: ${left}`) }
+  if (no) {
+    if (plan.ok || !no.test(plan.why)) bad(plan.ok ? 'was not refused' : `refused for another reason: ${plan.why}`)
+    assert.deepEqual(all(), was); clean()
+    return `refused: ${plan.why?.replaceAll(l.root, '')}`
+  }
+  if (!r?.ok) return bad(`${plan.why || r?.why || 'moved'}`)
+  if (note && !plan.notes.some(n => n.kind === note)) bad(`no word about ${note}: ${plan.notes.map(n => n.kind)}`)
+  // What the agents themselves say: the skills that were meant have changed, and no other one has.
+  const after = await look('after'), codexMoved = new Set(plan.changes.filter(c => c.via === 'codex-skill').map(c => fs.realpathSync(c.skill))), claudeMoved = plan.changes.some(c => c.via === 'json')
+  if (who !== 'codex' && !claudeMoved && name !== 'case' || who !== 'claude-code' && hasCodex && !codexMoved.size) bad('not everything that was asked for is in the plan')
+  for (const n of new Set([...before.claude, ...after.claude])) if (n !== folder && before.claude.has(n) !== after.claude.has(n)) bad(`Claude Code: ${n} changed too`)
+  if (claudeMoved && (after.claude.has(folder) !== (action === 'on') || before.claude.has(folder) === after.claude.has(folder))) bad(`Claude Code ${after.claude.has(folder) ? 'has' : 'does not have'} ${folder}`)
+  if (!claudeMoved && before.claude.has(folder) !== after.claude.has(folder)) bad('Claude Code changed, and was not meant to')
+  for (const [md, state] of before.codex) if (after.codex.get(md) !== (codexMoved.has(md) ? action : state) || codexMoved.has(md) && state === action) bad(`Codex: ${path.relative(l.root, md)} went from ${state} to ${after.codex.get(md)}`)
+  all().forEach((f, i) => was[i] && f && assert.deepEqual({ ...f, bytes: 0 }, { ...was[i], bytes: 0 }))
+  const edits = later ? Object.entries(LATER(l)).filter(([f]) => plan.changes.some(c => c.file === f)) : []
+  for (const [f, [from, to]] of edits) { const text = fs.readFileSync(f, 'utf8'); assert.ok(text.includes(from), f); fs.writeFileSync(f, text.replace(from, to)) }
+  const undo = await runFor(60000, l, cwd, env, 'node', '--input-type=module', '-e', DRIVER, 'undo', r.id), back = JSON.parse(undo.out || '{}')
+  if (!back.ok) return bad(`undo: ${back.why || undo.err.slice(0, 300)}`)
+  clean()
+  const end = await look('undone')
+  assert.deepEqual([[...end.claude].sort(), [...end.codex].sort()], [[...before.claude].sort(), [...before.codex].sort()])
+  // Every byte, mode, attribute and access rule. With an edit made since: the same, with that edit in it.
+  assert.deepEqual(all(), was.map((f, i) => { const edit = edits.find(([file]) => file === files[i]); return edit ? { ...f, bytes: f.bytes.replace(...edit[1]) } : f }))
+  if (later && edits.length !== new Set(plan.changes.map(c => c.file)).size) bad('not every file was edited')
+  return `${plan.changes.length} change${plan.changes.length > 1 ? 's' : ''}${later ? ', undone around later edits' : ''}`
 }
 
 async function fuzz() {
@@ -377,7 +473,7 @@ async function race() {
 const started = Date.now(), only = arg('--only')
 let summary = ''
 try {
-  const shapes = { state: SHAPES, write: WRITES }[CASE]
+  const shapes = { state: SHAPES, toggle: TOGGLED, write: WRITES }[CASE]
   if (shapes) {
     const queue = Object.keys(shapes).filter(name => !only || only.split(',').includes(name)), count = queue.length
     const work = async () => {
@@ -385,13 +481,13 @@ try {
         const l = lab(name), found = []
         let note
         if (CASE === 'state') { const more = SHAPES[name](l) || {}; for (const cwd of [more.cwd || l.repo].flat()) await check(l, cwd, text => found.push(`${name} in ${path.relative(l.root, cwd)}: ${text}`), more) }
-        else try { note = await writes(l, text => { found.push(`${name}: ${text}`) }, name) } catch (err) { found.push(`${name}: ${err.stack}`) }
+        else try { note = await (CASE === 'toggle' ? toggles : writes)(l, text => { found.push(`${name}: ${text}`) }, name) } catch (err) { found.push(`${name}: ${err.stack}`) }
         problems.push(...found)
         console.log(`${found.length ? 'FAIL' : 'ok  '} ${name}${note ? `, ${note}` : ''}${found.map(p => '\n     ' + p).join('')}`)
       }
     }
     await Promise.all(Array.from({ length: 4 }, work)) // the shapes share nothing
-    summary = CASE === 'state' ? `${compared} answers compared with the agents, ${inTui} in the TUI, ${unknown} unknown because of a relative rule` : `${count} shapes changed by Codex itself and undone`
+    summary = CASE === 'state' ? `${compared} answers compared with the agents, ${inTui} in the TUI, ${unknown} unknown because of a relative rule` : CASE === 'toggle' ? `${count} shapes turned on or off and undone, ${compared} answers compared with the agents` : `${count} shapes changed by Codex itself and undone`
   } else summary = await { fuzz, full, race }[CASE]()
   let running = ''
   try { running = execFileSync('pgrep', ['-fl', `codex-app-child|app-server.*${path.basename(LAB)}`], { encoding: 'utf8' }) } catch {}
@@ -400,6 +496,6 @@ try {
   server.close()
   fs.rmSync(LAB, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }
-if (CASE !== 'state' && CASE !== 'write') for (const p of problems) console.log(`FAIL ${p}`)
+if (!['state', 'toggle', 'write'].includes(CASE)) for (const p of problems) console.log(`FAIL ${p}`)
 console.log(`${summary}, ${problems.length} ${CASE === 'state' ? 'mismatches' : 'problems'}, ${Math.round((Date.now() - started) / 1000)} s`)
 process.exit(problems.length ? 1 : 0)
