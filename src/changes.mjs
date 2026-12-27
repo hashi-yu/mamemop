@@ -1,0 +1,711 @@
+// The one way mamemop writes to anyone's files, and takes it back. A plan is a list of changes, "this place in this file, from this to that".
+// Applying it writes a record first, so that a mamemop that is killed at any moment can be put right by the next one:
+//   applying -> done -> undoing -> (the record is gone)
+// Undoing puts a file back to the last byte when nothing else touched it, takes back only the changed place when something else did, and otherwise
+// writes nothing and says why. A record holds the files as they were, private values included: folders are 0700, files 0600.
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { getJson, setJson } from './json-edit.mjs'
+import { editCodexSkills } from './codex-app.mjs'
+
+/**
+ * @typedef {{ via: 'json', file: string, path: string[], before: any, after: any }} JsonChange       undefined: the key is not there
+ * @typedef {{ via: 'codex-skill', file: string, skill: string, before: boolean, after: boolean, cwd?: string }} CodexSkillChange   skill: a SKILL.md
+ * @typedef {{ via: 'toml-table', file: string, header: string, block: string }} TomlTableChange      takes this table out
+ * @typedef {{ via: 'path', path: string, before?: string, after: { kind: 'absent' } | { kind: 'symlink', target: string } }} PathChange   before: a stateOf()
+ * @typedef {{ version: 2, id: string, kind: 'rollback', label: string, createdAt: string, homeDir: string, pid: number, state: 'applying'|'done'|'undoing', changes: object[] }} Record
+ */
+
+const KEEP = 20 // records of settings files that are kept
+const DARWIN = process.platform === 'darwin'
+const LOCK = 'lock'
+
+export const backupRootOf = (homeDir = os.homedir()) => path.join(homeDir, '.mamemop-backups')
+const placeOf = ({ homeDir = os.homedir(), backupRoot = backupRootOf(homeDir) } = {}) => ({ homeDir, root: backupRoot })
+
+// ---- why something is not done ----
+/** Nothing was written, and `message` says why in words for the user. */
+export class Refusal extends Error {}
+/** The one failure that trying again cannot help: the backup itself is missing, incomplete or damaged. */
+const unusable = message => Object.assign(new Error(message), { code: 'BACKUP_UNUSABLE' })
+const short = p => { const home = os.homedir(); return p.startsWith(home + path.sep) ? '~' + p.slice(home.length) : p }
+const refuse = (p, why) => { throw new Refusal(`${short(p)} ${why}`) }
+const REASONS = {
+  EACCES: 'cannot be opened or changed with your permissions', EPERM: 'is locked, or protected by the system', EROFS: 'is on a read-only disk',
+  ENOENT: 'is not there any more', ENOTDIR: 'is not in a folder', EEXIST: 'is taken by something new', ELOOP: 'is a link that leads in a circle',
+  ENOSPC: 'cannot be written, because the disk is full', EDQUOT: 'cannot be written, because your disk quota is used up',
+}
+const reasonOf = err => err instanceof Refusal || err.code === 'BACKUP_UNUSABLE' ? err.message : `${err.path ? short(err.path) : 'A file'} ${REASONS[err.code] || `could not be changed (${err.code || 'unexpected error'})`}`
+
+// ---- looking ----
+const isMissing = err => err.code === 'ENOENT' || err.code === 'ENOTDIR'
+// Only a path that is known to be missing is null. One that cannot be looked at throws, so "cannot tell" is never taken for "not there".
+const lstatOrMissing = p => { try { return fs.lstatSync(p) } catch (err) { if (isMissing(err)) return null; throw err } }
+const sha1 = bytes => crypto.createHash('sha1').update(bytes).digest('hex')
+const sha1File = file => sha1(fs.readFileSync(file))
+const alive = pid => { try { process.kill(pid, 0); return true } catch (err) { return err.code === 'EPERM' } }
+const inTree = (root, rel) => path.join(root, ...String(rel).split('/'))
+const modeOf = st => st.mode & 0o7777
+
+/** What is at a path, in one line that differs whenever its kind, content, link target or permissions differ. Throws when that cannot be told. */
+export function stateOf(p) {
+  const st = lstatOrMissing(p), mode = st && modeOf(st).toString(8)
+  if (!st) return 'absent'
+  if (st.isSymbolicLink()) return `symlink:${fs.readlinkSync(p)}`
+  try {
+    if (st.isFile()) return `file:${mode}:${sha1File(p)}`
+    if (!st.isDirectory()) return `other:${mode}`
+    const inside = fs.readdirSync(p).sort().map(name => [name, stateOf(path.join(p, name))])
+    return `dir:${mode}:${sha1(JSON.stringify(inside))}`
+  } catch { return `unreadable:${mode}` }
+}
+
+function mustAllow(p, mode, shown = p) {
+  try { fs.accessSync(p, mode) } catch (err) { refuse(shown, REASONS[err.code] || 'cannot be opened') }
+}
+/** The nearest folder that is there must take new files. */
+function mustTakeFiles(p) {
+  let dir = path.dirname(p)
+  while (!lstatOrMissing(dir) && dir !== path.dirname(dir)) dir = path.dirname(dir)
+  if (!fs.statSync(dir).isDirectory()) refuse(dir, 'is not a folder')
+  mustAllow(dir, fs.constants.W_OK | fs.constants.X_OK)
+}
+function mustBeOurs(p, st) {
+  if (!st.isFile()) refuse(p, 'is not a regular file')
+  if (st.nlink > 1) refuse(p, 'is one of several names of the same file (a hard link), and changing it would separate them')
+  if (!(st.mode & 0o200)) refuse(p, 'is read-only')
+}
+
+/** A settings file that may be written. A link into another folder is followed, so the link itself survives. bytes is null when there is no file yet. */
+function openConfig(file) {
+  let real = file
+  if (lstatOrMissing(file)?.isSymbolicLink()) try { real = fs.realpathSync(file) } catch (err) { isMissing(err) ? refuse(file, 'is a link to a file that is not there') : refuse(file, REASONS[err.code] || 'is a link that cannot be followed') }
+  const st = lstatOrMissing(real)
+  mustTakeFiles(real)
+  if (!st) return { file, real, bytes: null, mode: null, stamp: null }
+  mustBeOurs(real, st)
+  mustAllow(real, fs.constants.R_OK | fs.constants.W_OK)
+  const stamp = stampOf(real)
+  return { file, real, bytes: fs.readFileSync(real), mode: modeOf(st), stamp }
+}
+const stampOf = p => { try { const s = fs.lstatSync(p, { bigint: true }); return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join() } catch (err) { if (isMissing(err)) return null; throw err } }
+const sameBytes = (a, b) => a === null || b === null ? a === b : a.equals(b)
+const textOf = (bytes, file) => { try { return bytes === null ? null : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { return refuse(file, 'is not UTF-8 text') } }
+
+// ---- tables in TOML ----
+export function tomlHeaderProjectPath(header) {
+  const m = /^\[projects\.("(?:[^"\\]|\\.)*"|'[^']*'|[^\]\s]+)\]\s*(?:#.*)?$/.exec(header)
+  if (!m) return null
+  const raw = m[1]
+  if (raw.startsWith('"')) try { return JSON.parse(raw) } catch { return raw.slice(1, -1) }
+  return raw.startsWith("'") ? raw.slice(1, -1) : raw
+}
+/** Every line with its own line end, and which of them belong to which header. */
+export function tomlSections(text) {
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) || [], sections = []
+  lines.forEach((line, i) => {
+    const bare = line.replace(/^\uFEFF/, '').trim()
+    if (!/^\[\[?.*\]\]?\s*(?:#.*)?$/.test(bare)) return
+    if (sections.length) sections.at(-1).end = i
+    sections.push({ start: i, end: lines.length, header: bare, projectPath: tomlHeaderProjectPath(bare) })
+  })
+  const block = s => lines.slice(s.start, s.end).map(l => l.replace(/\r?\n$/, '')).join('\n').replace(/^\uFEFF/, '').trimEnd()
+  return { lines, sections, block }
+}
+const sameHeader = (a, b) => a === b || (tomlHeaderProjectPath(a) !== null && tomlHeaderProjectPath(a) === tomlHeaderProjectPath(b))
+const tableAt = (toml, header) => toml.sections.find(s => sameHeader(s.header, header))
+
+function removeTable(text, header) {
+  const toml = tomlSections(text), at = tableAt(toml, header)
+  if (!at) return text
+  const bom = at.start === 0 && text.startsWith('\uFEFF') ? '\uFEFF' : ''
+  return bom + [...toml.lines.slice(0, at.start), ...toml.lines.slice(at.end)].join('')
+}
+/** Puts the table that `old` has back after the table that it followed there. Never into the middle of one: a line added there since would change its meaning. */
+function putTableBack(text, header, old) {
+  const was = tomlSections(old), now = tomlSections(text), at = tableAt(was, header), eol = /\r\n/.test(text) ? '\r\n' : '\n'
+  const block = was.lines.slice(at.start, at.end).map(l => l.replace(/^\uFEFF/, '').replace(/\r?\n$/, '') + eol)
+  let after = null
+  for (let i = was.sections.indexOf(at) - 1; i >= 0 && !after; i--) {
+    const { header: name } = was.sections[i], nth = was.sections.slice(0, i).filter(s => s.header === name).length, there = now.sections.filter(s => s.header === name)
+    after = there[nth] ?? there.at(-1) ?? null
+  }
+  const line = after ? after.end : now.sections[0]?.start ?? now.lines.length, before = now.lines.slice(0, line)
+  if (before.length && !before.at(-1).endsWith('\n')) before.push(eol)
+  return [...before, ...block, ...now.lines.slice(line)].join('')
+}
+
+// ---- the places a change can be in ----
+// read: what is there now. write: the text with something else there; `old` is the whole text from before the change, for whoever needs to know where it was.
+// was / becomes: what the change went from and to. `asked` remembers what Codex said, because every question starts it.
+const VIA = {
+  json: {
+    was: c => c.before, becomes: c => c.after,
+    read: (text, c) => getJson(text, c.path),
+    write(text, c, value, old) {
+      let next = setJson(text, c.path, value)
+      // Objects that the change had to create go away with it, once they are empty.
+      if (old !== undefined && value === undefined) for (let n = c.path.length - 1; n > 0; n--) {
+        const outer = c.path.slice(0, n)
+        if (JSON.stringify(getJson(next, outer)) !== '{}' || getJson(old ?? '', outer) !== undefined) break
+        next = setJson(next, outer, undefined)
+      }
+      return next
+    },
+  },
+  'toml-table': {
+    was: c => c.block.trimEnd(), becomes: () => undefined,
+    read(text, c) { const toml = tomlSections(text), at = tableAt(toml, c.header); return at && toml.block(at) },
+    write: (text, c, value, old) => value === undefined ? removeTable(text, c.header) : putTableBack(text, c.header, old),
+  },
+  'codex-skill': {
+    was: c => c.before, becomes: c => c.after,
+    read(text, c, asked) {
+      if (!asked.has(text)) askCodex(text, [], c, asked)
+      try { return asked.get(text).get(fs.realpathSync(c.skill)) } catch { return undefined }
+    },
+    write: (text, c, value, old, asked) => askCodex(text, [{ skill: c.skill, enabled: value }], c, asked),
+  },
+}
+function askCodex(text, edits, c, asked) {
+  const answer = editCodexSkills(text, edits, { cwd: c.cwd })
+  if (!answer.ok) throw new Error(`could not be changed by Codex: ${answer.why}`)
+  asked.set(text, answer.before).set(answer.text, answer.after)
+  return answer.text
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+/** The same, with the file in front of what went wrong. Nothing here quotes the text. */
+const inFile = (file, fn) => { try { return fn() } catch (err) { if (err instanceof Refusal || err.code) throw err; return refuse(file, err.message) } }
+
+// ---- our own temporary files ----
+const tag = () => `${process.pid}-${crypto.randomBytes(4).toString('hex')}`
+const tempBeside = (p, name = `.${path.basename(p)}.mamemop-tmp-${tag()}`) => path.join(path.dirname(p), name)
+const quietly = (cmd, ...args) => { try { execFileSync(cmd, args, { stdio: 'ignore' }) } catch {} }
+/**
+ * Removes something that mamemop made. A copy can have taken over a lock or a rule against deleting it, so that goes first, one file or folder at a time:
+ * a recursive chmod would follow the links in a folder and change files that are not ours.
+ */
+function removeOwn(p) {
+  const st = lstatOrMissing(p)
+  if (!st) return
+  try { return st.isDirectory() ? fs.rmSync(p, { recursive: true }) : fs.unlinkSync(p) } catch (err) { if (!DARWIN) throw err }
+  const unlock = at => {
+    const st = lstatOrMissing(at)
+    if (!st || st.isSymbolicLink()) return
+    quietly('/bin/chmod', '-N', at)
+    quietly('/usr/bin/chflags', 'nouchg', at)
+    if (st.isDirectory()) { fs.chmodSync(at, 0o700); for (const name of fs.readdirSync(at)) unlock(path.join(at, name)) }
+  }
+  unlock(p)
+  fs.rmSync(p, { recursive: true, force: true })
+}
+const dropOwn = p => { try { removeOwn(p); return true } catch { return false } }
+
+/** With extended attributes and access rules, which Node does not copy. */
+function copyFile(from, to) {
+  if (!DARWIN) return fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL)
+  try { execFileSync('/bin/cp', ['-p', from, to], { stdio: ['ignore', 'ignore', 'pipe'] }) } catch (err) { copyFailed(err, to) }
+}
+function copyFolder(from, to) { try { execFileSync('/bin/cp', ['-pRP', from, to], { stdio: ['ignore', 'ignore', 'pipe'] }) } catch (err) { copyFailed(err, to) } }
+function copyFailed(err, to) {
+  const full = /No space left/.test(String(err.stderr))
+  throw Object.assign(new Error('copy failed'), { code: full ? 'ENOSPC' : 'EIO', path: to })
+}
+/** A file next to `p` with this content, which only has to be renamed. `like`: the file whose attributes it takes over. */
+function stageFile(p, bytes, { mode, like = null }) {
+  const temp = tempBeside(p)
+  try {
+    if (like && DARWIN) {
+      copyFile(like, temp)
+      fs.chmodSync(temp, 0o600)
+      fs.writeFileSync(temp, bytes)
+    } else fs.writeFileSync(temp, bytes, { mode: 0o600, flag: 'wx' })
+    fs.chmodSync(temp, mode)
+    return temp
+  } catch (err) { dropOwn(temp); throw err }
+}
+/** `temp` becomes `p`, where nothing may be. */
+function placeNew(temp, p) { fs.linkSync(temp, p); fs.unlinkSync(temp) }
+
+// ---- one mamemop at a time ----
+const lockOwner = root => { try { return Number.parseInt(fs.readFileSync(path.join(root, LOCK), 'utf8'), 10) || null } catch { return null } }
+export const busy = where => { const pid = lockOwner(placeOf(where).root); return pid !== null && alive(pid) }
+const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+/** Runs fn(stillMine) while no other mamemop can write. The folder is only kept when something is in it. */
+function locked(root, fn) {
+  const file = path.join(root, LOCK), me = tag(), own = ownLock(root, me)
+  const stillMine = () => {
+    for (let tries = 0; ; tries++) try {
+      if (fs.readFileSync(file, 'utf8') === me) return
+      break
+    } catch (err) { if (!isMissing(err)) throw err; if (tries > 20) break; pause(1) } // another window can have it in its hands for a moment, see clearDead
+    throw new Refusal('Another mamemop started to change files. Please try again.')
+  }
+  try {
+    for (let tries = 0; ; tries++) { // complete before it gets the name that counts, so a lock is never empty
+      fs.mkdirSync(root, { recursive: true, mode: 0o700 })
+      try { fs.writeFileSync(own, me, { mode: 0o600, flag: 'wx' }); break } catch (err) { if (!isMissing(err) || tries > 20) throw err } // another window has just removed the empty folder
+    }
+    for (let tries = 0; ; tries++) {
+      try { fs.linkSync(own, file); break } catch (err) { if (err.code !== 'EEXIST') throw err }
+      const pid = lockOwner(root)
+      if (tries < 20 && !(pid && alive(pid))) { clearDead(root); continue }
+      throw new Refusal(`Another mamemop is changing files right now${pid ? ` (process ${pid})` : ''}. Please try again.`)
+    }
+    try { stillMine(); return fn(stillMine) } finally { try { stillMine(); fs.unlinkSync(file) } catch {} }
+  } finally {
+    try { fs.unlinkSync(own) } catch {}
+    try { fs.rmdirSync(root) } catch {}
+  }
+}
+const ownLock = (root, me) => path.join(root, `.lock-${me}`) // there for exactly as long as its owner is at work
+/** Two windows can find the same dead lock. Whoever moves it away looks again at what it got, and gives back one that is in use. */
+function clearDead(root) {
+  const file = path.join(root, LOCK), aside = path.join(root, `.lock-dead-${tag()}`)
+  try { fs.renameSync(file, aside) } catch (err) { if (isMissing(err)) return; throw err }
+  const owner = fs.readFileSync(aside, 'utf8'), pid = Number.parseInt(owner, 10), inUse = () => pid && alive(pid) && lstatOrMissing(ownLock(root, owner)) !== null
+  if (inUse()) {
+    try { fs.linkSync(aside, file) } catch (err) { if (err.code !== 'EEXIST') throw err }
+    if (!inUse() && lockOwner(root) === pid) fs.unlinkSync(file) // it was finished in the meantime, and could not remove what was not there
+  }
+  fs.unlinkSync(aside)
+}
+
+// ---- records ----
+const manifestOf = dir => path.join(dir, 'manifest.json')
+const RESTORES = { file: 'file', dir: 'dir', symlink: 'symlink', absent: 'remove' }
+const isId = id => typeof id === 'string' && id !== '' && !id.startsWith('.') && !/[/\\\0]/.test(id)
+
+/** A record of today's or of the first format, where every item was a whole path and only a hash is left of what the change made of it. */
+function readRecord(root, id) {
+  if (!isId(id)) throw new Error('invalid backup id')
+  const dir = path.join(root, id), file = manifestOf(dir)
+  if (!lstatOrMissing(file)) throw unusable(`backup not found: ${id}. It was undone already, or its folder is gone`)
+  const text = fs.readFileSync(file, 'utf8')
+  let m
+  try { m = JSON.parse(text) } catch { throw unusable(`invalid backup manifest: ${id}`) }
+  if (m?.kind !== 'rollback') throw new Error(`backup ${id} is ${m?.kind || 'unknown'}; only rollback backups can be restored`)
+  const old = m.version !== 2
+  const changes = old ? (Array.isArray(m.items) ? m.items : []).map(({ path: p, after, ...before }) => ({ via: 'path', path: p, before, after })) : m.changes
+  if (!Array.isArray(changes) || !changes.every(c => c.via === 'path' ? Object.hasOwn(RESTORES, c.before?.kind) : Object.hasOwn(VIA, c.via))) throw unusable(`backup ${id} has something in it that this mamemop does not know`)
+  return { ...m, id, dir, old, changes, state: old ? 'done' : m.state }
+}
+export function readRecords(where) {
+  const { root } = placeOf(where)
+  let names = []
+  try { names = fs.readdirSync(root) } catch {}
+  return names.filter(isId).flatMap(id => { try { return [readRecord(root, id)] } catch { return [] } }).sort((a, b) => a.createdAt < b.createdAt ? 1 : -1)
+}
+function writeManifest({ dir, old, ...manifest }, to = dir) {
+  const temp = path.join(to, `manifest.json.new-${tag()}`)
+  try { fs.writeFileSync(temp, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600, flag: 'wx' }); fs.renameSync(temp, manifestOf(to)) } catch (err) { dropOwn(temp); throw err }
+}
+function mark(record, state) {
+  if (record.old) return // only ever undone, and each step of that can be repeated
+  writeManifest({ ...record, state, pid: process.pid })
+  record.state = state
+}
+/** Renamed first, so that half a record is never taken for a whole one. */
+function removeRecord({ dir }) {
+  const gone = path.join(path.dirname(dir), `.gone-${tag()}`)
+  try { fs.renameSync(dir, gone) } catch { return false }
+  return dropOwn(gone)
+}
+function saved(record, ref) {
+  let bytes = null
+  try { bytes = fs.readFileSync(path.join(record.dir, ref.backup)) } catch (err) { if (!isMissing(err) && err.code !== 'EISDIR') throw err }
+  if (!bytes || (ref.sha1 && sha1(bytes) !== ref.sha1)) throw unusable(`backup ${record.id} is incomplete or damaged`)
+  return bytes
+}
+
+/** What has to be looked at and written as one: a settings file with all its changes, or a path. */
+function unitsOf(changes) {
+  const units = [], files = new Map()
+  for (const c of changes) {
+    if (c.via === 'path') { units.push({ path: c.path, change: c }); continue }
+    let real = c.file
+    try { real = fs.realpathSync(c.file) } catch {}
+    if (!files.has(real)) { files.set(real, { file: c.file, changes: [] }); units.push(files.get(real)) }
+    files.get(real).changes.push(c)
+  }
+  return units
+}
+
+// ---- applying ----
+/** What every unit will be, computed and checked. Nothing is written. */
+function prepare(unit, asked) {
+  if (unit.path) return preparePath(unit)
+  const at = openConfig(unit.file), old = textOf(at.bytes, unit.file)
+  const text = inFile(unit.file, () => unit.changes.reduce((text, c) => {
+    const via = VIA[c.via], next = via.write(text, c, via.becomes(c), undefined, asked)
+    if (!same(via.read(text, c, asked), via.was(c))) refuse(unit.file, 'was changed since the preview. Please look again')
+    if (!same(via.read(next, c, asked), via.becomes(c))) refuse(unit.file, 'could not be changed so that it takes effect')
+    return next
+  }, old ?? ''))
+  return { ...unit, at, to: Buffer.from(text) }
+}
+function preparePath({ path: p, change }) {
+  const { after } = change, state = stateOf(p), st = lstatOrMissing(p)
+  if (change.before !== undefined && change.before !== state) refuse(p, 'was changed since the preview. Please look again')
+  if (/^(other|unreadable)/.test(state)) refuse(p, 'cannot be read completely, so there would be no way back')
+  mustTakeFiles(p)
+  if (st?.isFile()) { mustBeOurs(p, st); mustAllow(p, fs.constants.R_OK | fs.constants.W_OK) }
+  const entries = []
+  if (st?.isDirectory()) (function walk(dir, rel) {
+    mustAllow(dir, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK)
+    for (const name of fs.readdirSync(dir).sort()) {
+      const at = path.join(dir, name), st = fs.lstatSync(at), entry = { rel: rel + name, mode: modeOf(st) }
+      if (st.isSymbolicLink()) entries.push({ ...entry, kind: 'symlink', target: fs.readlinkSync(at) })
+      else if (st.isDirectory()) { entries.push({ ...entry, kind: 'dir' }); walk(at, `${rel}${name}/`) }
+      else if (!st.isFile()) refuse(at, 'is not a regular file')
+      else {
+        try { fs.accessSync(at, fs.constants.W_OK) } catch (err) { if (err.code === 'EPERM') refuse(at, REASONS.EPERM) }
+        entries.push({ ...entry, kind: 'file', bytes: st.size, sha1: sha1File(at) })
+      }
+    }
+  })(p, '')
+  const kind = !st ? 'absent' : st.isSymbolicLink() ? 'symlink' : st.isFile() ? 'file' : 'dir'
+  return { path: p, change, state, before: { kind, ...(st && { mode: modeOf(st) }), ...(kind === 'symlink' && { target: fs.readlinkSync(p) }), ...(kind === 'dir' && { entries }) }, after }
+}
+function missingFolders(p) {
+  const out = []
+  for (let dir = path.dirname(p); !lstatOrMissing(dir) && dir !== path.dirname(dir); dir = path.dirname(dir)) out.push(dir)
+  return out // the deepest first
+}
+
+/** Writes the record, complete or not at all. */
+function save(units, { label, homeDir, root }) {
+  const newest = Date.parse(readRecords({ homeDir, backupRoot: root })[0]?.createdAt) || 0
+  const createdAt = new Date(Math.max(Date.now(), newest + 1)).toISOString() // never the same twice, so the order is always known
+  const name = `${createdAt.replace(/[:.]/g, '-')}-${String(label).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'plan'}`
+  let id = name
+  for (let n = 2; lstatOrMissing(path.join(root, id)); n++) id = `${name}-${n}`
+  const temp = path.join(root, `.new-${tag()}`), data = path.join(temp, 'data')
+  try {
+    fs.mkdirSync(temp, { mode: 0o700 }); fs.mkdirSync(data, { mode: 0o700 })
+    let n = 0
+    const keep = (bytes, mode) => { const backup = `data/file-${n++}`; fs.writeFileSync(path.join(temp, backup), bytes, { mode: 0o600, flag: 'wx' }); return { backup, sha1: sha1(bytes), mode, bytes: bytes.length } }
+    const changes = units.flatMap(u => {
+      const created = missingFolders(u.path ?? u.at.real)
+      if (!u.path) {
+        const old = u.at.bytes === null ? null : keep(u.at.bytes, u.at.mode), now = keep(u.to, u.at.mode ?? 0o600)
+        return u.changes.map(c => ({ ...c, old, new: now, created }))
+      }
+      const before = { ...u.before }, copy = `data/${before.kind === 'dir' ? 'tree' : 'file'}-${n++}`, to = path.join(temp, copy)
+      if (before.kind === 'file') {
+        copyFile(u.path, to); fs.chmodSync(to, 0o600)
+        Object.assign(before, { backup: copy, sha1: sha1File(to), bytes: fs.statSync(to).size })
+      } else if (before.kind === 'dir') {
+        copyFolder(u.path, to); fs.chmodSync(to, 0o700)
+        before.entries = before.entries.map(e => {
+          if (e.kind !== 'symlink') fs.chmodSync(inTree(to, e.rel), e.kind === 'dir' ? 0o700 : 0o600)
+          return e.kind === 'file' ? { ...e, backup: `${copy}/${e.rel}` } : e
+        })
+      }
+      if (stateOf(u.path) !== u.state) refuse(u.path, 'was changed just now by something else. Please look again')
+      return [{ via: 'path', path: u.path, before, after: u.after.kind === 'symlink' ? `symlink:${u.after.target}` : 'absent', created }]
+    })
+    const record = { version: 2, id, kind: 'rollback', label: String(label), createdAt, homeDir, pid: process.pid, state: 'applying', changes, dir: path.join(root, id), old: false }
+    for (const c of changes) if (c.before?.kind === 'file' || c.before?.kind === 'dir') for (const f of [c.before, ...(c.before.entries || [])]) if (f.kind === 'file') saved({ ...record, dir: temp }, f)
+    writeManifest(record, temp)
+    fs.renameSync(temp, record.dir)
+    return record
+  } catch (err) { dropOwn(temp); throw err }
+}
+
+// ---- steps: each has everything ready before the first one is made, and can be taken back ----
+/** Turns the content of a settings file from what was read into `to`; null is no file. */
+function textStep({ real, bytes, mode, stamp }, to) {
+  let temp = null, made = false
+  if (to !== null) {
+    fs.mkdirSync(path.dirname(real), { recursive: true, mode: 0o700 })
+    temp = stageFile(real, to, { mode: mode ?? 0o600, like: bytes === null ? null : real })
+  }
+  const step = {
+    commit() {
+      if (!sameBytes(bytes, lstatOrMissing(real) ? fs.readFileSync(real) : null)) refuse(real, 'was saved by something else just now. Please look again')
+      if (to !== null && bytes === null) placeNew(temp, real)
+      else {
+        if (stampOf(real) !== stamp) refuse(real, 'was saved by something else just now. Please look again') // the very last look, with nothing between it and the next line
+        to === null ? fs.unlinkSync(real) : fs.renameSync(temp, real)
+      }
+      made = true
+    },
+    back() {
+      if (!made) return
+      const again = textStep({ real, bytes: to, mode, stamp: stampOf(real) }, bytes)
+      try { again.commit() } finally { again.drop() }
+    },
+    drop: () => temp && dropOwn(temp),
+    finish() {},
+  }
+  return step
+}
+/** Turns a path from one thing into another. from and to are what records say of a path, `state` is what stateOf() says of `from`. */
+function pathStep(record, p, from, to, state) {
+  let temp = null, aside = null, begun = false
+  if (to.kind !== 'absent') fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 })
+  if (to.kind === 'file' && (to.content || from.kind === 'file')) temp = stageFile(p, to.content ?? saved(record, to), { mode: to.mode, like: from.kind === 'file' ? p : null })
+  else if (to.kind === 'file' || to.kind === 'dir') {
+    temp = tempBeside(p)
+    try {
+      if (to.kind === 'dir') stageFolder(record, to, temp)
+      else { copyFile(path.join(record.dir, to.backup), temp); fs.chmodSync(temp, to.mode) }
+    } catch (err) { dropOwn(temp); throw err }
+  }
+  return {
+    commit() {
+      const folderOfOurs = from.kind === 'dir' && to.kind === 'absent' // one that a change had to make. What was in it is gone by now, and if not, it stays
+      if (!folderOfOurs && stateOf(p) !== state) refuse(p, 'was changed just now by something else. Please look again')
+      begun = true
+      if (from.kind === 'file' && to.kind === 'file') return fs.renameSync(temp, p)
+      if (folderOfOurs) return fs.rmdirSync(p)
+      if (from.kind === 'dir') { const at = tempBeside(p); fs.renameSync(p, at); aside = at } else if (from.kind !== 'absent') fs.unlinkSync(p)
+      if (to.kind === 'symlink') fs.symlinkSync(to.target, p)
+      else if (to.kind === 'file') placeNew(temp, p)
+      else if (to.kind === 'dir') { if (lstatOrMissing(p)) refuse(p, 'is taken by something new'); fs.renameSync(temp, p) }
+    },
+    back() {
+      const now = stateOf(p)
+      if (!begun || now === state) return
+      if (now !== 'absent' && !isAsRecorded(record, to, p)) refuse(p, 'was changed just now by something else')
+      if (aside) { if (now !== 'absent') fs.unlinkSync(p); fs.renameSync(aside, p); aside = null; return }
+      const again = pathStep(record, p, now === 'absent' ? { kind: 'absent' } : to, from, now)
+      try { again.commit() } finally { again.drop(); again.finish() }
+    },
+    drop: () => temp && dropOwn(temp),
+    finish: () => aside && dropOwn(aside),
+  }
+}
+function stageFolder(record, { backup, entries = [], mode }, temp) {
+  const tree = backup ?? entries.find(e => e.kind === 'file')?.backup.split('/').slice(0, 2).join('/'), from = tree && path.join(record.dir, tree)
+  if (from && lstatOrMissing(from)) { copyFolder(from, temp); fs.chmodSync(temp, 0o700) } else fs.mkdirSync(temp, { mode: 0o700 })
+  for (const e of entries) { // the first format kept only the files as files
+    const at = inTree(temp, e.rel)
+    if (e.kind === 'dir') fs.mkdirSync(at, { recursive: true })
+    else if (e.kind === 'symlink' && !lstatOrMissing(at)) fs.symlinkSync(e.target, at)
+  }
+  for (const e of [...entries].reverse()) if (e.kind !== 'symlink') fs.chmodSync(inTree(temp, e.rel), e.mode) // the folder itself comes last: a read-only one takes no files
+  fs.chmodSync(temp, mode)
+}
+/** Is this path as the record has it from before the change? Throws when the path cannot be looked at. */
+function isAsRecorded(record, item, at) {
+  const st = lstatOrMissing(at)
+  if (item.kind === 'absent') return !st
+  if (!st) return false
+  if (item.kind === 'symlink') return st.isSymbolicLink() && fs.readlinkSync(at) === item.target
+  if (typeof item.mode === 'number' && modeOf(st) !== item.mode) return false
+  try {
+    if (item.kind === 'file') return st.isFile() && sameBytes(fs.readFileSync(at), item.content ?? saved(record, item))
+    return st.isDirectory() && (!item.entries || (fs.readdirSync(at, { recursive: true }).length === item.entries.length && item.entries.every(e => isAsRecorded(record, e, inTree(at, e.rel)))))
+  } catch (err) { if (err.code === 'BACKUP_UNUSABLE') throw err; return false }
+}
+
+/** Runs all steps, or none: when one fails, those before it are taken back. `whole` is false when that failed too. */
+function runSteps(makers, stillMine, check) {
+  const steps = []
+  try {
+    for (const make of makers) steps.push(make())
+    stillMine()
+    for (const step of steps) step.commit()
+    check()
+  } catch (err) {
+    let whole = true
+    for (const step of steps) step.drop() // makes room first, in case the disk is full
+    for (const step of [...steps].reverse()) try { step.back() } catch { whole = false }
+    return { ok: false, why: reasonOf(err), whole }
+  }
+  for (const step of steps) { step.drop(); step.finish() }
+  return { ok: true }
+}
+/** Does the file hold what it should, or at least the changed places, if something else has saved it since? */
+function mustHold(unit, bytes, value, asked) {
+  const now = lstatOrMissing(unit.at.real) ? fs.readFileSync(unit.at.real) : null
+  if (sameBytes(now, bytes)) return
+  const text = textOf(now, unit.file) ?? ''
+  inFile(unit.file, () => { for (const c of unit.changes) if (!same(VIA[c.via].read(text, c, asked), value(c))) refuse(unit.file, 'was saved by something else at the same moment, so the change was taken back') })
+}
+/** Folders that a change had to make, if nothing else is in them now. */
+function tidyFolders(changes) { for (const dir of changes.flatMap(c => c.created || []).sort((a, b) => b.length - a.length)) try { fs.rmdirSync(dir) } catch {} }
+
+/**
+ * Makes all changes of a plan { label, changes }, or none.
+ * `plan` can also be a function that makes the plan. It is asked again when no other mamemop can write any more, and what it says then has to be what the user
+ * saw: `expect` is the `seen` of the plan they confirmed. If it is not, or if there is no plan any more (null), nothing is written and the answer has moved: true.
+ * { ok: true, id, dir }, or { ok: false, why } with `kept`, the folder of the record, when not everything could be put back.
+ */
+export function applyChanges(plan, { expect, ...where } = {}) {
+  const { homeDir, root } = placeOf(where), asked = new Map()
+  try {
+    return locked(root, stillMine => {
+      const now = typeof plan === 'function' ? plan() : plan
+      if (!now || (expect !== undefined && !same(now.seen, expect))) return { ok: false, moved: true, plan: now }
+      const units = unitsOf(now.changes).map(u => prepare(u, asked)), record = save(units, { label: now.label, homeDir, root }), kept = unitsOf(record.changes)
+      const done = runSteps(units.map((u, i) => () => u.path ? pathStep(record, u.path, kept[i].change.before, u.after, u.state) : textStep(u.at, u.to)), stillMine, () => {
+        for (const u of units) if (!u.path) mustHold(u, u.to, c => VIA[c.via].becomes(c), asked)
+        for (const u of kept) if (u.path && stateOf(u.path) !== u.change.after) refuse(u.path, 'was changed just now by something else. Please look again')
+        mark(record, 'done')
+      })
+      if (done.ok) { prune({ homeDir, backupRoot: root }); return { ok: true, id: record.id, dir: record.dir } }
+      const back = done.whole || takeBack(record, stillMine).ok
+      if (back) { tidyFolders(record.changes); removeRecord(record) }
+      return { ok: false, why: done.why, kept: back ? null : record.dir }
+    })
+  } catch (err) { if (err instanceof Refusal || err.code) return { ok: false, why: reasonOf(err) }; throw err }
+}
+/** Would this change be refused, whatever else is in the plan? The reason, or null. Writes nothing. */
+export function refusalOf(change) {
+  try { prepare(unitsOf([change])[0], new Map()); return null } catch (err) { if (err instanceof Refusal || err.code) return reasonOf(err); throw err }
+}
+
+/** Records of settings files hold every private value in them, so only the newest stay. One with a folder or a script in it can be the only copy, and stays. */
+function prune(where) {
+  for (const r of readRecords(where).filter(r => !r.old && r.state === 'done' && r.changes.every(c => c.via !== 'path')).slice(KEEP)) removeRecord(r)
+}
+
+// ---- undoing ----
+/**
+ * What undoing would do to one unit. exact: nothing else touched it, so it goes back to the last byte. spot: only the changed place goes back, and what was
+ * edited since stays. already: it is as it was. blocked: `why` says what is in the way. seen: what is there now, to be compared with later.
+ */
+function judge(record, unit, asked) {
+  const p = unit.path ?? unit.file, first = unit.change ?? unit.changes[0], row = { path: p, restoreTo: unit.path ? RESTORES[first.before.kind] : first.old ? 'file' : 'remove' }
+  let seen = null
+  try {
+    if (unit.path) return { ...row, ...judgePath(record, unit, state => { seen = state }), seen }
+    const at = openConfig(unit.file), { bytes } = at, old = first.old && saved(record, first.old), now = saved(record, first.new)
+    seen = [at.real, bytes && sha1(bytes), at.mode].join(':')
+    const found = (state, to) => ({ ...row, state, seen, at, to })
+    if (sameBytes(bytes, old)) return found('already')
+    if (bytes === null) refuse(unit.file, 'was deleted after this change')
+    if (sameBytes(bytes, now)) return found(at.mode === first.new.mode ? 'exact' : 'spot', old)
+    const before = textOf(old, unit.file), text = inFile(unit.file, () => [...unit.changes].reverse().reduce((text, c) => {
+      const via = VIA[c.via], value = via.read(text, c, asked)
+      if (same(value, via.was(c))) return text
+      if (!same(value, via.becomes(c))) refuse(unit.file, 'was edited after this change, in the same place')
+      const next = via.write(text, c, via.was(c), before, asked)
+      return same(via.read(next, c, asked), via.was(c)) ? next : refuse(unit.file, 'was edited after this change, so that it cannot be put back')
+    }, textOf(bytes, unit.file)))
+    const to = Buffer.from(text)
+    return sameBytes(to, bytes) ? found('already') : found('spot', old === null && /^\uFEFF?\s*(\{\s*\})?\s*$/.test(text) ? null : to)
+  } catch (err) {
+    if (!(err instanceof Refusal) && !err.code || err.code === 'BACKUP_UNUSABLE') throw err
+    return { ...row, state: 'blocked', why: reasonOf(err), seen }
+  }
+}
+function judgePath(record, { path: p, change: { before, after } }, note) {
+  for (const f of [before, ...(before.entries || [])]) if (f.kind === 'file') saved(record, f) // never remove anything that cannot be put back
+  const state = stateOf(p), st = lstatOrMissing(p)
+  note(state)
+  if (isAsRecorded(record, before, p)) return { state: 'already' }
+  const halfway = record.state !== 'done' && state === 'absent'
+  if (after === undefined) refuse(p, 'cannot be compared: this old backup does not say what the change left there')
+  if (state !== after && !halfway) refuse(p, state === 'absent' ? 'was deleted after this change' : 'was edited after this change')
+  mustTakeFiles(p)
+  if (st?.isFile()) mustBeOurs(p, st)
+  const from = !st ? { kind: 'absent' } : st.isSymbolicLink() ? { kind: 'symlink', target: fs.readlinkSync(p) } : st.isFile() ? { kind: 'file', mode: modeOf(st), content: fs.readFileSync(p) } : { kind: 'dir', mode: modeOf(st) }
+  return { state: 'exact', from }
+}
+const judgeAll = (record, asked) => unitsOf(record.changes).map(u => ({ unit: u, ...judge(record, u, asked) }))
+const rowsOf = judged => judged.map(({ path, restoreTo, state, why = null }) => ({ path, restoreTo, state, why }))
+const seenOf = judged => judged.map(j => j.seen)
+
+/** A newer change to the same file or path, which has to be undone first, or null. One that cannot be undone any more is not in the way. */
+function laterChange(record, where) {
+  const names = r => new Set(r.changes.map(c => { const p = c.path && c.via === 'path' ? c.path : c.file; try { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)) } catch { return p } })), mine = names(record)
+  return readRecords(where).find(r => r.id !== record.id && r.state === 'done' && r.createdAt > record.createdAt && [...names(r)].some(p => mine.has(p)) && (() => {
+    try { const all = judgeAll(r, new Map()); return all.every(j => j.state !== 'blocked') && all.some(j => j.state !== 'already') } catch { return false }
+  })()) ?? null
+}
+function judgeUndo(record, where) {
+  const judged = judgeAll(record, new Map()), later = laterChange(record, where)
+  return later ? judged.map(j => ({ ...j, state: 'blocked', why: `A later change to the same place has to be undone first: ${later.id}` })) : judged
+}
+
+/** What undoing this record would do, without writing anything: { id, dir, label, rows: [{ path, restoreTo, state, why }], seen }. Throws when there is no usable backup. */
+export function inspectUndo(id, where) {
+  const { homeDir, root } = placeOf(where), record = readRecord(root, id), judged = judgeUndo(record, { homeDir, backupRoot: root })
+  return { id, dir: record.dir, label: record.label, rows: rowsOf(judged), seen: seenOf(judged) }
+}
+/**
+ * Undoes a record and deletes it. `expect`: the `seen` that inspectUndo gave; if something has changed since, nothing is written and the answer has moved: true.
+ * { ok: true, rows, discarded }, or { ok: false, why, rows, seen }, and then every file is as it was before this was called. Throws when there is no usable backup.
+ */
+export function undoRecord(id, { expect, ...where } = {}) {
+  const { homeDir, root } = placeOf(where), record = readRecord(root, id)
+  try {
+    return locked(root, stillMine => {
+      const judged = judgeUndo(readRecord(root, id), { homeDir, backupRoot: root }), about = { id, dir: record.dir, rows: rowsOf(judged), seen: seenOf(judged) }
+      if (expect && !same(expect, about.seen)) return { ok: false, moved: true, ...about }
+      const done = takeBack(record, stillMine, judged)
+      return done.ok ? { ok: true, ...about, discarded: removeRecord(record) } : { ok: false, why: done.why, ...about }
+    })
+  } catch (err) { if (err instanceof Refusal || err.code && err.code !== 'BACKUP_UNUSABLE') return { ok: false, why: reasonOf(err), id, dir: record.dir, rows: [], seen: [] }; throw err }
+}
+/** Puts back everything in a record, or nothing. Doing it again after it was interrupted goes on where it stopped. */
+function takeBack(record, stillMine, judged = judgeAll(record, new Map())) {
+  const stuck = judged.filter(j => j.state === 'blocked'), was = record.state
+  if (stuck.length) return { ok: false, why: [...new Set(stuck.map(j => j.why))].join('. ') }
+  const todo = judged.filter(j => j.state !== 'already').reverse()
+  try { mark(record, 'undoing') } catch (err) { return { ok: false, why: reasonOf(err) } }
+  const done = runSteps(todo.map(j => () => j.unit.path ? pathStep(record, j.path, j.from, j.unit.change.before, j.seen) : textStep(j.at, j.to)), stillMine, () => {
+    for (const j of todo) if (!j.unit.path) mustHold({ ...j.unit, at: j.at }, j.to, c => VIA[c.via].was(c), new Map())
+    for (const j of todo) if (j.unit.path && !isAsRecorded(record, j.unit.change.before, j.path)) refuse(j.path, 'was changed just now by something else. Please look again')
+  })
+  if (done.ok) tidyFolders(record.changes)
+  else if (was === 'done' && done.whole) try { mark(record, 'done') } catch {}
+  return done
+}
+
+// ---- after a mamemop that was stopped halfway ----
+const TEMP = /\.mamemop-tmp-(\d+)-[0-9a-f]+$/, LITTER = /^\.(?:new|gone|lock|lock-dead)-(\d+)-|^manifest\.json\.new-(\d+)-/
+const deadOwner = m => { const pid = Number(m?.[1] ?? m?.[2]); return pid > 0 && (pid === process.pid || !alive(pid)) }
+const namesIn = dir => { try { return fs.readdirSync(dir) } catch { return [] } }
+/** Temporary files that were left next to what a record was about. A folder among them can be the original, so it waits until everything is back. */
+function sweep(record, { folders }) {
+  for (const p of new Set(record.changes.flatMap(c => { const p = c.via === 'path' ? c.path : c.file; try { return [p, fs.realpathSync(p)] } catch { return [p] } }))) {
+    for (const name of namesIn(path.dirname(p))) {
+      const at = path.join(path.dirname(p), name)
+      if (name.startsWith(`.${path.basename(p)}.`) && deadOwner(TEMP.exec(name)) && (folders || !lstatOrMissing(at)?.isDirectory())) dropOwn(at)
+    }
+  }
+}
+/** Copies of Codex settings whose owner is dead. They can hold private values too. */
+function sweepCodexCopies() {
+  for (const name of namesIn(os.tmpdir())) if (deadOwner(/^mamemop-codex-(\d+)-/.exec(name))) dropOwn(path.join(os.tmpdir(), name))
+}
+/** Records of changes that were interrupted. Empty while a mamemop is at work, because then it can be its own. Reads only. */
+export const unfinished = where => busy(where) ? [] : readRecords(where).filter(r => r.state !== 'done')
+
+/**
+ * Puts back what an interrupted mamemop left half done, and removes its temporary files: [{ id, dir, label, ok, why }], one for every such change.
+ * Does nothing while another mamemop is at work. A change that cannot be put back safely stays as it is, with its record.
+ */
+export function recoverUnfinished(where) {
+  const { homeDir, root } = placeOf(where), at = { homeDir, backupRoot: root }
+  sweepCodexCopies()
+  const litter = () => [root, ...namesIn(root).filter(isId).map(id => path.join(root, id))].flatMap(dir => namesIn(dir).filter(name => deadOwner(LITTER.exec(name))).map(name => path.join(dir, name)))
+  if (busy(at) || (!unfinished(at).length && !litter().length)) return []
+  try {
+    return locked(root, stillMine => {
+      litter().filter(p => !path.basename(p).startsWith(`.lock-${process.pid}-`)).forEach(dropOwn)
+      const found = readRecords(at).filter(r => r.state !== 'done').map(record => {
+        const about = { id: record.id, dir: record.dir, label: record.label }
+        try {
+          sweep(record, { folders: false })
+          const done = takeBack(record, stillMine)
+          if (!done.ok) return { ...about, ok: false, why: done.why }
+          sweep(record, { folders: true })
+          removeRecord(record)
+          return { ...about, ok: true, why: null }
+        } catch (err) { if (!err.code && !(err instanceof Refusal)) throw err; return { ...about, ok: false, why: reasonOf(err) } }
+      })
+      // It can also have been stopped after the change was complete, with only the cleaning up left.
+      if (found.every(f => f.ok)) for (const record of readRecords(at)) if (!record.old) sweep(record, { folders: true })
+      return found
+    })
+  } catch (err) { if (err instanceof Refusal || err.code) return []; throw err }
+}
