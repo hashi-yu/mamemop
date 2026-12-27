@@ -223,4 +223,42 @@ export function iconSet(env, asked = env.MAMEMOP_ICONS) {
 }
 
 /** Bits of colour. Node.js takes xterm-ghostty for a terminal with 16 colours when COLORTERM is missing, as it is over ssh. It has them all. */
-export const colorDepth = (env, depth) => env.TERM === 'xterm-ghostty' ? Math.max(8, depth) : depth
+export const colorDepth = (env, depth) => env.TERM === 'xterm-ghostty' ? 24 : depth
+
+// ── The surfaces of the three columns ── Two themes in 24-bit colour, each for a dark and for a light terminal. No screen is drawn with them yet.
+// All of it is #rrggbb. Words are 4.5:1 or better on every surface, and mark is 3:1 or better. Only white on the badge of opencode is less, 4.36:1, as the owner chose.
+const SURFACES = {
+  green: { dark: { bg: '#121812', kinds: '#1b261b', items: '#28392a', detail: '#39513b' }, light: { bg: '#d3e4cc', kinds: '#dfecd9', items: '#ebf4e7', detail: '#f8fcf6' } },
+  gray: { dark: { bg: '#151515', kinds: '#202020', items: '#303030', detail: '#454545' }, light: { bg: '#d9d9d9', kinds: '#e4e4e4', items: '#efefef', detail: '#fafafa' } },
+}
+const WORDS = {
+  dark: { body: '#ececec', muted: '#c2c2c2', exposed: '#ffa899', check: '#f2cf5b', good: '#9ae072' },
+  light: { body: '#1f2321', muted: '#50565a', exposed: '#a8211a', check: '#6f4e00', good: '#2a621a' },
+}
+const BLACK = '#000000', WHITE = '#ffffff'
+const ALL_MARK = { green: { dark: '#87d75f', light: '#2f7d1e' }, gray: { dark: '#b1b1b1', light: '#383838' } } // the tab All has the colour of the theme
+const TOOL_TABS = { // tab: the open tab, the band below it and the badges
+  'claude-code': { dark: '#f0883e', light: '#b84f00', tab: { bg: '#d75f00', fg: BLACK } },
+  codex: { dark: '#6db0ff', light: '#005fd7', tab: { bg: '#005fd7', fg: WHITE } },
+  antigravity: { dark: '#aaa6ff', light: '#5450c8', tab: { bg: '#5f5fd7', fg: WHITE } },
+  pi: { dark: '#c59bf3', light: '#704797', tab: { bg: '#875faf', fg: WHITE } },
+  opencode: { dark: '#00caca', light: '#007274', tab: { bg: '#008787', fg: WHITE } },
+  cursor: { dark: '#b1b1b1', light: '#5d5d5d', tab: { bg: '#585858', fg: WHITE } },
+}
+export const SURFACE_THEMES = Object.keys(SURFACES)
+/** The theme of the three columns somebody means by this name. Every name that is not one of the two gives green, also the ten names of before. */
+export const resolveSurfaceTheme = name => SURFACE_THEMES.includes(name) ? name : 'green'
+/** The colours of one tab. tab: 'all' or a tool. mode: 'dark' or 'light'. */
+export function surfaces(tab, theme, mode) {
+  theme = resolveSurfaceTheme(theme)
+  const mark = (tab === 'all' ? ALL_MARK[theme] : TOOL_TABS[tab])[mode]
+  return { ...SURFACES[theme][mode], ...WORDS[mode], mark, tab: tab === 'all' ? { bg: mark, fg: mode === 'dark' ? BLACK : WHITE } : { ...TOOL_TABS[tab].tab } }
+}
+
+// ── Dark or light ──
+export const BACKGROUNDS = ['auto', 'dark', 'light']
+/** --background, then MAMEMOP_BACKGROUND, then auto. A word in MAMEMOP_BACKGROUND that is none of the three gives auto. */
+export const startBackground = (flag, env = process.env) => [flag, env.MAMEMOP_BACKGROUND].find(b => BACKGROUNDS.includes(b)) ?? 'auto'
+/** Relative luminance as WCAG 2 has it, 0 to 1, of [red, green, blue] from 0 to 255. */
+export const luminance = rgb => rgb.map(v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0)
+export const modeOf = rgb => luminance(rgb) > .18 ? 'light' : 'dark'

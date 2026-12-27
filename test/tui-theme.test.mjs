@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { THEMES, PALETTES, TOOL, QUIET, ICONS, ICON, PIXELS, isTheme, themeCalled, nextTheme, themeFile, readTheme, saveTheme, startTheme, createTheme, renderMascot, isUtf8, iconSet, colorDepth, BOLD, DIM } from '../src/tui-theme.mjs'
+import { THEMES, PALETTES, TOOL, QUIET, ICONS, ICON, PIXELS, isTheme, themeCalled, nextTheme, themeFile, readTheme, saveTheme, startTheme, createTheme, renderMascot, isUtf8, iconSet, colorDepth, SURFACE_THEMES, resolveSurfaceTheme, surfaces, BACKGROUNDS, startBackground, luminance, modeOf, BOLD, DIM } from '../src/tui-theme.mjs'
 
 const TEN = ['bean', 'berry', 'citrus', 'peach', 'matcha', 'playdate', 'honey', 'strawberry', 'arcade', 'sand'], MOODS = ['secret', 'attention', 'tidy']
 /** The colours a text sets, read the way a terminal reads them: 38;5;106 is one text colour, and not a background as well. */
@@ -93,7 +93,7 @@ test('an icon comes with one blank in its own style, in a box of three cells', (
 test('icons only where the terminal brings them, or where somebody asks', () => {
   for (const env of [{ TERM_PROGRAM: 'ghostty' }, { TERM_PROGRAM: 'WezTerm' }, { TERM_PROGRAM: 'Orca' }, { TERM: 'xterm-kitty' }, { TERM: 'xterm-ghostty' }]) { assert.equal(iconSet(env), 'nerd'); for (const inside of ['TMUX', 'STY', 'ZELLIJ']) assert.equal(iconSet({ ...env, [inside]: 'x' }), 'plain') }
   for (const env of [{}, { TERM_PROGRAM: 'Apple_Terminal' }, { TERM_PROGRAM: 'iTerm.app' }, { TERM_PROGRAM: 'vscode' }, { TERM: 'xterm-256color' }]) { assert.equal(iconSet(env), 'plain'); assert.equal(iconSet({ ...env, MAMEMOP_ICONS: 'nerd' }), 'nerd'); assert.equal(iconSet({ ...env, MAMEMOP_ICONS: 'plain' }, 'nerd'), 'nerd'); assert.equal(iconSet({ ...env, MAMEMOP_ICONS: 'yes' }), 'plain') }
-  assert.deepEqual([colorDepth({ TERM: 'xterm-ghostty' }, 4), colorDepth({ TERM: 'xterm-ghostty' }, 24), colorDepth({ TERM: 'xterm' }, 4)], [8, 24, 4])
+  assert.deepEqual([colorDepth({ TERM: 'xterm-ghostty' }, 4), colorDepth({ TERM: 'xterm-ghostty' }, 24), colorDepth({ TERM: 'xterm' }, 4)], [24, 24, 4])
   assert.deepEqual([{}, { LANG: 'en_US.UTF-8' }, { LANG: 'C.utf8' }, { LANG: 'C' }, { LANG: 'en_US.UTF-8', LC_ALL: 'POSIX' }].map(isUtf8), [true, true, true, false, false])
 })
 
@@ -169,4 +169,58 @@ test('the bean has the pixels and the faces it always had', () => {
   assert.deepEqual(PIXELS.M, [254, 97]) // the one colour that is not the one of assets/logo-dark.svg
   assert.deepEqual(body[8].map(c => c ?? 0), [...Array(5).fill(113), 22, 22, ...Array(7).fill(113), 0, 0, 0, 0])
   assert.deepEqual([face('secret'), face('attention'), face('tidy')], [[[3, 6], [7, 6], [3, 7], [7, 7], [5, 8]], [[4, 6], [7, 6], [5, 8], [6, 8]], [[3, 6], [4, 6], [6, 6], [7, 6], [5, 8]]])
+})
+
+// ── The surfaces of the three columns, typed in from the design ──
+const MODES = ['dark', 'light'], hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), ratio = (a, b) => contrast(hex(a), hex(b))
+const DESIGN = {
+  green: { dark: '#121812 #1b261b #28392a #39513b', light: '#d3e4cc #dfecd9 #ebf4e7 #f8fcf6' },
+  gray: { dark: '#151515 #202020 #303030 #454545', light: '#d9d9d9 #e4e4e4 #efefef #fafafa' },
+}
+const DESIGN_WORDS = { dark: '#ececec #c2c2c2 #ffa899 #f2cf5b #9ae072', light: '#1f2321 #50565a #a8211a #6f4e00 #2a621a' }
+const DESIGN_ALL = { green: ['#87d75f', '#2f7d1e'], gray: ['#b1b1b1', '#383838'] }
+const DESIGN_TOOLS = { // [mark on dark, mark on light, tab, its words]
+  'claude-code': ['#f0883e', '#b84f00', '#d75f00', '#000000'], codex: ['#6db0ff', '#005fd7', '#005fd7', '#ffffff'], antigravity: ['#aaa6ff', '#5450c8', '#5f5fd7', '#ffffff'],
+  pi: ['#c59bf3', '#704797', '#875faf', '#ffffff'], opencode: ['#00caca', '#007274', '#008787', '#ffffff'], cursor: ['#b1b1b1', '#5d5d5d', '#585858', '#ffffff'],
+}
+const everySurface = use => { for (const theme of ['green', 'gray']) for (const mode of MODES) for (const tab of ['all', ...Object.keys(DESIGN_TOOLS)]) use(surfaces(tab, theme, mode), theme, mode, tab) }
+
+test('the surfaces, marks, tabs and words are those of the design', () => {
+  assert.deepEqual(SURFACE_THEMES, ['green', 'gray'])
+  assert.deepEqual(Object.keys(TOOL).sort(), Object.keys(DESIGN_TOOLS).sort())
+  everySurface((s, theme, mode, tab) => {
+    const i = MODES.indexOf(mode), tool = DESIGN_TOOLS[tab]
+    assert.equal([s.bg, s.kinds, s.items, s.detail].join(' '), DESIGN[theme][mode])
+    assert.equal([s.body, s.muted, s.exposed, s.check, s.good].join(' '), DESIGN_WORDS[mode])
+    assert.equal(s.mark, tool ? tool[i] : DESIGN_ALL[theme][i])
+    assert.deepEqual(s.tab, tool ? { bg: tool[2], fg: tool[3] } : { bg: DESIGN_ALL[theme][i], fg: ['#000000', '#ffffff'][i] })
+  })
+})
+
+test('every word can be read on every surface, and every mark can be seen', () => {
+  everySurface((s, theme, mode, tab) => {
+    for (const on of ['bg', 'kinds', 'items', 'detail']) {
+      for (const role of ['body', 'muted', 'exposed', 'check', 'good']) assert.ok(ratio(s[role], s[on]) >= 4.5, `${theme} ${mode} ${role} on ${on}: ${ratio(s[role], s[on])}`)
+      assert.ok(ratio(s.mark, s[on]) >= 3, `${theme} ${mode} mark of ${tab} on ${on}: ${ratio(s.mark, s[on])}`)
+    }
+    assert.ok(ratio(s.tab.fg, s.tab.bg) >= (tab === 'opencode' ? 4.3 : 4.5), `${theme} ${mode} tab ${tab}: ${ratio(s.tab.fg, s.tab.bg)}`)
+  })
+})
+
+test('every theme name of before is green now, and the ten themes of today stay', () => {
+  for (const name of [...TEN, 'retro', 'pastel', 'toy', 'green', 'nope', 'constructor', '', null, undefined]) assert.equal(resolveSurfaceTheme(name), 'green')
+  assert.equal(resolveSurfaceTheme('gray'), 'gray')
+  assert.deepEqual(surfaces('all', 'berry', 'dark'), surfaces('all', 'green', 'dark'))
+  assert.deepEqual(THEMES, TEN)
+})
+
+test('a background is light above a luminance of 0.18', () => {
+  assert.deepEqual([luminance([0, 0, 0]), Math.round(luminance([255, 255, 255]) * 1e9) / 1e9], [0, 1])
+  assert.deepEqual([[117, 117, 117], [118, 118, 118]].map(c => [luminance(c) > .18, modeOf(c)]), [[false, 'dark'], [true, 'light']])
+  for (const theme of SURFACE_THEMES) for (const mode of MODES) for (const on of ['bg', 'kinds', 'items', 'detail']) assert.equal(modeOf(hex(surfaces('all', theme, mode)[on])), mode)
+})
+
+test('--background, then MAMEMOP_BACKGROUND, then auto', () => {
+  assert.deepEqual(BACKGROUNDS, ['auto', 'dark', 'light'])
+  for (const [flag, env, want] of [[undefined, undefined, 'auto'], [undefined, 'light', 'light'], ['dark', 'light', 'dark'], ['auto', 'light', 'auto'], [undefined, 'pink', 'auto'], [undefined, '', 'auto'], ['light', 'pink', 'light']]) assert.equal(startBackground(flag, env === undefined ? {} : { MAMEMOP_BACKGROUND: env }), want)
 })

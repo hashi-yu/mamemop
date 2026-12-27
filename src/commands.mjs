@@ -10,7 +10,7 @@ import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMc
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
 import { PARTS } from './mcp.mjs'
 import { runTui } from './tui.mjs'
-import { THEMES, themeCalled } from './tui-theme.mjs'
+import { THEMES, BACKGROUNDS, themeCalled } from './tui-theme.mjs'
 import { dim, bold, red, green, yellow, cyan, pad, human, plural, num, clip, table, title, heading, bar, stat, grid, finding, footer, note, field, tree } from './render.mjs'
 
 // Mask complete values before clipping or adding colour. Selection and mutations use the originals.
@@ -1025,8 +1025,9 @@ export const COMMANDS = {
     flags: {
       theme: { arg: '<name>', help: 'start in this theme, without saving it' },
       icons: { arg: `<${ICON_SETS.join('|')}>`, help: 'nerd draws Nerd Font icons, plain works in every font' },
+      background: { arg: `<${BACKGROUNDS.join('|')}>`, help: 'the background of your terminal' },
     },
-    hiddenOptions: ['json'], // --json is rejected by tui, so its help must not offer it
+    hiddenOptions: ['json', 'background'], // --json is rejected by tui, so its help must not offer it. --background changes nothing on screen yet
     notes: [
       'Needs a terminal of at least 110 x 24. The other commands work at any size.',
       '↑ ↓ move, Enter or → opens, ← goes back, Tab and Shift+Tab switch tools, p shows this project or all of this Mac, / searches, q quits.',
@@ -1041,8 +1042,9 @@ export const COMMANDS = {
       if (opts.json) fail('tui has no JSON output (use mamemop json)')
       if (opts.theme !== undefined && themeCalled(opts.theme) === null) fail(`unknown theme "${opts.theme}" (use ${THEMES.join(', ')})`)
       if (opts.icons !== undefined && !ICON_SETS.includes(opts.icons)) fail(`unknown icons "${opts.icons}" (use ${ICON_SETS.join(' or ')})`)
+      if (opts.background !== undefined && !BACKGROUNDS.includes(opts.background)) fail(`unknown background "${opts.background}" (use ${BACKGROUNDS.join(', ')})`)
       if (!process.stdin.isTTY || !process.stdout.isTTY) fail('tui needs an interactive terminal (TTY)')
-      runTui({ color: !opts['no-color'] && !process.env.NO_COLOR, theme: opts.theme, icons: opts.icons })
+      runTui({ color: !opts['no-color'] && !process.env.NO_COLOR, theme: opts.theme, icons: opts.icons, background: opts.background })
     },
   },
   here: list('here', here),

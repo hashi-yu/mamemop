@@ -10,12 +10,18 @@ import { ORDER } from './capabilities.mjs'
 import { FIX_KINDS, planClean, planFix, planImpact, executePlan, restoreBackup } from './mutate.mjs'
 import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
 import { findScript, isMarkdown, outline } from './tui-preview.mjs'
-import { createTheme, nextTheme, saveTheme, startTheme, iconSet, colorDepth, isUtf8, THEMES, ICON, BOLD, RESET } from './tui-theme.mjs'
+import { createTheme, nextTheme, saveTheme, startTheme, iconSet, colorDepth, isUtf8, startBackground, modeOf, THEMES, ICON, BOLD, RESET } from './tui-theme.mjs'
+import { createDecoder } from './tui-input.mjs'
 import * as T from './tui-copy.mjs'
 
 const AMB = 2 // budget every East Asian Ambiguous character at its widest; safe in every terminal
 const MIN_COLS = 110, MIN_ROWS = 24 // below this there is only a notice that asks for more room
-const WIDTH_PROBE = '\x1b[1;1H─\x1b[6n' // asks where the cursor is after one such character; the answer comes in as a key
+const WIDTH_PROBE = '\x1b[1;1H─\x1b[6n' // asks where the cursor is after one such character
+const ASK_CURSOR = '\x1b[1;1H\x1b[6n' // the same without the character, for a terminal without UTF-8
+const ASK_BACKGROUND = '\x1b]11;?\x1b\\', ASK_GRAPHICS = '\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\' // the background colour, and whether it can show images
+const ANSWER_MS = 80 // how long the first frame waits for the background colour
+// How long the rest of something may take. Esc may be the start of an answer: right after a question that is likely, and later it is nearly always the key.
+const ESC_MS = 30, ESC_ASKED_MS = 250, ASKED_MS = 1000, PIECE_MS = 1000
 
 // ---- display width ----
 const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -127,11 +133,11 @@ function clean(s) {
 
 /**
  * Take over the terminal and show the interactive view. Needs a TTY on stdin and stdout; ends the process itself.
- * theme and icons: what --theme and --icons say.
+ * theme, icons and background: what --theme, --icons and --background say.
  * For the tests only: MAMEMOP_TUI_STATE_FD=<n> writes one JSON line per frame to that file descriptor,
  * MAMEMOP_TUI_SIMULATE_CRASH=1 throws after the first frame.
  */
-export function runTui({ color = true, theme: wanted, icons } = {}) {
+export function runTui({ color = true, theme: wanted, icons, background } = {}) {
   const stateFd = Number(process.env.MAMEMOP_TUI_STATE_FD) || 0
   const utf8 = isUtf8(process.env), depth = color ? colorDepth(process.env, process.stdout.getColorDepth?.() ?? 8) : 1
   const DOT = utf8 ? ' · ' : ', '
@@ -753,6 +759,8 @@ export function runTui({ color = true, theme: wanted, icons } = {}) {
   wear(startTheme(wanted))
   let themePicked = false // until the next key, the row of the tabs names the theme that t just picked
   let ambiguous = 2 // cells the terminal gives to a character like "─": 2 is safe until it has answered WIDTH_PROBE
+  const asked = startBackground(background)
+  let mode = asked === 'auto' ? 'dark' : asked, images = false // what the terminal has told: its background, and whether it can show images. No screen depends on them yet
   const size = () => ({ cols: process.stdout.columns || MIN_COLS, rows: process.stdout.rows || MIN_ROWS }) // a terminal that does not say must not be stuck on the notice
   const tooSmall = ({ cols, rows } = size()) => cols < MIN_COLS || rows < MIN_ROWS
   const listWidth = () => Math.max(52, Math.min(68, Math.floor(size().cols * 0.4 / 8) * 8 - 4)) // one width per terminal size, never per screen
@@ -767,7 +775,7 @@ export function runTui({ color = true, theme: wanted, icons } = {}) {
 
   function draw() { // { out: [{ row, x, t, s }], info: what the tests are told }
     const { cols, rows } = size(), out = [], ink = theme.ink, ascii = !utf8, small = tooSmall({ cols, rows }), phase = change.phase
-    const info = { theme: theme.name, set: ascii ? 'ascii' : iconSet(process.env, icons), ascii, cols, rows, ambiguous, scope, small, mode: 'two', phase, frames: [], bubble: null, paint: [], icons: [], tabs: [], list: [], foot: [], said: null, crumb: '', sel: null, typing, summary: null, ready: !Object.values(state.loading).some(Boolean) }
+    const info = { theme: theme.name, set: ascii ? 'ascii' : iconSet(process.env, icons), ascii, cols, rows, ambiguous, background: mode, images, scope, small, mode: 'two', phase, frames: [], bubble: null, paint: [], icons: [], tabs: [], list: [], foot: [], said: null, crumb: '', sel: null, typing, summary: null, ready: !Object.values(state.loading).some(Boolean) }
     const put = p => { if (p.row >= 0 && p.row < rows && p.t) out.push(p) }
     /** Words, cut to w cells. Gives the cell after them. raw: lines of a file, which the gate has already cleaned. */
     const words = (row, x, w, t, s = '', raw = false) => { t = raw ? plain(String(t ?? '')) : clean(t); if (w > 0 && t) put({ row, x, t: cut(t, w), s }); return x + Math.min(Math.max(0, w), sw(t)) }
@@ -1089,7 +1097,9 @@ export function runTui({ color = true, theme: wanted, icons } = {}) {
   let stopLoading = () => {}
   const knownApps = new Map() // what was found out about each app, even about one whose last file was just deleted: an undo brings it back
   function refresh() {
-    if (!state.loading.codex) reload(undefined, { runCodex: true })
+    if (state.loading.codex) return
+    if (asked === 'auto') ask(ASK_BACKGROUND)
+    reload(undefined, { runCodex: true })
   }
   // Read everything again. The cursor goes to `want`, or stays on its row, or moves to the nearest row that is left.
   function reload(want, options) { load(want, options); startLoading(options) }
@@ -1122,8 +1132,6 @@ export function runTui({ color = true, theme: wanted, icons } = {}) {
   }
   function handle(k) {
     if (k === '\x03') quit(130)
-    const width = /^\x1b\[1;([23])R$/.exec(k)
-    if (width) { ambiguous = Number(width[1]) - 1; return }
     if (tooSmall()) { if (k === 'q') quit(0); return } // no key may act on a page that nobody sees
     themePicked = false
     const nav = k[0] === '\x1b' ? KEYS[k.slice(1).replace('O', '[')] : null
@@ -1154,14 +1162,25 @@ export function runTui({ color = true, theme: wanted, icons } = {}) {
     else if (k === 'f') { const { row: r } = view(); if (fixable(r)) previewFix(proposal(r.fix)) }
     else if (k === 'u' && canStart() && undo.length) startUndo(undo.at(-1))
   }
-  function onData(s) {
-    while (s.length) {
-      let k
-      if (s[0] === '\x1b') { const m = /^\x1b(\[[0-9;]*[A-Za-z~]|O[A-Z])/.exec(s); k = m ? m[0] : '\x1b' } else k = String.fromCodePoint(s.codePointAt(0))
-      s = s.slice(k.length)
-      handle(k)
+  const decoder = createDecoder()
+  let waiting = null, askedAt = 0
+  function ask(questions) { askedAt = Date.now(); process.stdout.write(questions) }
+  function take(events) {
+    for (const e of events) {
+      if (e.type === 'key') { start(); handle(e.key) } // whoever is typing does not wait for an answer
+      else if (e.type === 'background' && asked === 'auto') { mode = modeOf(e.rgb); start() }
+      else if (e.type === 'graphics') images = e.ok
+      else if (e.type === 'cursor') { // answers come in the order of the questions, so a terminal that skipped the background does not know it
+        if (e.row === 1 && (e.col === 2 || e.col === 3)) ambiguous = e.col - 1
+        start()
+      }
     }
-    render()
+    if (started && events.length) render()
+  }
+  function onData(s) {
+    clearTimeout(waiting)
+    take(decoder.feed(s))
+    if (decoder.open) waiting = setTimeout(() => take(decoder.flush()), decoder.open === 'answer' ? PIECE_MS : Date.now() - askedAt < ASKED_MS ? ESC_ASKED_MS : ESC_MS)
   }
 
   // ---- terminal lifecycle ----
@@ -1181,11 +1200,21 @@ export function runTui({ color = true, theme: wanted, icons } = {}) {
 
   restored = false
   process.stdin.setRawMode(true)
-  process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J' + (utf8 ? WIDTH_PROBE : ''))
   process.stdin.setEncoding('utf8') // keeps characters split across reads whole
   process.stdin.on('data', onData)
-  process.stdout.on('resize', () => { forceClear = true; memo.clear(); render() })
-  render() // first interactive frame: file reads only
-  stopLoading = startPhase2(state, update)
-  if (process.env.MAMEMOP_TUI_SIMULATE_CRASH === '1') setTimeout(() => { throw new Error('simulated crash after first render') }, 60)
+  process.stdout.on('resize', () => { forceClear = true; memo.clear(); if (started) render() })
+  process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J')
+  const outer = !(process.env.TMUX || process.env.STY || process.env.ZELLIJ) // tmux and screen take the question about images for a new title of the window
+  ask((asked === 'auto' ? ASK_BACKGROUND : '') + (outer ? ASK_GRAPHICS : '') + (utf8 ? WIDTH_PROBE : ASK_CURSOR))
+  let started = false
+  const patience = setTimeout(start, ANSWER_MS)
+  if (asked !== 'auto') start()
+  function start() { // first interactive frame: file reads only
+    if (started) return
+    started = true
+    clearTimeout(patience)
+    render()
+    stopLoading = startPhase2(state, update)
+    if (process.env.MAMEMOP_TUI_SIMULATE_CRASH === '1') setTimeout(() => { throw new Error('simulated crash after first render') }, 60)
+  }
 }

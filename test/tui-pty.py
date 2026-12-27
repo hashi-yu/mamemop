@@ -196,7 +196,9 @@ class Screen:
                 elif ch >= ' ':
                     self.put(ch)
             elif self.st == 1:
-                self.st, self.par = (2, '') if ch == '[' else (0, '')
+                self.st, self.par = {'[': 2, ']': 3, '_': 3}.get(ch, 0), ''
+            elif self.st == 3:  # a question to the terminal: nothing of it is drawn, up to BEL or ESC and a backslash
+                self.st = 0 if ch == '\x07' else 1 if ch == '\x1b' else 3
             elif '@' <= ch <= '~':
                 self.st = 0
                 self.csi(self.par, ch)
@@ -385,7 +387,7 @@ MORE_RULES = ['notice', 'frames never move', 'what a row says is shown whole', '
 
 # ───────────────────────── secrets ─────────────────────────
 WINDOW = 6
-ESCAPES = re.compile(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)')
+ESCAPES = re.compile(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]_][^\x07\x1b]*(?:\x07|\x1b\\)?|.)')
 
 
 def flatten(raw):
@@ -1016,6 +1018,82 @@ def restore(how, want, command=('tui',), cols=MIN_SIZE[0], rows=MIN_SIZE[1]):
         told = how != 'crash' or b'simulated crash' in raw[raw.rfind(b'\x1b[?1049l'):]
         tag = '' if (cols, rows) == MIN_SIZE else f' {cols}x{rows}'
         return {f'{" ".join(("mamemop", *command))}{tag}: terminal restored after {how} (exit {code})': raw_mode and undone and told and code == want and termios.tcgetattr(a.s)[3] == a.base[3]}, {}, {}
+
+
+ASK_BACKGROUND, ASK_IMAGES = b'\x1b]11;?\x1b\\', b'\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\'
+DARK_REPLY, LIGHT_REPLY = b'\x1b]11;rgb:1212/1818/1212\x1b\\', b'\x1b]11;rgb:fafa/fafa/fafa\x1b\\'
+IMAGES_REPLY, NO_IMAGES_REPLY, CURSOR_REPLY = b'\x1b_Gi=31;OK\x1b\\', b'\x1b_Gi=31;ENOTSUP:query for quiet jars\x1b\\', b'\x1b[1;2R'
+
+
+def terminal_replies(cols, rows):
+    """What the terminal answers about its background and images is understood in any pieces, and none of it is ever taken for a key."""
+    tag = f'terminal replies {cols}x{rows}'; out, ok = checks(tag)
+    first = []
+
+    def session(name, pieces, want, env=None, args=(), gap=0.04, keys=b''):
+        """Answers before the first frame. pieces: what the terminal sends, each some time after the one before. want: (background, images)."""
+        with App(cols, rows, env=env, args=args) as a:
+            end = time.perf_counter() + 10
+            while b'\x1b[6n' not in a.raw and time.perf_counter() < end:
+                a.pump(0.005)
+            for i, piece in enumerate(pieces):
+                if i:
+                    time.sleep(gap)
+                os.write(a.m, piece)
+            a.wait(lambda: a.st['ready'] and (a.st['background'], a.st['images']) == want, 5, name)
+            a.scr = {n: sc for n, sc in a.scr.items() if sc.amb == a.st['ambiguous']}; a.P = next(iter(a.scr.values())); a.check_frame()
+            st = a.st
+            ok(f'{name}: {want[0]}, and nothing was taken for a key', (st['page'], st['mode'], st['index'], st['typing'], st['scope'], st['theme']) == ('all:', 'two', 0, False, 'global', 'bean'), st)
+            first.append(a.first_ms)
+            a.key(b'/').key(b'j'); ok(f'{name}: the next keys arrive', a.st['typing'] and a.st['filter'] == 'j', a.st)
+            ok(f'{name}: q exits 0', a.key(ESC).finish() == 0); out.update(a.verdicts(f'{tag}, {name}'))
+            return a
+
+    a = session('dark', [DARK_REPLY + IMAGES_REPLY + CURSOR_REPLY], ('dark', True))
+    ok('it asks for the background, images and the width once, in this order', a.raw.count(ASK_BACKGROUND) == a.raw.count(ASK_IMAGES) == a.raw.count(b'\x1b[6n') == 1 and a.raw.index(ASK_BACKGROUND) < a.raw.index(ASK_IMAGES) < a.raw.index(b'\x1b[6n'))
+    session('light', [LIGHT_REPLY + NO_IMAGES_REPLY + CURSOR_REPLY], ('light', False))
+    session('light with BEL and 2 digits', [b'\x1b]11;rgb:fa/fa/fa\x07' + CURSOR_REPLY], ('light', False))
+    whole = LIGHT_REPLY + IMAGES_REPLY + CURSOR_REPLY
+    n = len(LIGHT_REPLY)
+    for at, where in ((1, 'after its first ESC'), (12, 'inside the colour'), (n - 1, 'inside its end'), (n + 1, 'after the ESC of the images'), (n + 6, 'inside the images'), (len(whole) - 2, 'inside the width')):
+        session(f'light, cut {where}', [whole[:at], whole[at:]], ('light', True), gap=0.12)
+    session('light, one byte at a time', [bytes([b]) for b in whole], ('light', True), gap=0.004)
+    session('only the width', [CURSOR_REPLY], ('dark', False))
+    session('the width first, the background late', [CURSOR_REPLY, LIGHT_REPLY + IMAGES_REPLY], ('light', True), gap=0.3)
+    session('no answer', [], ('dark', False))
+    a = session('--background light', [IMAGES_REPLY + CURSOR_REPLY], ('light', True), args=['--background', 'light'], env={'MAMEMOP_BACKGROUND': 'dark'})
+    ok('--background asks for no colour', ASK_BACKGROUND not in a.raw)
+    a = session('MAMEMOP_BACKGROUND=light', [CURSOR_REPLY], ('light', False), env={'MAMEMOP_BACKGROUND': 'light'})
+    ok('MAMEMOP_BACKGROUND asks for no colour', ASK_BACKGROUND not in a.raw)
+    a = session('in tmux', [LIGHT_REPLY + CURSOR_REPLY], ('light', False), env={'TMUX': 'x'})
+    ok('tmux is not asked about images', ASK_IMAGES not in a.raw)
+    slow = statistics.median(first)
+    ok(f'first frame: median {slow:.0f} ms, at most {max(first):.0f} ms (under 500)', slow < 500)
+
+    with App(cols, rows) as a:  # late, and between keys
+        a.ready().key(b'/').type('ab')
+        a.key(LIGHT_REPLY + IMAGES_REPLY); ok('an answer while you search is not in the search', a.st['filter'] == 'ab' and (a.st['background'], a.st['images']) == ('light', True), a.st)
+        a.key(b'j' + DARK_REPLY + b'q'); ok('keys around an answer all arrive', a.st['filter'] == 'abjq' and a.st['background'] == 'dark', a.st)
+        os.write(a.m, LIGHT_REPLY[:9]); time.sleep(0.3); a.key(LIGHT_REPLY[9:] + b'x'); ok('nor is one in two pieces', a.st['filter'] == 'abjqx' and a.st['background'] == 'light', a.st)
+        a.key(ESC); ok('Esc still ends the search', a.st['filter'] is None, a.st)
+        os.write(a.m, DARK_REPLY + b'q'); ok('q right behind an answer exits 0', a.finish(k=None) == 0); out.update(a.verdicts(f'{tag}, late'))
+    return out, {}, {}
+
+
+def background_again(cols, rows):
+    """r asks for the background again."""
+    global EXPECTED_CODEX_CALLS
+    tag = f'background again {cols}x{rows}'; out, ok = checks(tag)
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-background-{cols}'))
+    n0 = codex_calls()
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets) as a:
+        a.ready().key(DARK_REPLY); ok('dark at first', a.st['background'] == 'dark')
+        a.key(b'r'); ok('r asks again', a.raw.count(ASK_BACKGROUND) == 2)
+        a.key(LIGHT_REPLY).wait(lambda: a.st['background'] == 'light', 5, 'the light background'); ok('and a terminal that is light now is light', True)  # frames of the background loading come in between
+        a.wait(lambda: a.st['ready'], what='refresh'); a.check_frame(); ok('it stays light', a.st['background'] == 'light' and a.st['page'] == 'all:')
+        ok('q exits 0', a.finish() == 0); out.update(a.verdicts(tag))
+    EXPECTED_CODEX_CALLS += codex_calls() - n0
+    return out, {}, {}
 
 
 def colorless(cols, rows):
@@ -2434,7 +2512,7 @@ def copy_checks(check):
     check('copy: names and finding titles are 6 words or fewer', all(len(s.split()) <= 6 or fixed.match(s) for s in cat['short']), [s for s in cat['short'] if len(s.split()) > 6])
     real = {c: subprocess.run(['node', CLI, c.split()[1], '--help'], capture_output=True).returncode == 0 for c in set(cat['commands'])}
     check('copy: every command it names is a real one', real and all(real.values()), real)
-    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs', 'tui-preview.mjs', 'tui-theme.mjs', 'capabilities.mjs'):
+    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs', 'tui-input.mjs', 'tui-preview.mjs', 'tui-theme.mjs', 'capabilities.mjs'):
         src = read(os.path.join(REPO, 'src', fn))
         code = src.replace(next((l for l in src.split('\n') if l.startswith('const NO_START')), '\0'), '').replace(r'[\s,、]', '')
         check(f'{fn}: 0 Japanese and 0 personal paths in the source', src and not JP.search(code) and not re.search(r'/Users/|/home/', src))
@@ -2566,7 +2644,7 @@ def codex_only_on_r(check):
 OTHER_SIZES = [MIN_SIZE, (200, 60)]
 SMALL_SIZES = [(109, 24), (110, 23), (109, 60), (200, 23), (80, 24), (60, 16), (40, 12), (20, 6)]
 SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in SIZES}
-SMOKE_KEYS = ('startup', 'real_scenario', 'codex_key', 'redaction_smoke', 'config_roots', 'restore')
+SMOKE_KEYS = ('startup', 'real_scenario', 'codex_key', 'redaction_smoke', 'config_roots', 'restore', 'terminal_replies')
 SCENARIO_DOCS = {
     'tool_overview_edges': '110x30 and 160x45 (--size picks one): settings files with keys and values nobody expects, and files that cannot be read',
     'tool_overview': '110x30 and 160x45 (--size picks one): key settings, Set up and Not set up yet of all 5 tools, with 0 leaks',
@@ -2597,6 +2675,8 @@ SCENARIO_DOCS = {
     'too_small': 'fixed 8 sizes below 110x24 (ignores --size): only the notice, no key but q and Ctrl+C, NO_COLOR, ASCII, themes and 0 leaks',
     'too_small_live': 'fixed 160x45 and smaller (ignores --size): page, selection, search and open dialogs come back, and nothing unseen is confirmed',
     'restore': '--size (default 110x24): terminal restored after q, Ctrl+C, crash, SIGTERM, SIGHUP and bare q',
+    'terminal_replies': '110x30 (--size picks one): dark, light, cut, late and missing answers about the background and images, with 0 of them taken for a key (used by --smoke)',
+    'background_again': '110x30 (--size picks one): r asks for the background again (used by --smoke)',
     'colorless': '110x30 and 160x45 (--size picks one): colour, --no-color and NO_COLOR output',
     'redaction_smoke': '110x30 and 160x45 (--size picks one): fast mock-HOME redaction and navigation (used by --smoke)',
     'config_roots': '110x30 and 160x45 (--size picks one): custom CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR paths, credential exclusion and navigation (used by --smoke)',
@@ -2740,6 +2820,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
             task('restore', restore, how, want, ('tui',), *restore_size, size=restore_size)
             for how, want in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))
         ] + [task('restore', restore, 'q', 0, (), *restore_size, size=restore_size)]),
+        group('terminal_replies', 'what the terminal answers is never a key', [
+            task(fn.__name__, fn, c, r, size=(c, r)) for fn in (terminal_replies, background_again) for c, r in sizes[:1]
+        ]),
         group('colour', 'colour', [
             task('colorless', colorless, c, r, size=(c, r)) for c, r in sizes
         ]),
@@ -2841,6 +2924,8 @@ TASK_WEIGHTS = {
     'too_small': 5.0,
     'too_small_live': 12.0,
     'restore': 0.45,
+    'terminal_replies': 14.0,
+    'background_again': 1.5,
     'colorless': {(110, 30): 2.0, (160, 45): 2.2},
     'redaction_smoke': 1.5,
     'config_roots': 1.5,

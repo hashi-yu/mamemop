@@ -1259,6 +1259,13 @@ test('CLI help matches options, table mode and summaries with CLI behavior', () 
     for (const name of ['nerd', 'plain']) assert.match(run('tui', '--icons', name).err, /needs an interactive terminal/)
     assert.match(run('tui', '--icons').err, /--icons needs a value/)
     for (const name of ['status', 'skills', 'json']) assert.deepEqual(run(name, '--icons', 'nerd'), { code: 1, out: '', err: `mamemop: unknown option --icons for "${name}" (see mamemop ${name} --help)\n` })
+
+    // --background too, with 3 values. No help names it before a screen depends on it.
+    for (const text of [top.out, tui.out]) assert.doesNotMatch(text, /background/i)
+    for (const name of ['nope', '', 'Dark', 'toString']) assert.deepEqual(run('tui', `--background=${name}`), { code: 1, out: '', err: `mamemop: unknown background "${name}" (use auto, dark, light)\n` })
+    for (const name of ['auto', 'dark', 'light']) assert.match(run('tui', '--background', name).err, /needs an interactive terminal/)
+    assert.match(run('tui', '--background').err, /--background needs a value/)
+    for (const name of ['status', 'skills', 'json']) assert.deepEqual(run(name, '--background', 'dark'), { code: 1, out: '', err: `mamemop: unknown option --background for "${name}" (see mamemop ${name} --help)\n` })
     assert.ok(!fs.existsSync(h.at('.config')))
 
     // 2. top-level options do not advertise --apply; it is scoped to clean, fix and backup.
