@@ -1,5 +1,9 @@
 // Compares mamemop with the real Claude Code and the real Codex. Not part of `npm test`: it needs both on PATH, and macOS.
-//   node test/live/skills.mjs --case state [--only <shape>]
+//   node test/live/skills.mjs --case state [--only <shape>]    what is on and off, against the lists of the agents
+//   node test/live/skills.mjs --case write [--only <shape>]    Codex edits config.toml for a change, and the undo gives every byte and attribute back
+//   node test/live/skills.mjs --case fuzz                      random orders: 2000 with Claude Code, 400 with both
+//   node test/live/skills.mjs --case full                      a full disk, on a disk image that is made and detached again
+//   node test/live/skills.mjs --case race                      something else that never stops saving the same file
 // Every shape gets a HOME, a repository and a TMPDIR of its own in a temporary folder. Everything runs in a sandbox that cannot write
 // to the real HOME, cannot read its agent settings and cannot start `security`. A server in this file stands in for the model.
 import assert from 'node:assert/strict'
@@ -16,7 +20,8 @@ const REPO = fileURLToPath(new URL('../../', import.meta.url)), CLI = path.join(
 const REAL_HOME = os.homedir()
 const arg = name => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1] }
 if (process.platform !== 'darwin') { console.log('skipped: this needs the macOS sandbox'); process.exit(0) }
-if (arg('--case') !== 'state') { console.error('usage: node test/live/skills.mjs --case state [--only <shape>]'); process.exit(2) }
+const CASE = arg('--case')
+if (!['state', 'write', 'fuzz', 'full', 'race'].includes(CASE)) { console.error('usage: node test/live/skills.mjs --case state|write|fuzz|full|race [--only <shape>]'); process.exit(2) }
 
 const LAB = fs.realpathSync(fs.mkdtempSync('/private/tmp/mm-live.'))
 const PROFILE = path.join(LAB, 'sandbox.sb')
@@ -132,9 +137,10 @@ const REAL_CODEX = fs.realpathSync(find('codex') || assert.fail('codex is not on
 const BIN = path.join(LAB, 'bin'), BASE_BIN = path.join(LAB, 'base-bin'), BASE_PATH = `${BASE_BIN}:/usr/bin:/bin:/usr/sbin:/sbin`, PATH = `${BIN}:${BASE_PATH}`
 link(process.execPath, path.join(BASE_BIN, 'node')); link(REAL_CLAUDE, path.join(BASE_BIN, 'claude')); link(REAL_CODEX, path.join(BIN, 'codex'))
 const envOf = (l, more = {}) => ({ HOME: l.home, PATH, TMPDIR: l.tmp, TERM: 'xterm-256color', LANG: 'en_US.UTF-8', SHELL: '/bin/bash', USER: 'lab', ANTHROPIC_API_KEY: 'lab-dummy', ANTHROPIC_BASE_URL: MODEL, OPENAI_API_KEY: 'lab-dummy', DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ...more })
-function run(l, cwd, env, ...command) {
+function run(l, cwd, env, ...command) { return runFor(60000, l, cwd, env, ...command) }
+function runFor(timeout, l, cwd, env, ...command) {
   return new Promise(resolve => {
-    const child = spawn('/usr/bin/sandbox-exec', ['-f', PROFILE, ...command], { cwd, env: envOf(l, env), stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 })
+    const child = spawn('/usr/bin/sandbox-exec', ['-f', PROFILE, ...command], { cwd, env: envOf(l, env), stdio: ['ignore', 'pipe', 'pipe'], timeout })
     let out = '', err = ''
     child.stdout.on('data', d => { out += d }); child.stderr.on('data', d => { err += d })
     child.on('close', code => resolve({ code, out, err }))
@@ -220,18 +226,173 @@ async function check(l, cwd, bad, { env = {}, codex = true, unknown: mayBeUnknow
   for (const md of truth.keys()) if (!seen.has(md)) bad(`Codex lists ${path.relative(l.root, md)}, mamemop does not`)
 }
 
-const started = Date.now(), only = arg('--only')
-try {
-  const queue = Object.entries(SHAPES).filter(([name]) => !only || only.split(',').includes(name))
-  const work = async () => {
+// ---- writing: the engine of mamemop, in the sandbox, with a disposable HOME ----
+const ENGINE = JSON.stringify(new URL('../../src/changes.mjs', import.meta.url).href), JSON_EDIT = JSON.stringify(new URL('../../src/json-edit.mjs', import.meta.url).href)
+const DRIVER = `const C = await import(${ENGINE}), [verb, arg] = process.argv.slice(1)
+  console.log(JSON.stringify(verb === 'undo' ? C.undoRecord(arg) : C.applyChanges({ label: 'live', changes: JSON.parse(arg) })))`
+async function engine(l, verb, arg) {
+  const { out, err } = await run(l, l.repo, {}, 'node', '--input-type=module', '-e', DRIVER, verb, typeof arg === 'string' ? arg : JSON.stringify(arg))
+  try { return JSON.parse(out) } catch { return { ok: false, why: `crashed: ${err.slice(0, 500)}` } }
+}
+const sh = (cmd, ...args) => execFileSync(cmd, args, { encoding: 'utf8' })
+/** Everything about a settings file that an undo has to give back: a link and where it leads, bytes, mode, extended attributes, access rules. */
+const everything = f => { const real = fs.realpathSync(f), st = fs.lstatSync(real); return { link: fs.lstatSync(f).isSymbolicLink() ? fs.readlinkSync(f) : null, bytes: fs.readFileSync(real, 'latin1'), mode: st.mode, attributes: sh('/usr/bin/xattr', '-lx', real), rules: sh('/bin/ls', '-le', real).split('\n').slice(1).join('\n') } }
+const leftovers = (...dirs) => dirs.filter(fs.existsSync).flatMap(dir => fs.readdirSync(dir, { recursive: true }).filter(n => /mamemop-tmp|mamemop-codex-|mamemop-backups\/.|(^|\/)\.(new|gone|lock)-/.test(n)))
+const configOf = l => path.join(l.home, '.codex/config.toml'), reshape = (l, fn) => fs.writeFileSync(configOf(l), fn(fs.readFileSync(configOf(l), 'utf8')))
+const claudeChange = (l, name, before, after) => ({ via: 'json', file: l.user, path: ['skillOverrides', name], before, after })
+const codexChange = (l, name, on) => ({ via: 'codex-skill', file: configOf(l), skill: l.md(name), before: !on, after: on, cwd: l.repo })
+// name: [what is set up, the skill to change (default alpha), turn it on (default off), why it has to be refused]
+const WRITES = {
+  plain: [() => {}],
+  'crlf-bom': [l => reshape(l, s => '\uFEFF' + s.replace(/\n/g, '\r\n'))],
+  'crlf-bom-on': [l => { l.rule(`path = "${l.md('alpha')}"`); reshape(l, s => '\uFEFF' + s.replace(/\n/g, '\r\n')) }, { on: true }],
+  'linked-config': [l => { fs.mkdirSync(path.join(l.home, 'dotfiles')); fs.renameSync(configOf(l), path.join(l.home, 'dotfiles/config.toml')); link('../dotfiles/config.toml', configOf(l)) }],
+  'literal-on': [l => l.rule(`path = '${l.md('alpha')}'`), { on: true }],
+  'tilde-on': [l => l.rule('path = "~/.agents/skills/alpha/SKILL.md"'), { on: true, either: true }],
+  'name-on': [l => l.rule('name = "alpha"'), { on: true, either: true }],
+  comment: [l => { fs.appendFileSync(configOf(l), '\n# why I turned this off'); l.rule(`path = "${l.md('alpha')}"`); fs.appendFileSync(configOf(l), '\n[tools]\n# keep me\nweb_search = true\n') }, { on: true }],
+  'comment-in-rule': [l => { l.rule(`path = "${l.md('alpha')}" # mine`); fs.appendFileSync(configOf(l), '# keep me too\n[tools]\nweb_search = true\n') }, { on: true, either: true }],
+  'inline-loses': [l => write(configOf(l), `[skills]\nconfig = [ { path = "${l.md('beta')}", enabled = false } ] # keep\n`), { why: /Codex would/ }],
+  quote: [l => skill(path.join(l.home, '.agents/skills/a"b')), { name: 'a"b' }],
+  backslash: [l => skill(path.join(l.home, '.agents/skills/x-back\\slash')), { name: 'x-back\\slash' }],
+  'no-file': [l => fs.rmSync(configOf(l))],
+  both: [l => { write(l.user, '{\n  "model": "sonnet"\n}\n') }, { both: true }],
+}
+async function writes(l, bad, name) {
+  const [setup, { name: skillName = 'alpha', on = false, why, either, both } = {}] = WRITES[name], file = configOf(l)
+  setup(l)
+  const files = [file, ...(both ? [l.user] : [])].filter(fs.existsSync)
+  for (const f of files) { const real = fs.realpathSync(f); fs.chmodSync(real, 0o640); sh('/usr/bin/xattr', '-w', 'com.example.tag', 'red', real); sh('/bin/chmod', '+a', 'everyone allow read', real) }
+  const was = files.map(everything), md = fs.realpathSync(l.md(skillName)), before = await codexSkills(l, l.repo)
+  if (before.get(md) !== (on ? 'off' : 'on')) return bad(`the setup is wrong: Codex says ${before.get(md)}`)
+  const changes = [codexChange(l, skillName, on), ...(both ? [claudeChange(l, 'alpha', undefined, 'off'), claudeChange(l, 'solo', undefined, 'off')] : [])], r = await engine(l, 'apply', changes)
+  const unchanged = () => files.length ? assert.deepEqual(files.map(everything), was) : assert.ok(!fs.existsSync(file))
+  if (!r.ok && (why || either)) {
+    if (!/Codex would|another rule/.test(r.why) || why && !why.test(r.why)) bad(`refused for another reason: ${r.why}`)
+    unchanged(); if (leftovers(l.home, l.tmp).length) bad(`left behind: ${leftovers(l.home, l.tmp)}`)
+    return `refused: ${r.why}`
+  }
+  if (!r.ok || why) return bad(r.ok ? 'was not refused' : r.why)
+  const after = await codexSkills(l, l.repo), wanted = on ? 'on' : 'off'
+  if (after.get(md) !== wanted) bad(`Codex says ${after.get(md)}, not ${wanted}`)
+  for (const [k, v] of before) if (k !== md && after.get(k) !== v) bad(`${k} went from ${v} to ${after.get(k)}`)
+  if (both) { const list = await claudeSkills(l, l.repo); for (const n of ['alpha', 'solo']) if (list.has(n)) bad(`Claude Code still offers ${n}`); if (!list.has('beta')) bad('Claude Code lost beta') }
+  if (name.startsWith('crlf')) { const t = fs.readFileSync(file, 'utf8'); if (!t.startsWith('\uFEFF') || /[^\r]\n/.test(t)) bad('line ends or the mark at the start were lost') }
+  if (name === 'comment' && !fs.readFileSync(file, 'utf8').includes('# keep me')) bad('a comment was lost')
+  const now = files.map(everything); now.forEach((f, i) => assert.deepEqual({ ...f, bytes: 0 }, { ...was[i], bytes: 0 }))
+  const back = await engine(l, 'undo', r.id)
+  if (!back.ok) return bad(`undo: ${back.why}`)
+  unchanged(); if (leftovers(l.home, l.tmp).length) bad(`left behind: ${leftovers(l.home, l.tmp)}`)
+  if ((await codexSkills(l, l.repo)).get(md) !== before.get(md)) bad('Codex says something else after the undo')
+}
+
+async function fuzz() {
+  const parts = [['claude', 1, 1000], ['claude', 1001, 2000], ...Array.from({ length: 6 }, (_, i) => ['both', Math.floor(i * 400 / 6) + 1, Math.floor((i + 1) * 400 / 6)])], l = lab('fuzz')
+  let seen = 0
+  const queue = [...parts], work = async () => {
     for (let next; (next = queue.shift());) {
-      const [name, setup] = next, l = lab(name), more = setup(l) || {}, found = []
-      for (const cwd of [more.cwd || l.repo].flat()) await check(l, cwd, text => found.push(`${name} in ${path.relative(l.root, cwd)}: ${text}`), more)
-      problems.push(...found)
-      console.log(`${found.length ? 'FAIL' : 'ok  '} ${name}${found.map(p => '\n     ' + p).join('')}`)
+      const [kind, from, to] = next, { code, out } = await runFor(1.8e6, l, l.repo, { MAMEMOP_FUZZ: `${kind}:${from}-${to}` }, 'node', '--test', path.join(REPO, 'test/changes.test.mjs'))
+      if (code !== 0 || !out.includes(`${to - from + 1} random orders`)) problems.push(`${kind} ${from}-${to}: ${out.slice(0, 3000)}`); else seen += to - from + 1
+      console.log(`${code ? 'FAIL' : 'ok  '} ${kind}, seeds ${from} to ${to}`)
     }
   }
-  await Promise.all(Array.from({ length: 4 }, work)) // the shapes share nothing
+  await Promise.all(Array.from({ length: 4 }, work))
+  if (leftovers(l.tmp).length) problems.push(`left behind: ${leftovers(l.tmp)}`)
+  return `${seen} of 2400 random orders without a violation`
+}
+
+/** Leaves 0 to 140 KB on a small disk image that holds HOME, and then changes and undoes. */
+async function full() {
+  const image = path.join(LAB, 'full.dmg'), disk = path.join(LAB, 'disk'), filler = path.join(disk, 'filler'), l = lab('full'), counts = { ok: 0, refused: 0 }
+  fs.mkdirSync(disk)
+  sh('/usr/bin/hdiutil', 'create', '-size', '8m', '-fs', 'HFS+', '-volname', 'mmfull', '-quiet', image); sh('/usr/bin/hdiutil', 'attach', image, '-mountpoint', disk, '-nobrowse', '-quiet')
+  try {
+    const home = path.join(disk, 'home'), on = { ...l, home, user: path.join(home, '.claude/settings.json') }
+    const all = () => fs.readdirSync(home, { recursive: true }).sort().map(f => { const at = path.join(home, f), s = fs.lstatSync(at); return `${f} ${s.mode} ${s.isSymbolicLink() ? fs.readlinkSync(at) : s.isFile() ? crypto.createHash('sha1').update(fs.readFileSync(at)).digest('hex') : ''}` }).filter(f => !f.startsWith('.mamemop-backups'))
+    const fill = free => { const fd = fs.openSync(filler, 'w'); for (const size of [65536, 4096, 512]) try { for (;;) fs.writeSync(fd, Buffer.alloc(size, 1)) } catch {} fs.closeSync(fd); fs.truncateSync(filler, Math.max(0, fs.statSync(filler).size - free * 1024)) }
+    for (const verb of ['apply', 'undo']) for (let free = 0; free <= 140; free += 4) {
+      fs.rmSync(home, { recursive: true, force: true }); fs.cpSync(l.home, home, { recursive: true, verbatimSymlinks: true })
+      write(on.user, JSON.stringify({ model: 'sonnet', pad: 'x'.repeat(30000) }, null, 2)); write(path.join(home, '.agents/skills/beta/big.txt'), 'x'.repeat(20000))
+      const changes = [claudeChange(on, 'solo', undefined, 'off'), { via: 'path', path: path.join(home, '.claude/skills/alpha'), after: { kind: 'absent' } }, { via: 'path', path: path.join(home, '.agents/skills/beta'), after: { kind: 'symlink', target: 'alpha' } }]
+      const id = verb === 'undo' ? (await engine(on, 'apply', changes)).id : null, before = all()
+      fill(free)
+      const r = await engine(on, verb, id ?? changes), at = `${verb} with ${free} KB left`
+      fs.rmSync(filler)
+      if (r.ok) { counts.ok++; if (JSON.stringify(all()) === JSON.stringify(before)) problems.push(`${at}: nothing was changed`); continue }
+      counts.refused++
+      if (!/the disk is full/.test(r.why)) problems.push(`${at}: ${r.why}`)
+      try { assert.deepEqual(all(), before) } catch (err) { problems.push(`${at}: refused, but files changed: ${err.message}`) }
+      const left = leftovers(home).filter(n => verb === 'apply' || !n.startsWith(`.mamemop-backups/${id}`))
+      if (left.length) problems.push(`${at}: left behind: ${left}`)
+      if (verb === 'undo') { const again = await engine(on, 'undo', id); if (!again.ok) problems.push(`${at}: with room again, the undo says ${again.why}`) }
+    }
+  } finally { try { sh('/usr/bin/hdiutil', 'detach', disk, '-quiet') } catch { sh('/usr/bin/hdiutil', 'detach', disk, '-force', '-quiet') } }
+  if (sh('/usr/bin/hdiutil', 'info').includes(LAB) || sh('/sbin/mount').includes(LAB)) problems.push('the disk image is still attached')
+  if (!counts.refused || !counts.ok) problems.push('the sizes do not cover both a refusal and a success')
+  return `full disk: ${counts.refused} refused with nothing changed, ${counts.ok} had room; the disk image is detached`
+}
+
+const TOGGLES = `const C = await import(${ENGINE}), { getJson } = await import(${JSON_EDIT}), fs = await import('node:fs'), [which, times, file, skill, cwd] = process.argv.slice(1)
+  const count = { ok: 0, refused: 0, broken: [] }, isOff = () => fs.readFileSync(file, 'utf8').includes(JSON.stringify(skill) + '\\nenabled = false')
+  for (let i = 0; i < +times; i++) {
+    let change
+    if (which === 'claude') { const before = getJson(fs.readFileSync(file, 'utf8'), ['skillOverrides', 'alpha']); change = { via: 'json', file, path: ['skillOverrides', 'alpha'], before, after: before === undefined ? 'off' : undefined } }
+    else { const off = isOff(); change = { via: 'codex-skill', file, skill, before: !off, after: off, cwd } }
+    const r = C.applyChanges({ label: 'race', changes: [change] })
+    r.ok ? count.ok++ : count.refused++
+    if (r.kept || !r.ok && !/just now|at the same moment|since the preview/.test(r.why)) count.broken.push(r.why)
+    await new Promise(done => setTimeout(done, 2))
+  }
+  console.log(JSON.stringify(count))`
+const SAVER = `const fs = require('fs'), [which, file, stop] = process.argv.slice(1); let i = 0
+  ;(function save() {
+    const text = fs.readFileSync(file, 'utf8')
+    fs.writeFileSync(file + '.w', which === 'claude' ? text.replace(/\\n}\\n$/, ',\\n  "k' + i + '": 1\\n}\\n') : text + '# k' + i + '.\\n'); fs.renameSync(file + '.w', file); i++
+    fs.existsSync(stop) ? console.log(i) : setTimeout(save, which === 'claude' ? Math.random() * 4 : 30 + Math.random() * 120)
+  })()`
+/** Another program reads the file, adds a line and saves it, over and over, much more often than any real one. How many of its saves does a change of ours swallow? */
+async function race() {
+  const said = []
+  for (const [which, rounds, times] of [['claude', 5, 300], ['codex', 1, 40]]) {
+    let saves = 0, lost = 0, ok = 0, refused = 0
+    for (let round = 0; round < rounds; round++) {
+      const l = lab(`race-${which}-${round}`), file = which === 'claude' ? l.user : configOf(l), stop = path.join(l.root, 'stop')
+      if (which === 'claude') write(file, '{\n  "model": "sonnet"\n}\n')
+      const saver = run(l, l.repo, {}, 'node', '-e', SAVER, which, file, stop)
+      await new Promise(done => setTimeout(done, 150))
+      const { out, err } = await run(l, l.repo, {}, 'node', '--input-type=module', '-e', TOGGLES, which, String(times), file, l.md('alpha'), l.repo)
+      write(stop, '')
+      const n = +(await saver).out, text = fs.readFileSync(file, 'utf8'), count = out ? JSON.parse(out) : { ok: 0, refused: 0, broken: [err.slice(0, 500)] }
+      if (which === 'claude') JSON.parse(text)
+      saves += n; ok += count.ok; refused += count.refused
+      for (let i = 0; i < n; i++) if (!text.includes(which === 'claude' ? `"k${i}"` : `# k${i}.`)) lost++
+      problems.push(...count.broken.map(why => `${which}: ${why}`), ...leftovers(l.tmp, path.join(l.home, '.claude'), path.join(l.home, '.codex')).map(n => `${which}: left behind: ${n}`))
+    }
+    if (!saves || !ok || lost / saves > 3 / 617) problems.push(`${which}: too many saves were lost, or nothing happened`)
+    said.push(`${which}: ${lost} of ${saves} saves from elsewhere lost, ${ok} changes made, ${refused} refused`)
+  }
+  return said.join('\n')
+}
+
+const started = Date.now(), only = arg('--only')
+let summary = ''
+try {
+  const shapes = { state: SHAPES, write: WRITES }[CASE]
+  if (shapes) {
+    const queue = Object.keys(shapes).filter(name => !only || only.split(',').includes(name)), count = queue.length
+    const work = async () => {
+      for (let name; (name = queue.shift());) {
+        const l = lab(name), found = []
+        let note
+        if (CASE === 'state') { const more = SHAPES[name](l) || {}; for (const cwd of [more.cwd || l.repo].flat()) await check(l, cwd, text => found.push(`${name} in ${path.relative(l.root, cwd)}: ${text}`), more) }
+        else try { note = await writes(l, text => { found.push(`${name}: ${text}`) }, name) } catch (err) { found.push(`${name}: ${err.stack}`) }
+        problems.push(...found)
+        console.log(`${found.length ? 'FAIL' : 'ok  '} ${name}${note ? `, ${note}` : ''}${found.map(p => '\n     ' + p).join('')}`)
+      }
+    }
+    await Promise.all(Array.from({ length: 4 }, work)) // the shapes share nothing
+    summary = CASE === 'state' ? `${compared} answers compared with the agents, ${inTui} in the TUI, ${unknown} unknown because of a relative rule` : `${count} shapes changed by Codex itself and undone`
+  } else summary = await { fuzz, full, race }[CASE]()
   let running = ''
   try { running = execFileSync('pgrep', ['-fl', `codex-app-child|app-server.*${path.basename(LAB)}`], { encoding: 'utf8' }) } catch {}
   if (running.includes(path.basename(LAB))) problems.push(`still running: ${running}`)
@@ -239,5 +400,6 @@ try {
   server.close()
   fs.rmSync(LAB, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }
-console.log(`${compared} answers compared with the agents, ${inTui} in the TUI, ${unknown} unknown because of a relative rule, ${problems.length} mismatches, ${Math.round((Date.now() - started) / 1000)} s`)
+if (CASE !== 'state' && CASE !== 'write') for (const p of problems) console.log(`FAIL ${p}`)
+console.log(`${summary}, ${problems.length} ${CASE === 'state' ? 'mismatches' : 'problems'}, ${Math.round((Date.now() - started) / 1000)} s`)
 process.exit(problems.length ? 1 : 0)
