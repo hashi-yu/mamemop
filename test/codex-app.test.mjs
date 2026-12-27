@@ -23,7 +23,16 @@ const list = (dir, scope) => { let names = []; try { names = fs.readdirSync(dir)
 require('readline').createInterface({ input: process.stdin }).on('line', line => {
   const m = JSON.parse(line), say = body => console.log(JSON.stringify({ id: m.id, ...body }))
   if (m.method === 'initialize') return say({ result: {} })
+  if (m.method === 'skills/config/write') {
+    if (plan.mode === 'die-midway') process.exit(3)
+    if (plan.mode === 'hang-midway') { process.on('SIGTERM', () => {}); return }
+    if (plan.mode === 'error-midway') return say({ error: { code: 1, message: 'config.toml says TOP-SECRET' } })
+    const p = JSON.stringify(m.params.path), text = fs.readFileSync(X + '/config.toml', 'utf8'), kept = text.split(/^(?=\[)/m).filter(b => !(b.startsWith('[[skills.config]]') && b.includes('path = ' + p))).join('')
+    fs.writeFileSync(X + '/config.toml', (plan.mode === 'loses' ? kept.replace(/^#.*\n/m, '') : kept) + (m.params.enabled ? '' : '\n[[skills.config]]\npath = ' + p + '\nenabled = false\n'))
+    return say({ result: { effectiveEnabled: m.params.enabled } })
+  }
   if (m.method !== 'skills/list') return
+  if (plan.rules) { const text = fs.readFileSync(X + '/config.toml', 'utf8'); plan.off = [...text.matchAll(/^path = (".*")\nenabled = false$/gm)].map(x => JSON.parse(x[1])).concat(plan.always || [], plan.mode === 'too-much' && text.includes('enabled = false') ? ['beta/SKILL.md'] : []) }
   fs.writeFileSync(X + '/state.sqlite', 'x')
   const cwd = m.params.cwds[0]
   if (plan.mode === 'error') return say({ error: { code: 1, message: 'config.toml says TOP-SECRET' } })
@@ -205,4 +214,78 @@ test('skills --json keeps every key it had, in a project it lists the skills of 
   assert.equal(rows.find(r => r.name === 'rcc').state['claude-code'].value, 'on')
   assert.match(l.cli(['skills']).stdout, /Claude Code does not use .*repo\/\.claude\/settings\.json: skillOverrides has a value for "rcc"/)
   assert.match(l.cli(['skill', 'alpha']).stdout, /state\s+claude-code off\s+set by ~\/\.claude\/settings\.json/)
+})
+
+// ---- turning a skill on or off in a text ----
+const EDIT = `const { editCodexSkills } = await import(${JSON.stringify(APP)}); const { text, edits } = JSON.parse(process.argv[1]), r = editCodexSkills(text, edits)
+  console.log(JSON.stringify(r.ok ? { ...r, before: [...r.before], after: [...r.after] } : r))`
+const editLab = t => {
+  const l = lab(t), md = n => l.at('home/.agents/skills', n, 'SKILL.md')
+  for (const n of ['alpha', 'beta']) l.skill(`home/.agents/skills/${n}`)
+  l.write('home/.codex/config.toml', 'model = "the real one"\n'); l.write('home/.codex/auth.json', 'TOP-SECRET')
+  const args = (text, ...edits) => ['--input-type=module', '-e', EDIT, JSON.stringify({ text, edits: edits.map(([skill, enabled]) => ({ skill, enabled })) })]
+  const edit = (...all) => { const r = spawnSync(process.execPath, args(...all), { cwd: l.at('repo'), env: l.env(), encoding: 'utf8', timeout: 15000 }); assert.equal(r.status, 0, r.stderr); assert.ok(!r.stdout.includes('TOP-SECRET')); return JSON.parse(r.stdout) }
+  l.plan({ rules: true })
+  return { ...l, md, args, edit }
+}
+const offRule = p => `\n[[skills.config]]\npath = ${JSON.stringify(p)}\nenabled = false\n`
+
+test('Codex edits a private copy: the text comes back, the real folder stays as it is, and no credential goes along', async t => {
+  const l = editLab(t), before = l.tree(l.at('home')), text = '# mine\nmodel = "x"\n'
+  const r = l.edit(text, [l.md('alpha'), false])
+  assert.deepEqual([r.ok, r.text, r.before, r.after], [true, text + offRule(l.md('alpha')), [[l.md('alpha'), true], [l.md('beta'), true]], [[l.md('alpha'), false], [l.md('beta'), true]]])
+  assert.deepEqual(l.edit(r.text, [l.md('alpha'), true], [l.md('beta'), false]).text, `${text}\n${offRule(l.md('beta'))}`)
+  assert.equal(l.edit(text).text, text)
+  for (const call of l.calls()) assert.deepEqual([call.files, call.mode, call.configMode, call.home, path.dirname(call.codexHome)], [['config.toml', 'skills'], '700', '600', l.at('home'), l.at('tmp')])
+  assert.deepEqual(l.tree(l.at('home')), before)
+  await l.clean()
+})
+
+test('crlf-bom, comment, backslash: line ends, the mark at the start, comments and odd folder names survive', async t => {
+  const l = editLab(t), odd = 'a"b\\c'
+  l.skill(`home/.agents/skills/${odd}`)
+  const text = '\uFEFF# mine\r\nmodel = "x" # why\r\n\r\n[mcp_servers.a]\r\n# in between\r\ncommand = "x"\r\n'
+  const r = l.edit(text, [l.md(odd), false])
+  assert.equal(r.text, text + offRule(l.md(odd)).replace(/\n/g, '\r\n'))
+  assert.deepEqual(r.after.find(([p]) => p === l.md(odd)), [l.md(odd), false])
+  assert.equal(l.edit('a = 1\r\nb = 2\nc = 3', [l.md('alpha'), false]).text.startsWith('a = 1\r\nb = 2\nc = 3'), true) // mixed: what Codex left alone stays
+  await l.clean()
+})
+
+test('an edit is refused when Codex loses lines, when it has no effect, when it changes more, and for a skill that Codex does not list', async t => {
+  const l = editLab(t), text = '# mine\nmodel = "x"\n', alpha = l.md('alpha')
+  for (const [plan, skill, enabled, why] of [
+    [{ mode: 'loses' }, alpha, false, 'Codex would drop other lines from this file'],
+    [{ always: ['alpha/SKILL.md'] }, alpha, true, 'another rule in this file decides about this skill, so the change would not take effect'],
+    [{ mode: 'too-much' }, alpha, false, 'Codex would change other skills too'],
+    [{}, l.md('nowhere'), false, 'Codex does not list this skill'],
+  ]) { l.plan({ rules: true, ...plan }); assert.deepEqual(l.edit(text, [skill, enabled]), { ok: false, why }) }
+  await l.clean()
+})
+
+test('codex-shim: an edit goes through a shim that needs the real HOME', async t => {
+  const l = editLab(t)
+  l.write('home/.shimrc', ''); l.write('bin/codex', `#!/bin/sh\n[ -f "$HOME/.shimrc" ] || exit 126\n"${process.execPath}" "${l.at('bin/fake.cjs')}" "$@"\n`, 0o755)
+  assert.equal(l.edit('', [l.md('alpha'), false]).ok, true)
+  await l.clean()
+})
+
+for (const [mode, why] of Object.entries({ die: 'Codex stopped early', 'die-midway': 'Codex stopped early', hang: 'no answer within 3 seconds', 'hang-midway': 'no answer within 3 seconds', 'error-midway': 'Codex could not change its settings' })) {
+  test(`edit, ${mode}: refused in time, and nothing stays behind`, async t => {
+    const l = editLab(t), start = performance.now()
+    l.plan({ rules: true, mode })
+    assert.deepEqual(l.edit('a = "TOP-SECRET"\n', [l.md('alpha'), false]), { ok: false, why })
+    assert.ok(performance.now() - start < 3700)
+    await l.clean()
+  })
+}
+
+test('SIGKILL to mamemop in the middle of an edit leaves no process and no copy', async t => {
+  const l = editLab(t)
+  l.plan({ rules: true, mode: 'hang-midway' })
+  const child = spawn(process.execPath, l.args('a = 1\n', [l.md('alpha'), false]), { cwd: l.at('repo'), env: l.env(), stdio: 'ignore' }), gone = new Promise(done => child.on('exit', done))
+  for (let i = 0; i < 100 && !l.calls().length; i++) await sleep(20)
+  await sleep(100); assert.equal(l.alive(), 1)
+  child.kill('SIGKILL'); await gone
+  await l.clean()
 })

@@ -1,5 +1,6 @@
-// Started by codex-app.mjs as `node codex-app-child.mjs <codex> <cwd> <parent pid> <limit ms>`. Copies the Codex settings to a private folder,
+// Started by codex-app.mjs as `node codex-app-child.mjs <codex> <cwd> <parent pid> <limit ms> [edit]`. Copies the Codex settings to a private folder,
 // asks `codex app-server` there for its skills, removes everything, and prints one JSON line.
+// With `edit`, the text of config.toml and the skills to turn on or off come from stdin, and the answer has the new text and the skills before and after.
 // It also ends, and cleans up, when the limit is over, when it gets a signal, and when its parent is gone.
 import fs from 'node:fs'
 import os from 'node:os'
@@ -9,7 +10,8 @@ import { spawn } from 'node:child_process'
 import { codexHome } from './config-roots.mjs'
 import { isBlockedCredentialFile } from './redact.mjs'
 
-const [, , command, cwd, parent, limit] = process.argv
+const [, , command, cwd, parent, limit, mode] = process.argv
+const job = mode === 'edit' ? JSON.parse(fs.readFileSync(0, 'utf8')) : null
 let dir = null, codex = null, answer = null
 
 function removeCopy() {
@@ -34,9 +36,10 @@ setInterval(() => { if (process.ppid !== Number(parent)) fail('it was stopped') 
 
 /** Only the settings and the skills. Never auth.json or any other credential. */
 function copySettings(from) {
-  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-codex-'))) // 0700
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `mamemop-codex-${process.pid}-`))) // 0700. The number tells a later mamemop whether anyone still needs it
   const config = path.join(from, 'config.toml')
-  if (fs.existsSync(config)) {
+  if (job) fs.writeFileSync(path.join(dir, 'config.toml'), job.text, { mode: 0o600 })
+  else if (fs.existsSync(config)) {
     if (isBlockedCredentialFile(config) || !fs.statSync(config).isFile()) throw new Error('not a settings file')
     fs.writeFileSync(path.join(dir, 'config.toml'), fs.readFileSync(config), { mode: 0o600 })
   }
@@ -57,13 +60,25 @@ function ask() {
   codex.on('exit', () => fail('Codex stopped early'))
   codex.stdin.on('error', () => {})
   const send = message => codex.stdin.write(JSON.stringify(message) + '\n')
+  const list = id => send({ id, method: 'skills/list', params: { cwds: [cwd], forceReload: true } })
+  const edits = job?.edits ?? [], last = edits.length + 3 // 2 lists, 3 and on edit, and the last one lists again
+  let before = null
   readline.createInterface({ input: codex.stdout }).on('line', line => {
     let message
     try { message = JSON.parse(line) } catch { return }
     if (message?.id === 1 && message.result) {
       send({ method: 'initialized' })
-      send({ id: 2, method: 'skills/list', params: { cwds: [cwd], forceReload: true } })
-    } else if (message?.id === 1 || message?.id === 2) finish(read(message))
+      return list(2)
+    }
+    if (!Number.isInteger(message?.id) || message.id < 1 || message.id > last) return
+    if (message.id < 3 || message.id === last) {
+      const found = read(message)
+      if (!job || !found.ok) return finish(found)
+      if (message.id === last || !edits.length) return finish({ ok: true, text: fs.readFileSync(path.join(dir, 'config.toml'), 'utf8'), before: before ?? found.skills, after: found.skills })
+      before = found.skills
+    } else if (message.error) return fail('Codex could not change its settings')
+    const next = edits[message.id - 2]
+    next ? send({ id: message.id + 1, method: 'skills/config/write', params: { path: next.skill, enabled: next.enabled } }) : list(last)
   })
   send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'mamemop', version: '1' } } })
 }
