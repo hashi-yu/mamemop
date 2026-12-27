@@ -90,7 +90,7 @@ const skills = {
     heading('SOURCES')
     for (const [label, n] of count(rows, r => sourceLabel(r.source))) stat(label, n, bar(n / total))
     heading('USAGE', 'claude-code transcripts')
-    stat('used', total - unused, `${bar((total - unused) / total)} ${Math.round((total - unused) / total * 100)}%`)
+    stat('used', total - unused, total ? `${bar((total - unused) / total)} ${Math.round((total - unused) / total * 100)}%` : '0%')
     stat('never used', unused)
     heading('VISIBILITY', 'what each agent actually loads')
     const num = (n, paint) => n ? paint(n) : dim(0), answered = a => a.skills !== null
