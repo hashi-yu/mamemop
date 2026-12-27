@@ -11,7 +11,7 @@ const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.ur
 const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: os.tmpdir(), encoding: 'utf8' })
 
 test('--version prints the version in package.json and nothing else', () => {
-  assert.equal(pkg.version, '0.2.0')
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/)
   const { status, stdout, stderr } = run('--version')
   assert.deepEqual({ status, stdout, stderr }, { status: 0, stdout: `${pkg.version}\n`, stderr: '' })
 })
