@@ -57,6 +57,40 @@ function git(args, { timeout = 3000 } = {}) {
   if (r.error || r.status !== 0) return { ok: false, stdout: '' }
   return { ok: true, stdout: r.stdout || '' }
 }
+// Resolve a repository's worktree root, git dir and common git dir from .git entries alone.
+// Returns null for non-repositories, unreadable entries and malformed or non-regular .git files.
+function resolveGitRepo(start) {
+  let abs
+  try { abs = fs.realpathSync(path.resolve(start)) } catch { return null }
+  if (!isDir(abs)) return null
+  for (let dir = abs; ; dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, '.git')
+    if (lstatSafe(dotGit)) {
+      const st = statSafe(dotGit)
+      if (!st) return null
+      if (st.isDirectory()) return { root: dir, gitDir: dotGit, commonDir: dotGit }
+      if (!st.isFile()) return null
+      const firstLine = readText(dotGit).split(/\r?\n/, 1)[0].trim()
+      const match = /^gitdir:\s*(.+)$/.exec(firstLine)
+      if (!match) return null
+      const gitDir = path.resolve(dir, match[1].trim())
+      if (!isDir(gitDir)) return null
+      let commonDir = gitDir
+      const commonFile = path.join(gitDir, 'commondir')
+      if (lstatSafe(commonFile)) {
+        const cst = statSafe(commonFile)
+        if (!cst || !cst.isFile()) return null
+        const raw = readText(commonFile).trim()
+        if (!raw) return null
+        commonDir = path.resolve(gitDir, raw)
+        if (!isDir(commonDir)) return null
+      }
+      return { root: dir, gitDir, commonDir }
+    }
+    if (path.dirname(dir) === dir) return null
+  }
+}
+
 const projectRootCache = new Map()
 export function clearProjectRootCache() {
   projectRootCache.clear()
@@ -64,8 +98,8 @@ export function clearProjectRootCache() {
 export function projectRoot(cwd) {
   const abs = path.resolve(cwd || process.cwd())
   if (projectRootCache.has(abs)) return { abs, repoRoot: projectRootCache.get(abs) }
-  const r = git(['-C', abs, 'rev-parse', '--show-toplevel'], { timeout: 2000 })
-  const repoRoot = r.ok && r.stdout.trim() ? r.stdout.trim() : null
+  const repo = resolveGitRepo(abs)
+  const repoRoot = repo ? repo.root : null
   projectRootCache.set(abs, repoRoot)
   return { abs, repoRoot }
 }
@@ -403,12 +437,10 @@ export function collectWorktrees({ cwd = process.cwd() } = {}) {
   // Deduplicate by realpath of the shared git common dir.
   const repos = new Map()
   for (const candidate of candidates) {
-    const r = git(['-C', candidate, 'rev-parse', '--git-common-dir'], { timeout: 2000 })
-    if (!r.ok) continue
-    const raw = r.stdout.trim()
-    if (!raw) continue
+    const repo = resolveGitRepo(candidate)
+    if (!repo) continue
     let common
-    try { common = fs.realpathSync(path.resolve(candidate, raw)) } catch { common = path.resolve(candidate, raw) }
+    try { common = fs.realpathSync(repo.commonDir) } catch { common = path.resolve(repo.commonDir) }
     if (!repos.has(common)) repos.set(common, candidate)
   }
 

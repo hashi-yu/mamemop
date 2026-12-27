@@ -1,4 +1,4 @@
-// projectRoot() memoization: repeated lookups reuse one git rev-parse spawn. Run: npm test
+// projectRoot() filesystem resolution and memoization: no git subprocesses. Run: npm test
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -33,7 +33,7 @@ function probeDir(t, name) {
   for (const k of CONFIG_ENV) delete env[k]
   const calls = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []
   const run = (body, cwd = root) => {
-    const script = `const path = await import('node:path'); const { projectRoot, clearProjectRootCache } = await import(${JSON.stringify(MODULE)}); ${body}`
+    const script = `const path = await import('node:path'); const mod = await import(${JSON.stringify(MODULE)}); const { projectRoot, clearProjectRootCache, collectWorktrees } = mod; ${body}`
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd, env, encoding: 'utf8', timeout: 15000 })
     assert.equal(r.error, undefined, String(r.error))
     assert.equal(r.status, 0, r.stderr)
@@ -42,35 +42,263 @@ function probeDir(t, name) {
   return { root, run, calls }
 }
 
-test('projectRoot memoizes the git toplevel for repeated calls inside a repo', t => {
+test('projectRoot resolves the git toplevel via filesystem reads and memoizes repeated calls', t => {
   const h = probeDir(t, 'repo')
   const repo = path.join(h.root, 'repo')
   const sub = path.join(repo, 'sub', 'dir')
-  fs.mkdirSync(sub, { recursive: true })
+  const deeper = path.join(sub, 'deep')
+  fs.mkdirSync(deeper, { recursive: true })
   execFileSync(realGit, ['init', '-q', repo])
   const out = JSON.parse(h.run(`
+    const repo = ${JSON.stringify(repo)};
     const sub = ${JSON.stringify(sub)};
-    const results = [projectRoot(sub), projectRoot(sub + '/'), projectRoot(path.join(sub, '.')), projectRoot()];
+    const deeper = ${JSON.stringify(deeper)};
+    const results = {
+      root: projectRoot(repo),
+      sub: projectRoot(sub),
+      slash: projectRoot(sub + '/'),
+      dot: projectRoot(path.join(sub, '.')),
+      deeper: projectRoot(deeper),
+      cwd: projectRoot(),
+    };
     clearProjectRootCache();
     const afterClear = projectRoot(sub);
     console.log(JSON.stringify({ results, afterClear }));
   `, sub))
-  assert.deepEqual(out.results, Array(4).fill({ abs: sub, repoRoot: repo }))
+  assert.deepEqual(out.results, {
+    root: { abs: repo, repoRoot: repo },
+    sub: { abs: sub, repoRoot: repo },
+    slash: { abs: sub, repoRoot: repo },
+    dot: { abs: sub, repoRoot: repo },
+    deeper: { abs: deeper, repoRoot: repo },
+    cwd: { abs: sub, repoRoot: repo },
+  })
   assert.deepEqual(out.afterClear, { abs: sub, repoRoot: repo })
-  assert.equal(h.calls().length, 2, 'one git spawn before clearProjectRootCache() and one after')
+  assert.equal(h.calls().length, 0, 'filesystem resolution must not spawn git')
 })
 
-test('projectRoot memoizes non-git directories as null without spawning again', t => {
+test('projectRoot returns null for non-git, missing and file paths without spawning git', t => {
   const h = probeDir(t, 'plain')
   const plain = path.join(h.root, 'plain', 'dir')
+  const missing = path.join(h.root, 'missing')
+  const file = path.join(h.root, 'not-a-dir')
   fs.mkdirSync(plain, { recursive: true })
+  fs.writeFileSync(file, 'x')
   const out = JSON.parse(h.run(`
     const plain = ${JSON.stringify(plain)};
-    const results = [projectRoot(plain), projectRoot(plain + '/'), projectRoot(path.join(plain, '.'))];
+    const missing = ${JSON.stringify(missing)};
+    const file = ${JSON.stringify(file)};
+    const results = [projectRoot(plain), projectRoot(plain + '/'), projectRoot(path.join(plain, '.')), projectRoot(missing), projectRoot(file)];
     console.log(JSON.stringify(results));
   `))
-  assert.deepEqual(out, Array(3).fill({ abs: plain, repoRoot: null }))
-  assert.equal(h.calls().length, 1, 'a cached non-git result must not spawn git again')
+  assert.deepEqual(out, [
+    ...Array(3).fill({ abs: plain, repoRoot: null }),
+    { abs: missing, repoRoot: null },
+    { abs: file, repoRoot: null },
+  ])
+  assert.equal(h.calls().length, 0, 'non-git lookups must not spawn git')
+})
+
+test('projectRoot resolves linked worktrees and submodule gitfiles with relative and absolute paths', t => {
+  const h = probeDir(t, 'linked')
+  const main = path.join(h.root, 'Projects', 'main')
+  const mainGit = path.join(main, '.git')
+  fs.mkdirSync(mainGit, { recursive: true })
+
+  // Relative gitdir and relative commondir, queried from a nested subdirectory.
+  const relGitDir = path.join(mainGit, 'worktrees', 'rel')
+  const relWt = path.join(h.root, 'worktrees', 'rel')
+  const relDeep = path.join(relWt, 'src', 'deep')
+  fs.mkdirSync(relGitDir, { recursive: true })
+  fs.writeFileSync(path.join(relGitDir, 'commondir'), '../..\n')
+  fs.mkdirSync(relDeep, { recursive: true })
+  fs.writeFileSync(path.join(relWt, '.git'), `gitdir: ${path.relative(relWt, relGitDir)}\n`)
+
+  // Absolute gitdir and relative commondir.
+  const absGitDir = path.join(mainGit, 'worktrees', 'abs')
+  const absWt = path.join(h.root, 'worktrees', 'abs')
+  const absDeep = path.join(absWt, 'nested')
+  fs.mkdirSync(absGitDir, { recursive: true })
+  fs.writeFileSync(path.join(absGitDir, 'commondir'), '../..\n')
+  fs.mkdirSync(absDeep, { recursive: true })
+  fs.writeFileSync(path.join(absWt, '.git'), `gitdir: ${absGitDir}\n`)
+
+  // Absolute gitdir and absolute commondir.
+  const absCommonGitDir = path.join(mainGit, 'worktrees', 'abs-common')
+  const absCommonWt = path.join(h.root, 'worktrees', 'abs-common')
+  fs.mkdirSync(absCommonGitDir, { recursive: true })
+  fs.writeFileSync(path.join(absCommonGitDir, 'commondir'), `${mainGit}\n`)
+  fs.mkdirSync(absCommonWt, { recursive: true })
+  fs.writeFileSync(path.join(absCommonWt, '.git'), `gitdir: ${absCommonGitDir}\n`)
+
+  // Nested gitdir with relative commondir and relative gitdir path.
+  const nestedGitDir = path.join(mainGit, 'worktrees', 'group', 'nested')
+  const nestedWt = path.join(h.root, 'worktrees', 'nested')
+  fs.mkdirSync(nestedGitDir, { recursive: true })
+  fs.writeFileSync(path.join(nestedGitDir, 'commondir'), '../../..\n')
+  fs.mkdirSync(nestedWt, { recursive: true })
+  fs.writeFileSync(path.join(nestedWt, '.git'), `gitdir: ${path.relative(nestedWt, nestedGitDir)}\n`)
+
+  // Submodule gitfile without commondir: the gitdir is its own common dir.
+  const submoduleGitDir = path.join(mainGit, 'modules', 'sub')
+  const submodule = path.join(main, 'sub')
+  const submoduleDeep = path.join(submodule, 'deep')
+  fs.mkdirSync(submoduleGitDir, { recursive: true })
+  fs.mkdirSync(submoduleDeep, { recursive: true })
+  fs.writeFileSync(path.join(submodule, '.git'), `gitdir: ${path.relative(submodule, submoduleGitDir)}\n`)
+
+  const dirs = {
+    rel: relWt,
+    relDeep,
+    abs: absWt,
+    absDeep,
+    absCommon: absCommonWt,
+    nested: nestedWt,
+    submodule,
+    submoduleDeep,
+  }
+  const expected = {
+    rel: relWt,
+    relDeep: relWt,
+    abs: absWt,
+    absDeep: absWt,
+    absCommon: absCommonWt,
+    nested: nestedWt,
+    submodule,
+    submoduleDeep: submodule,
+  }
+  const out = JSON.parse(h.run(`
+    const dirs = ${JSON.stringify(dirs)};
+    const results = Object.fromEntries(Object.entries(dirs).map(([k, d]) => [k, projectRoot(d)]));
+    console.log(JSON.stringify(results));
+  `))
+  for (const [key, dir] of Object.entries(dirs)) {
+    assert.deepEqual(out[key], { abs: dir, repoRoot: expected[key] }, key)
+  }
+  assert.equal(h.calls().length, 0, 'linked worktree resolution must not spawn git')
+})
+
+test('projectRoot treats malformed, unreadable and non-regular .git entries as null without spawning or hanging', t => {
+  const h = probeDir(t, 'malformed')
+  const targetFile = path.join(h.root, 'target.txt')
+  const validGitDir = path.join(h.root, 'valid-gitdir')
+  fs.writeFileSync(targetFile, 'x')
+  fs.mkdirSync(validGitDir, { recursive: true })
+
+  const cases = {
+    garbage: 'not a gitdir\n',
+    empty: '',
+    'no-path': 'gitdir:\n',
+    'blank-path': 'gitdir:   \n',
+    'missing-target': `gitdir: ${path.join(h.root, 'nowhere')}\n`,
+    'file-target': `gitdir: ${targetFile}\n`,
+  }
+  const dirs = {}
+  for (const [name, content] of Object.entries(cases)) {
+    const dir = path.join(h.root, name)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, '.git'), content)
+    dirs[name] = dir
+  }
+
+  // A malformed .git stops upward discovery instead of falling through to an outer repo.
+  const outer = path.join(h.root, 'outer')
+  const inner = path.join(outer, 'inner', 'sub')
+  fs.mkdirSync(path.join(outer, '.git'), { recursive: true })
+  fs.mkdirSync(inner, { recursive: true })
+  fs.writeFileSync(path.join(outer, 'inner', '.git'), 'broken\n')
+  dirs.nestedMalformed = inner
+
+  // FIFO .git must never be opened or block.
+  const fifoDir = path.join(h.root, 'fifo')
+  fs.mkdirSync(fifoDir, { recursive: true })
+  execFileSync('mkfifo', [path.join(fifoDir, '.git')])
+  dirs.fifo = fifoDir
+
+  // Unreadable .git file with otherwise valid gitdir content.
+  const unreadableDir = path.join(h.root, 'unreadable')
+  const unreadableFile = path.join(unreadableDir, '.git')
+  fs.mkdirSync(unreadableDir, { recursive: true })
+  fs.writeFileSync(unreadableFile, `gitdir: ${validGitDir}\n`)
+  fs.chmodSync(unreadableFile, 0o000)
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0
+  if (!isRoot) dirs.unreadable = unreadableDir
+
+  const out = JSON.parse(h.run(`
+    const dirs = ${JSON.stringify(dirs)};
+    const results = Object.fromEntries(Object.entries(dirs).map(([k, d]) => [k, projectRoot(d)]));
+    console.log(JSON.stringify(results));
+  `))
+  fs.chmodSync(unreadableFile, 0o644)
+  for (const [key, dir] of Object.entries(dirs)) {
+    assert.deepEqual(out[key], { abs: dir, repoRoot: null }, key)
+  }
+  assert.equal(h.calls().length, 0, 'malformed .git handling must not spawn git')
+})
+
+test('collectWorktrees resolves standard repos and linked worktrees without git rev-parse spawns', t => {
+  const h = probeDir(t, 'worktrees')
+  const main = path.join(h.root, 'Projects', 'app')
+  const linked = path.join(h.root, 'Projects', 'app-linked')
+  const nested = path.join(linked, 'sub', 'dir')
+  fs.mkdirSync(main, { recursive: true })
+  execFileSync(realGit, ['init', '-q', '-b', 'main', main])
+  fs.writeFileSync(path.join(main, 'README.md'), '# app\n')
+  execFileSync(realGit, ['-C', main, 'add', '.'])
+  execFileSync(realGit, ['-C', main, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'init'])
+  execFileSync(realGit, ['-C', main, 'worktree', 'add', '-q', '-b', 'feature/linked', linked])
+  // Rewrite the linked .git file with a relative gitdir to cover relative resolution too.
+  const rawGitDir = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(path.join(linked, '.git'), 'utf8'))[1].trim()
+  const linkedGitDir = path.resolve(linked, rawGitDir)
+  fs.writeFileSync(path.join(linked, '.git'), `gitdir: ${path.relative(linked, linkedGitDir)}\n`)
+  fs.mkdirSync(nested, { recursive: true })
+
+  const out = JSON.parse(h.run(`
+    const out = {
+      fromMain: collectWorktrees({ cwd: ${JSON.stringify(main)} }),
+      fromLinkedNested: collectWorktrees({ cwd: ${JSON.stringify(nested)} }),
+    };
+    console.log(JSON.stringify(out));
+  `))
+  for (const result of Object.values(out)) {
+    assert.equal(result.totals.repos, 1)
+    assert.equal(result.totals.worktrees, 2)
+    assert.equal(result.totals.linked, 1)
+    assert.equal(result.totals.missing, 0)
+    assert.deepEqual(result.rows.map(r => r.path).sort(), ['~/Projects/app', '~/Projects/app-linked'])
+    assert.deepEqual(result.rows.map(r => r.repo), ['app', 'app'])
+    assert.deepEqual(result.rows.map(r => r.isMain), [true, false])
+  }
+  const calls = h.calls()
+  assert.equal(calls.filter(c => c.includes('rev-parse')).length, 0, 'no git rev-parse subprocesses')
+  assert.ok(calls.some(c => c.includes('worktree list')), 'worktree listing still uses git')
+})
+
+test('collectWorktrees skips non-git directories and invalid .git entries without spawning git', t => {
+  const h = probeDir(t, 'worktrees-invalid')
+  const plain = path.join(h.root, 'plain', 'sub')
+  fs.mkdirSync(plain, { recursive: true })
+  const out = JSON.parse(h.run(`
+    const out = {
+      plain: collectWorktrees({ cwd: ${JSON.stringify(plain)} }),
+    };
+    console.log(JSON.stringify(out));
+  `))
+  assert.deepEqual(out.plain, { rows: [], totals: { repos: 0, worktrees: 0, linked: 0, dirty: 0, prunable: 0, missing: 0 } })
+  assert.equal(h.calls().length, 0, 'non-git directories must not spawn git')
+
+  const bad = path.join(h.root, 'Projects', 'bad')
+  const fifo = path.join(h.root, 'Projects', 'fifo')
+  fs.mkdirSync(bad, { recursive: true })
+  fs.mkdirSync(fifo, { recursive: true })
+  fs.writeFileSync(path.join(bad, '.git'), 'garbage\n')
+  execFileSync('mkfifo', [path.join(fifo, '.git')])
+  const invalid = JSON.parse(h.run(`
+    console.log(JSON.stringify(collectWorktrees({ cwd: ${JSON.stringify(h.root)} })));
+  `))
+  assert.deepEqual(invalid.rows, [])
+  assert.equal(invalid.totals.repos, 0)
+  assert.equal(h.calls().length, 0, 'invalid .git entries must not spawn git')
 })
 
 test('config root helpers read env at call time, trim, expand ~ and fall back on blanks', () => {
