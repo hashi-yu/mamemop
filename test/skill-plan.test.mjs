@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { applyChanges, undoRecord } from '../src/changes.mjs'
 import { findProject } from '../src/collect.mjs'
 import { asksCodex, planLater, planSkill } from '../src/skill-plan.mjs'
@@ -258,6 +259,57 @@ test('a file that cannot be changed is refused in the preview already', t => {
 })
 
 // ---- between the preview and the answer ----
+// ---- settings.local.json that is really the shared file ----
+const sharedRepo = t => { const l = lab(t); l.write(SHARED, '{}\n'); return l }
+const SAME = /settings\.local\.json is the same file as .*settings\.json, which everyone in this project shares/
+test('local-is-shared: a settings.local.json that leads to the shared settings is refused from the start', t => {
+  for (const target of ['settings.json', '../.claude/settings.json', './link.json']) {
+    const l = sharedRepo(t)
+    l.link('settings.json', 'repo/.claude/link.json'); l.link(target, LOCAL)
+    for (const action of ['off', 'on']) for (const who of ['claude-code', 'both']) l.refused(LOCAL, SAME, action, 'rskill', { ...REPO, who })
+    assert.equal(l.plan('off', 'rskill', { ...REPO, ...CX }).ok, true, 'Codex does not use that file')
+  }
+  const both = sharedRepo(t) // the shared one is a link too, to the same place
+  both.write('repo/common.json', '{}\n'); fs.rmSync(both.at(SHARED)); both.link('../common.json', SHARED); both.link('../common.json', LOCAL)
+  both.refused(LOCAL, SAME, 'off', 'rskill', { ...REPO, ...CC })
+  const own = sharedRepo(t) // a link to a file of one's own is still followed
+  own.write('home/mine.json', '{}\n'); own.link(own.at('home/mine.json'), LOCAL)
+  own.does(() => { assert.equal(own.claude('rskill'), 'off'); assert.equal(own.read(SHARED), '{}\n') }, 'off', 'rskill', { ...REPO, ...CC })
+})
+test('local-is-shared: in a worktree the shared settings of the main folder count too', t => {
+  const l = sharedRepo(t)
+  l.worktree(); l.link(l.at(SHARED), 'wt/.claude/settings.local.json')
+  l.refused('wt/.claude/settings.local.json', SAME, 'off', 'rskill', { ...REPO, ...CC, cwd: 'wt' })
+})
+test('local-is-shared: one that became such a link after the preview is refused before anything is written', t => {
+  const l = sharedRepo(t), plan = () => l.plan('off', 'rskill', { ...REPO, ...CC })
+  l.write(LOCAL, '{}\n')
+  const p = plan()
+  assert.equal(p.ok, true, p.why)
+  fs.rmSync(l.at(LOCAL)); l.link('settings.json', LOCAL)
+  const before = l.tree(), r = applyChanges(plan, { homeDir: l.home, expect: p.seen })
+  assert.equal(r.ok, false); assert.equal(r.moved, true); assert.equal(r.plan.ok, false); assert.match(r.plan.why, SAME)
+  assert.deepEqual(l.tree().filter(x => !x.includes('.mamemop-backups')), before); assert.equal(l.read(SHARED), '{}\n')
+})
+
+test('fifo: a named pipe in place of settings never makes a plan wait', t => {
+  // In a process of its own, because a plan that waits would stop this one too.
+  const ask = (l, who) => JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../src/skill-plan.mjs', import.meta.url)), 'plan', JSON.stringify({ request: { action: 'off', scope: 'user', who, folder: 'alpha' }, where: { home: l.home, cwd: l.repo } })], { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' }))
+  const pipe = (l, rel) => { fs.rmSync(l.at(rel), { force: true }); fs.mkdirSync(path.dirname(l.at(rel)), { recursive: true }); execFileSync('mkfifo', [l.at(rel)]) }
+  for (const codex of [false, true]) {
+    const l = lab(t, { codex })
+    pipe(l, CONFIG)
+    for (const who of ['codex', 'both']) { const p = ask(l, who); assert.equal(p.ok, false); assert.equal(p.file, l.at(CONFIG)); assert.match(p.why, /config\.toml is not a regular file/) }
+    assert.equal(ask(l, 'claude-code').ok, true)
+  }
+  const profile = lab(t)
+  pipe(profile, 'home/.codex/work.config.toml')
+  assert.equal(ask(profile, 'codex').ok, true)
+  const claude = lab(t)
+  pipe(claude, USER)
+  assert.match(ask(claude, 'claude-code').why, /not a regular file/)
+})
+
 test('7, 8: a value or a skill of the same name that turned up since the preview stops it, and the new plan is given back', t => {
   const l = lab(t), args = ['off', 'solo', CC]
   for (const meddle of [() => l.write(USER, over({ solo: 'name-only' })), () => l.skill('repo/.claude/skills/solo')]) {

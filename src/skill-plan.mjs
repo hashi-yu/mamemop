@@ -21,6 +21,8 @@ import { claudeLayers, claudeState, claudeStateIf, dirsBetween, hasRelativeSkill
 
 const NAMES = { 'claude-code': 'Claude Code', codex: 'Codex' }
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
+const isFile = p => { try { return fs.statSync(p).isFile() } catch { return false } } // a named pipe would never answer a read
+const isSame = (a, b) => { try { const x = fs.statSync(a, { bigint: true }), y = fs.statSync(b, { bigint: true }); return x.dev === y.dev && x.ino === y.ino } catch { return false } } // also when a link spells the name differently
 const isThere = p => { try { fs.lstatSync(p); return true } catch { return false } }
 const listOf = dir => { try { return fs.readdirSync(dir) } catch { return [] } }
 const unique = list => [...new Set(list)]
@@ -41,9 +43,13 @@ function privateNote(c, file) {
 
 // ---- Claude Code: a word for the folder name, in the settings of the user or in the project's own that are not shared ----
 function planClaude(c) {
-  const { action, scope, folder, refuse, show } = c, layers = claudeLayers(c.where)
+  const { action, scope, folder, project, refuse, show } = c, layers = claudeLayers(c.where)
   const file = scope === 'user' ? path.join(claudeConfigDir(c.home), 'settings.json') : path.join(c.project.root, '.claude/settings.local.json')
   if (folder === '__proto__') refuse(file, 'cannot hold this folder name: Claude Code passes over it')
+  if (scope === 'repo') { // a link is followed when it is written, and what others share must not change through it
+    const shared = unique([project.root, project.mainReal, ...dirsBetween(c.cwd, project.root)].filter(Boolean)).map(dir => path.join(dir, '.claude/settings.json')).find(p => isSame(p, file))
+    if (shared) refuse(file, `is the same file as ${show(shared)}, which everyone in this project shares. Please make it a file of its own first`)
+  }
   const layer = layers.find(l => scope === 'user' ? l.kind === 'user' : l.kind !== 'user' && l.file === file)
   if (!layer) refuse(file, `does not count here: in a subfolder of a worktree, Claude Code does not read it. Start mamemop in ${show(c.project.root)} instead`)
   if (layer.status === 'ignored') refuse(file, `is not used by Claude Code: ${layer.why}. Please correct that first`)
@@ -102,7 +108,7 @@ function planCodex(c) {
   let text = ''
   if (isThere(file)) {
     if (isBlockedCredentialFile(file)) refuse(file, 'cannot be read')
-    try { text = fs.readFileSync(file, 'utf8') } catch (err) { refuse(file, err.code === 'ENOENT' ? 'is a link to a file that is not there' : 'cannot be read') }
+    try { if (!fs.statSync(file).isFile()) refuse(file, 'is not a regular file'); text = fs.readFileSync(file, 'utf8') } catch (err) { if (err instanceof Refusal) throw err; refuse(file, err.code === 'ENOENT' ? 'is a link to a file that is not there' : 'cannot be read') }
   }
   if (!codexCommand()) refuse(file, 'can only be changed by Codex itself, and the codex command was not found')
   if (hasRelativeSkillRule(text)) refuse(file, 'has a skill rule with a relative path, so it is not known which skill that is about. Please write the whole path first')
@@ -122,7 +128,7 @@ function planCodex(c) {
   if (scope === 'repo' && outside.length) notes.push({ kind: 'linked', paths: outside.map(c.show) })
   if (scope === 'repo' && (hasWorktrees(c.project) || realOf(c.project.root) !== c.project.mainReal)) notes.push({ kind: 'one-folder' })
   if (said.comments) notes.push({ kind: 'comment-lost', file: c.show(file), n: said.comments })
-  const profiles = listOf(path.dirname(file)).filter(n => n.endsWith('.config.toml')).map(n => path.join(path.dirname(file), n)).filter(f => { try { return !isBlockedCredentialFile(f) && /skills/.test(fs.readFileSync(f, 'utf8')) } catch { return false } })
+  const profiles = listOf(path.dirname(file)).filter(n => n.endsWith('.config.toml')).map(n => path.join(path.dirname(file), n)).filter(f => { try { return !isBlockedCredentialFile(f) && isFile(f) && /skills/.test(fs.readFileSync(f, 'utf8')) } catch { return false } })
   if (profiles.length) notes.push({ kind: 'profile', files: profiles.map(c.show) })
   notes.push(...privateNote(c, file))
   return { changes: skills.map(skill => ({ via: 'codex-skill', file, skill, before: !enabled, after: enabled, cwd: c.cwd })), notes, said }
