@@ -448,11 +448,20 @@ function skillIndex(disabledRows, cwd = process.cwd()) {
   return [...byRealPath.values()]
 }
 
+function hasTranscript(dir) {
+  let entries
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return false }
+  return entries.some(e => e.isFile() && e.name.endsWith('.jsonl')) || entries.some(e => e.isDirectory() && hasTranscript(path.join(dir, e.name)))
+}
+
 // Invocation counts from Claude Code transcripts (the only agent whose transcripts are counted).
+// null = no transcripts, so nothing is known. That is not cached: the TUI would read it as zero uses.
 function usage() {
+  const transcripts = realOf(path.join(claudeConfigDir(HOME), 'projects')) // grep -r does not follow a linked folder on macOS
+  if (!hasTranscript(transcripts)) return null
   return cached(usageCacheName(HOME), 24, () => {
     progress('counting transcripts (first run takes about a minute)…')
-    const hits = run('grep', ['-rhoE', '--include=*.jsonl', '"name":"Skill","input":\\{"skill":"[^"]+"|<command-name>/[A-Za-z0-9:_-]+', path.join(claudeConfigDir(HOME), 'projects')])
+    const hits = run('grep', ['-rhoE', '--include=*.jsonl', '"name":"Skill","input":\\{"skill":"[^"]+"|<command-name>/[A-Za-z0-9:_-]+', transcripts])
     const counts = {}
     for (const line of hits.split('\n')) {
       const m = /"skill":"([^"]+)"|<command-name>\/(.+)/.exec(line)
@@ -564,7 +573,7 @@ export function collectSkills({ ask = false, cwd = process.cwd() } = {}) {
     const loaded = {}
     for (const a of agents) loaded[a.id] = a.skills ? a.skills.map(baseName).includes(s.name) : null
     if (disabled.has(s)) loaded.codex = false
-    return { ...s, uses: counts[s.name] || 0, loaded }
+    return { ...s, uses: counts && (counts[s.name] || 0), loaded }
   })
   const names = new Set(rows.map(r => r.name)), userOnly = new Set(rows.filter(r => r.mode === 'user').map(r => r.name))
   for (const a of agents) {
@@ -575,7 +584,7 @@ export function collectSkills({ ask = false, cwd = process.cwd() } = {}) {
     a.missing = [...names].filter(n => !userOnly.has(n) && !loaded.has(n)) // auto skills the agent does not load
     a.external = [...loaded].filter(n => !names.has(n)).length // loaded from somewhere other than the skill dirs
   }
-  return { rows, agents }
+  return { rows, agents, usageKnown: counts !== null }
 }
 
 export function collectSkill(name, { cwd = process.cwd() } = {}) {
@@ -841,7 +850,7 @@ export const SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i
 
 export function collectUnused({ cwd = process.cwd() } = {}) {
   const skills = skillIndex(undefined, cwd), counts = usage(), rows = []
-  for (const s of skills) if (!counts[s.name]) rows.push({ kind: 'skill', name: s.name, source: s.source, path: s.path })
+  if (counts) for (const s of skills) if (!counts[s.name]) rows.push({ kind: 'skill', name: s.name, source: s.source, path: s.path })
   for (const a of appRows({ cwd })) if (a.state !== 'installed') rows.push({ kind: 'app', name: a.app, state: a.state, dirs: a.dirs, size: a.size, hooks: a.hooks })
   const claudeSettingsFile = path.join(claudeConfigDir(HOME), 'settings.json')
   const settings = readJson(claudeSettingsFile)
@@ -852,10 +861,10 @@ export function collectUnused({ cwd = process.cwd() } = {}) {
   for (const p of projects) if (!exists(p)) rows.push({ kind: 'project', name: tilde(p), agent: 'codex' })
   // Names only: the values are never read out of the settings object.
   for (const key of Object.keys(settings.env || {})) if (SECRET_KEY.test(key)) rows.push({ kind: 'secret', name: key, file: tilde(claudeSettingsFile) })
-  return { rows, totals: { skills: skills.length, projects: projects.length, pluginStoreSize: dirSize(path.join(claudeConfigDir(HOME), 'plugins')) } }
+  return { rows, totals: { skills: skills.length, usageKnown: counts !== null, projects: projects.length, pluginStoreSize: dirSize(path.join(claudeConfigDir(HOME), 'plugins')) } }
 }
 
 export function collectAll({ cwd = process.cwd() } = {}) {
   const { rows: skills, agents } = collectSkills({ cwd })
-  return { skills, agents, hooks: hookRows(cwd), apps: appRows({ cwd }), unused: collectUnused({ cwd }), usage: usage() }
+  return { skills, agents, hooks: hookRows(cwd), apps: appRows({ cwd }), unused: collectUnused({ cwd }), usage: usage() ?? {} }
 }

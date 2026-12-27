@@ -652,6 +652,7 @@ function inventoryCommand(fx, command) {
 for (const file of ['.agents/.skill-lock.json', '.claude/settings.json', '.codex/hooks.json', 'usage.json', 'ask.json']) {
   test(`inventory tolerates null in ${file}`, t => {
     const fx = configFixture(t, 'null')
+    fx.write('.claude/projects/p/session.jsonl', '')
     fx.write('.agents/skills/sample/SKILL.md', skillFile('sample'))
     fx.write(file.startsWith('.') ? file : path.join(fx.tmp, 'mamemop-cache', file), null)
     assert.deepEqual(inventoryCommand(fx, 'json').hooks, [])
@@ -660,6 +661,7 @@ for (const file of ['.agents/.skill-lock.json', '.claude/settings.json', '.codex
 
 test('inventory ignores non-object usage caches', t => {
   const fx = configFixture(t, 'usage')
+  fx.write('.claude/projects/p/session.jsonl', '')
   for (const value of [[1], '"abc"', 42, true]) {
     fx.write(path.join(fx.tmp, 'mamemop-cache/usage.json'), value)
     assert.deepEqual(inventoryCommand(fx, 'json').usage, {})
@@ -695,6 +697,7 @@ test('inventory skips malformed hooks and keeps valid siblings for both agents',
 for (const command of ['status', 'skills']) {
   test(`${command} leaves a symlinked cache directory untouched`, t => {
     const fx = configFixture(t, 'cache-dir-link')
+    fx.write('.claude/projects/p/session.jsonl', '')
     const target = path.join(fx.tmp, 'target')
     const usage = fx.write(path.join(target, 'usage.json'), 'sentinel')
     fs.symlinkSync(target, path.join(fx.tmp, 'mamemop-cache'))
@@ -706,6 +709,7 @@ for (const command of ['status', 'skills']) {
 
 test('status leaves a symlinked usage cache and its target untouched', t => {
   const fx = configFixture(t, 'cache-file-link')
+  fx.write('.claude/projects/p/session.jsonl', '')
   const cache = path.join(fx.tmp, 'mamemop-cache')
   fs.mkdirSync(cache)
   const target = fx.write('external', 'sentinel')
@@ -719,6 +723,7 @@ test('status leaves a symlinked usage cache and its target untouched', t => {
 for (const kind of ['directory', 'file']) {
   test(`inventory ignores valid cache data behind a ${kind} symlink`, t => {
     const fx = configFixture(t, 'cache-read-link')
+    fx.write('.claude/projects/p/session.jsonl', '')
     const cache = path.join(fx.tmp, 'mamemop-cache')
     const target = path.join(fx.tmp, 'target')
     for (const [name, data] of Object.entries({
@@ -924,4 +929,97 @@ test('inline [hooks] arrays and [hooks.<event>] tables are collected, redacted, 
     const malformed = fx.run({})
     assert.ok(Array.isArray(malformed.hooks.rows), body)
   }
+})
+
+function usageFixture(t, name, env = {}) {
+  const fx = configFixture(t, name)
+  const cli = (...args) => {
+    const r = spawnSync(process.execPath, [CLI, ...args], {
+      cwd: fx.repo, env: { HOME: fx.home, TMPDIR: fx.tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1', ...env }, encoding: 'utf8', timeout: 20000,
+    })
+    assert.equal(r.status, 0, r.stderr)
+    return r.stdout
+  }
+  return { ...fx, cli, json: (...args) => JSON.parse(cli(...args)), cache: path.join(fx.tmp, 'mamemop-cache') }
+}
+const usageCaches = fx => fs.existsSync(fx.cache) ? fs.readdirSync(fx.cache).filter(f => f.startsWith('usage')) : []
+
+for (const [name, setup] of [
+  ['no ~/.claude', () => {}],
+  ['a projects folder without transcripts', fx => { fx.write('.claude/projects/p/notes.txt', 'x'); fs.mkdirSync(path.join(fx.home, '.claude/projects/p/folder.jsonl')) }],
+  ['only a cached count left', fx => fx.write(path.join(fx.cache, 'usage.json'), { other: 3 })],
+]) {
+  test(`skill usage is unknown, not zero, with ${name}`, t => {
+    const fx = usageFixture(t, 'usage-unknown')
+    fx.write('.codex/config.toml', 'model = "gpt"\n')
+    fx.write('.agents/skills/lint-fix/SKILL.md', skillFile('lint-fix'))
+    setup(fx)
+    const cachesBefore = usageCaches(fx)
+
+    assert.deepEqual(fx.json('skills', '--json').map(r => [r.name, r.uses]), [['lint-fix', null]])
+    assert.equal(fx.json('skill', 'lint-fix', '--json').uses, null)
+    assert.deepEqual(fx.json('skills', '--unused', '--json'), [])
+    assert.deepEqual(fx.json('skills', '--used', '--json'), [])
+    assert.deepEqual(fx.json('unused', '--json').filter(r => r.kind === 'skill'), [])
+    const all = fx.json('json')
+    assert.equal(all.skills[0].uses, null)
+    assert.deepEqual(all.usage, {})
+    assert.deepEqual(all.unused.rows.filter(r => r.kind === 'skill'), [])
+    const status = fx.json('status', '--json')
+    assert.equal(status.summary.unusedSkills, 0)
+    assert.deepEqual(status.findings.filter(f => f.area === 'skills'), [])
+
+    assert.match(fx.cli('skills', '--all'), /^lint-fix +local +auto +- +- /m)
+    assert.doesNotMatch(fx.cli('skills', '--unused'), /lint-fix/)
+    assert.match(fx.cli('skill', 'lint-fix'), /local · usage unknown · /)
+    for (const command of ['skills', 'unused']) assert.match(fx.cli(command), /usage unknown +-  no Claude Code transcripts found/)
+    assert.match(fx.cli('status'), /usage unknown/)
+    for (const command of ['status', 'skills', 'unused']) assert.doesNotMatch(fx.cli(command), /never|not used|\d+ of \d+ skills|NaN|null|undefined/)
+    assert.deepEqual(usageCaches(fx), cachesBefore, 'an unknown count is not cached as zero')
+  })
+}
+
+for (const [name, dir, env] of [['the default folder', '.claude', {}], ['CLAUDE_CONFIG_DIR', 'alt-claude', { CLAUDE_CONFIG_DIR: '~/alt-claude' }]]) {
+  test(`skill usage is counted and scoped to Claude Code with transcripts in ${name}`, t => {
+    const fx = usageFixture(t, 'usage-known', env)
+    for (const skill of ['invoked', 'idle']) fx.write(`.agents/skills/${skill}/SKILL.md`, skillFile(skill))
+    assert.deepEqual(fx.json('skills', '--json').map(r => r.uses), [null, null])
+    // The first transcript counts at once: the unknown answer above left nothing behind.
+    fx.write(`${dir}/projects/p/nested/session.jsonl`, JSON.stringify({ name: 'Skill', input: { skill: 'invoked' } }) + '\n')
+
+    const uses = rows => Object.fromEntries(rows.map(r => [r.name, r.uses]))
+    assert.deepEqual(uses(fx.json('skills', '--json')), { idle: 0, invoked: 1 })
+    assert.deepEqual(uses(fx.json('json').skills), { idle: 0, invoked: 1 })
+    assert.deepEqual(fx.json('skills', '--unused', '--json').map(r => r.name), ['idle'])
+    assert.deepEqual(fx.json('skills', '--used', '--json').map(r => r.name), ['invoked'])
+    assert.deepEqual(fx.json('unused', '--kind', 'skill', '--json').map(r => r.name), ['idle'])
+    const status = fx.json('status', '--json')
+    assert.equal(status.summary.unusedSkills, 1)
+    assert.deepEqual(status.findings.filter(f => f.area === 'skills').map(f => f.text), ['1 of 2 skills not used in Claude Code'])
+
+    for (const command of ['status', 'skills', 'unused']) {
+      const out = fx.cli(command)
+      assert.match(out, /▲ 1 of 2 skills not used in Claude Code/)
+      assert.doesNotMatch(out, /never/)
+    }
+    assert.match(fx.cli('unused', '--kind', 'skill'), /idle +not used in Claude Code · local/)
+    assert.match(fx.cli('skill', 'invoked'), / · 1 use in Claude Code · /)
+    assert.match(fx.cli('skill', 'idle'), / · 0 uses in Claude Code · /)
+    assert.match(fx.cli('skills', '--help'), /not used in Claude Code/)
+
+    // The TUI reads the same cache file, as a plain { name: count } object.
+    const [file, ...rest] = usageCaches(fx)
+    assert.deepEqual(rest, [])
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(fx.cache, file), 'utf8')), { invoked: 1 })
+    assert.deepEqual(uses(fx.run(env).phase1.skills), { idle: 0, invoked: 1 })
+  })
+}
+
+test('transcripts behind a linked projects folder are found and counted', t => {
+  const fx = usageFixture(t, 'usage-link')
+  fx.write('.agents/skills/invoked/SKILL.md', skillFile('invoked'))
+  fx.write('store/p/session.jsonl', JSON.stringify({ name: 'Skill', input: { skill: 'invoked' } }))
+  fs.mkdirSync(path.join(fx.home, '.claude'))
+  fs.symlinkSync('../store', path.join(fx.home, '.claude/projects'))
+  assert.equal(fx.json('skill', 'invoked', '--json').uses, 1)
 })
