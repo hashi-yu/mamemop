@@ -9,7 +9,7 @@ import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, repoRoots, findProject, projectTest, skillFrontmatter, collectSkillDirs, projectSkillDirs, projectPluginDirs, projectRootOf, projectCodexDirs, readText } from './collect.mjs'
 import { isBlockedCredentialFile } from './redact.mjs'
-import { readMcp, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
+import { readMcp, codexProjects, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 
 const HOME = os.homedir()
@@ -369,8 +369,7 @@ function discoverRepos() {
 }
 
 function codexProjectPaths() {
-  const text = readText(path.join(codexDir(), 'config.toml'))
-  return [...text.matchAll(/^\[projects\."([^"]+)"\]/gm)].map(m => fromTilde(m[1]))
+  return codexProjects(readText(path.join(codexDir(), 'config.toml'))).map(fromTilde)
 }
 
 function claudeProjectPaths() {

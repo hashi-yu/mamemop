@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { parseTomlSections, tomlBool, tomlGet } from './mcp.mjs'
+import { codexProjects, parseTomlSections, tomlBool, tomlGet } from './mcp.mjs'
 import { isBlockedCredentialFile, redactInline } from './redact.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 
@@ -860,7 +860,7 @@ export function collectUnused({ cwd = process.cwd() } = {}) {
   for (const [plugin, enabled] of Object.entries(settings.enabledPlugins || {})) if (!enabled) rows.push({ kind: 'plugin', name: plugin, agent: 'claude-code' })
   const codexConfigFile = path.join(codexHome(HOME), 'config.toml')
   const codexConfig = readTextSafe(codexConfigFile) ?? ''
-  const projects = [...codexConfig.matchAll(/^\[projects\."([^"]+)"\]/gm)].map(m => m[1])
+  const projects = codexProjects(codexConfig)
   for (const p of projects) if (!exists(p)) rows.push({ kind: 'project', name: tilde(p), agent: 'codex' })
   // Names only: the values are never read out of the settings object.
   for (const key of Object.keys(settings.env || {})) if (SECRET_KEY.test(key)) rows.push({ kind: 'secret', name: key, file: tilde(claudeSettingsFile) })

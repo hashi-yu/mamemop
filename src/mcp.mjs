@@ -42,6 +42,14 @@ export function parseTomlSections(text) {
   return sections
 }
 
+/** Folders in the [projects."..."] and [projects.'...'] headers of Codex's config.toml. Quotes and escapes are read as `clean` reads them. */
+export function codexProjects(text) {
+  return [...text.matchAll(/^[ \t]*\[projects\.(?:("(?:[^"\\\r\n]|\\.)+")|'([^'\r\n]+)')\]/gm)].map(([, quoted, literal]) => {
+    if (literal != null) return literal
+    try { return JSON.parse(quoted) } catch { return quoted.slice(1, -1) }
+  })
+}
+
 /** The value that starts at `at`, and where it ends: a string, a list, or a table with its key names only. Anything else is given as text. */
 function tomlValue(raw, at = 0) {
   const skip = chars => { while (at < raw.length && chars.includes(raw[at])) at++ }

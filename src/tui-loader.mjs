@@ -10,7 +10,7 @@ import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIR
 import { collectBloat, plaintextKeys } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
 import { readOverview } from './capabilities.mjs'
-import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool } from './mcp.mjs'
+import { readMcp, fileReader, jsonReader, codexProjects, parseTomlSections, tomlBool } from './mcp.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -320,7 +320,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   mcp.forEach((m, i) => { m.others = shown[i].others.map(o => ({ id: mcp[shown.indexOf(servers[o.at])].id, differs: o.differs })) })
 
   // 6. Folders Codex remembers that are gone (fs-only)
-  const codexProjectPaths = [...codexTomlText.matchAll(/^\[projects\."([^"]+)"\]/gm)].map(m => m[1])
+  const codexProjectPaths = codexProjects(codexTomlText)
   const deadProjects = codexProjectPaths.filter(p => !exists(p)).map(tilde)
 
   // 7. Config files
@@ -458,8 +458,7 @@ export function startPhase2(state, onUpdate, { runCodex = false } = {}) {
     }
     for (const r of repoRoots()) visit(r, 1)
     if (state.project.inRepo) candidates.push(state.project.root)
-    const codexToml = readText(path.join(codexDir(), 'config.toml'))
-    for (const m of codexToml.matchAll(/^\[projects\."([^"]+)"\]/gm)) if (exists(m[1])) candidates.push(m[1])
+    for (const p of codexProjects(readText(path.join(codexDir(), 'config.toml')))) if (exists(p)) candidates.push(p)
 
     const claudeDoc = readJson(home('.claude.json'))
     const claudeProjects = claudeDoc && claudeDoc.projects && typeof claudeDoc.projects === 'object' && !Array.isArray(claudeDoc.projects) ? Object.keys(claudeDoc.projects) : []
