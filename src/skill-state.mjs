@@ -89,6 +89,12 @@ export function claudeState(layers, folder) {
   return { value: layer ? layer.overrides[folder] : 'on', by: layer?.file ?? null, checked: 'file', reason }
 }
 
+/** The same, if the settings file of `layer`, one of `layers`, had `value` for this folder; undefined: nothing. So a change can be judged before it is made. */
+export function claudeStateIf(layers, layer, folder, value) {
+  const { [folder]: _, ...others } = layer.overrides
+  return claudeState(layers.map(l => l === layer ? { ...l, overrides: value === undefined ? others : { ...others, [folder]: value } } : l), folder)
+}
+
 // ---- Codex ----
 /** Whether a skill rule in config.toml has a relative path. A copy of the file elsewhere would point it at something else. */
 export function hasRelativeSkillRule(text) {
