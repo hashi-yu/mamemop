@@ -83,3 +83,43 @@ test('help and version leave a writable TMPDIR empty', t => {
     assert.deepEqual(fs.readdirSync(tmp), [])
   }
 })
+
+function askFixture(t) {
+  const home = fs.mkdtempSync(`${os.tmpdir()}/mamemop-ask-`)
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const env = { HOME: home, TMPDIR: home, PATH: `${home}/bin:/usr/bin:/bin` }
+  const cache = `${home}/mamemop-cache/ask.json`
+  fs.mkdirSync(`${home}/.agents/skills/normal`, { recursive: true })
+  fs.writeFileSync(`${home}/.agents/skills/normal/SKILL.md`, 'Normal skill.\n')
+  const json = (...args) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [CLI, ...args], { cwd: home, env, encoding: 'utf8' })
+    assert.equal(status, 0, stderr)
+    return JSON.parse(stdout)
+  }
+  return { home, cache, json }
+}
+
+test('skills --ask keeps only nonblank string names in the answer and cache', t => {
+  const { home, cache, json } = askFixture(t)
+  fs.mkdirSync(`${home}/bin`)
+  fs.writeFileSync(`${home}/bin/claude`, `#!/bin/sh
+echo '{"skills":[1,null,{},"","normal"]}'
+`, { mode: 0o755 })
+  const rows = json('skills', '--ask', '--json')
+  assert.deepEqual(rows.map(row => row.name), ['normal'])
+  assert.equal(rows[0].loaded['claude-code'], true)
+  assert.deepEqual(JSON.parse(fs.readFileSync(cache, 'utf8'))['Claude Code'].skills, ['normal'])
+})
+
+for (const args of [['skills', '--json'], ['status', '--json'], ['json']]) {
+  test(`${args.join(' ')} ignores invalid skill names in ask.json`, t => {
+    const { home, cache, json } = askFixture(t)
+    fs.mkdirSync(`${home}/mamemop-cache`)
+    const skills = [1, null, {}, 'normal', true, ['nested'], '', '   ']
+    fs.writeFileSync(cache, JSON.stringify({ 'Claude Code': { skills } }))
+    const result = json(...args)
+    if (args[0] === 'skills') assert.equal(result[0].loaded['claude-code'], true)
+    if (args[0] === 'status') assert.equal(result.summary.skills, 1)
+    if (args[0] === 'json') assert.deepEqual(result.agents.find(a => a.id === 'claude-code').skills, ['normal'])
+  })
+}
