@@ -876,3 +876,52 @@ test('project hooks tolerate malformed shapes and credential links without leaki
   assert.equal(status.status, 0, status.stderr)
   assert.ok(!(status.stdout + status.stderr).includes(canary))
 })
+
+test('inline [hooks] arrays and [hooks.<event>] tables are collected, redacted, and skip non-string commands', t => {
+  const fx = configFixture(t, 'codex-inline-hooks')
+  const canary = 'INLINE_HOOK_CANARY_106'
+  fx.write('.codex/config.toml', [
+    '[hooks]',
+    `Stop = [{ hooks = [{ type = "command", command = "echo inline --token ${canary}" }] }]`,
+    'PostToolUse = [{ hooks = [{ type = "command", command = 123 }] }]',
+    'PreCompact = [{ hooks = [{ type = "command", command = true }] }]',
+    'PreToolUse = [ # comment between entries',
+    '  { matcher = "Bash", hooks = [',
+    '    { type = "command", command = "echo multiline" },',
+    '  ] },',
+    ']',
+    '',
+    '[hooks.SessionStart]',
+    'hooks = [{ type = "command", command = "echo from-table" }]',
+    '',
+    '[hooks.Stop]',
+    'type = "command"',
+    'command = 123',
+    '',
+    '[hooks.Notification]',
+    'type = "command"',
+    'command = \'echo literal\'',
+    '',
+    '[[hooks.UserPromptSubmit]]',
+    'matcher = "*"',
+    '[[hooks.UserPromptSubmit.hooks]]',
+    'type = "command"',
+    'command = "echo array-of-tables"',
+    '',
+  ].join('\n'))
+  const out = fx.run({})
+  assert.ok(!JSON.stringify(out).includes(canary))
+  const rows = out.hooks.rows.filter(h => h.agent === 'codex' && h.file === '~/.codex/config.toml').map(h => h.what)
+  assert.deepEqual(rows, [
+    'Stop: echo inline --token <REDACTED>',
+    'PreToolUse: echo multiline',
+    'SessionStart: echo from-table',
+    'Notification: echo literal',
+    'UserPromptSubmit: echo array-of-tables',
+  ])
+  for (const body of ['[hooks]\nStop = [ { hooks = [', '[hooks]\nStop = [{ hooks = [{ type = "command", command = "unterminated }] }]']) {
+    fx.write('.codex/config.toml', body)
+    const malformed = fx.run({})
+    assert.ok(Array.isArray(malformed.hooks.rows), body)
+  }
+})

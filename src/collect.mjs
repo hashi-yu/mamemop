@@ -588,21 +588,156 @@ const parseJsonRecord = text => {
     return isRecord(value) ? value : null
   } catch { return null }
 }
-/** Hook entries from Codex inline tables in config.toml: [[hooks.<Event>]] and [[hooks.<Event>.hooks]]. */
+/** Parse one TOML value on a line. Quoted strings become strings; arrays and inline tables keep their shape; any bare value (number, boolean, date, malformed) is null so only quoted command strings are ever accepted. */
+function parseTomlStringAt(raw, at) {
+  const quote = raw[at]
+  if (quote === "'") {
+    if (raw.startsWith("'''", at)) {
+      const end = raw.indexOf("'''", at + 3)
+      return end < 0 ? { value: null, at: raw.length } : { value: raw.slice(at + 3, end), at: end + 3 }
+    }
+    const end = raw.indexOf("'", at + 1)
+    return end < 0 ? { value: null, at: raw.length } : { value: raw.slice(at + 1, end), at: end + 1 }
+  }
+  const triple = raw.startsWith('"""', at)
+  let out = '', i = at + (triple ? 3 : 1)
+  while (i < raw.length) {
+    if (triple && raw.startsWith('"""', i)) return { value: out, at: i + 3 }
+    const ch = raw[i]
+    if (!triple && ch === '"') return { value: out, at: i + 1 }
+    if (ch === '\\') {
+      const next = raw[i + 1]
+      if (next === undefined) return { value: null, at: raw.length }
+      if (next === 'n') { out += '\n'; i += 2; continue }
+      if (next === 't') { out += '\t'; i += 2; continue }
+      if (next === 'r') { out += '\r'; i += 2; continue }
+      if (next === 'b') { out += '\b'; i += 2; continue }
+      if (next === 'f') { out += '\f'; i += 2; continue }
+      if (next === '"') { out += '"'; i += 2; continue }
+      if (next === '\\') { out += '\\'; i += 2; continue }
+      if (next === 'u' || next === 'U') {
+        const size = next === 'u' ? 4 : 8, hex = raw.slice(i + 2, i + 2 + size)
+        if (hex.length === size && /^[0-9a-fA-F]+$/.test(hex)) {
+          const code = parseInt(hex, 16)
+          if (code <= 0x10ffff) { out += String.fromCodePoint(code); i += 2 + size; continue }
+        }
+        return { value: null, at: Math.min(raw.length, i + 2 + size) }
+      }
+      out += next
+      i += 2
+      continue
+    }
+    if (!triple && ch === '\n') return { value: null, at: i }
+    out += ch
+    i++
+  }
+  return { value: null, at: raw.length }
+}
+function parseTomlValueAt(raw, startAt = 0) {
+  let at = startAt
+  const skip = () => { while (at < raw.length && /\s/.test(raw[at])) at++ }
+  skip()
+  if (at >= raw.length) return { value: null, at }
+  const ch = raw[at]
+  if (ch === '"' || ch === "'") return parseTomlStringAt(raw, at)
+  if (ch === '[') {
+    const list = []
+    at++
+    while (at < raw.length) {
+      skip()
+      if (raw[at] === ']') return { value: list, at: at + 1 }
+      if (raw[at] === ',') { at++; continue }
+      const from = at
+      const item = parseTomlValueAt(raw, at)
+      at = Math.max(item.at, from + 1)
+      list.push(item.value)
+      skip()
+      if (raw[at] === ',') { at++; continue }
+      if (raw[at] === ']') return { value: list, at: at + 1 }
+      if (at < raw.length) at++
+    }
+    return { value: list, at }
+  }
+  if (ch === '{') {
+    const table = {}
+    at++
+    while (at < raw.length) {
+      skip()
+      if (raw[at] === '}') return { value: table, at: at + 1 }
+      if (raw[at] === ',') { at++; continue }
+      let key = null
+      if (raw[at] === '"' || raw[at] === "'") {
+        const parsedKey = parseTomlStringAt(raw, at)
+        at = Math.max(parsedKey.at, at + 1)
+        key = typeof parsedKey.value === 'string' ? parsedKey.value : null
+      } else {
+        const m = /^[^\s=,}]+/.exec(raw.slice(at))
+        if (m) { key = m[0]; at += m[0].length }
+      }
+      if (key == null) { if (at < raw.length) at++; continue }
+      skip()
+      if (raw[at] !== '=') {
+        while (at < raw.length && raw[at] !== ',' && raw[at] !== '}') at++
+        continue
+      }
+      at++
+      const from = at
+      const item = parseTomlValueAt(raw, at)
+      at = Math.max(item.at, from + 1)
+      table[key] = item.value
+      skip()
+      if (raw[at] === ',') { at++; continue }
+      if (raw[at] === '}') return { value: table, at: at + 1 }
+      if (at < raw.length) at++
+    }
+    return { value: table, at }
+  }
+  const m = /^[^\s,\]}]+/.exec(raw.slice(at))
+  return { value: null, at: at + (m ? m[0].length : 1) } // bare values are not quoted strings
+}
+function parseTomlAssignments(lines) {
+  const entries = []
+  for (const line of lines) {
+    const m = /^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*=\s*([\s\S]*)$/.exec(line)
+    if (!m) continue
+    entries.push([m[1] ?? m[2] ?? m[3], parseTomlValueAt(m[4]).value])
+  }
+  return entries
+}
+const unquoteTomlKey = key => String(key).trim().replace(/^["']|["']$/g, '')
+/** Append hook handlers and matcher groups from typed TOML values. Only quoted command/type strings are shown. */
+function appendTomlHooks(list, event, found) {
+  if (!Array.isArray(list)) return
+  for (const item of list) {
+    if (!isRecord(item)) continue
+    if (Array.isArray(item.hooks)) { appendTomlHooks(item.hooks, event, found); continue }
+    const { command, type } = item
+    if (command !== undefined && typeof command !== 'string') continue
+    if (type !== undefined && typeof type !== 'string') continue
+    const raw = (typeof command === 'string' && command) || (typeof type === 'string' && type) || null
+    if (raw) found.push(`${event}: ${raw}`)
+  }
+}
+/** Hook entries from Codex inline tables in config.toml: [hooks] arrays, [hooks.<Event>] tables and [[hooks.<Event>.hooks]]. */
 function hookRowsFromToml(text) {
   const found = []
   for (const section of parseTomlSections(text ?? '')) {
+    if (section.name === 'hooks') {
+      for (const [key, value] of parseTomlAssignments(section.lines)) {
+        const event = unquoteTomlKey(key)
+        if (!event) continue
+        if (Array.isArray(value)) appendTomlHooks(value, event, found)
+        else if (isRecord(value)) appendTomlHooks([value], event, found)
+      }
+      continue
+    }
     const header = /^hooks\.(.+)$/.exec(section.name)
     if (!header) continue
     const handler = /^(.*)\.hooks$/.exec(header[1])
-    if (!handler) continue
-    const event = handler[1].replace(/^["']|["']$/g, '')
+    const event = unquoteTomlKey(handler ? handler[1] : header[1])
     if (!event) continue
-    const command = tomlGet(section.lines, 'command'), type = tomlGet(section.lines, 'type')
-    if (command != null && typeof command !== 'string') continue
-    if (type != null && typeof type !== 'string') continue
-    const raw = (typeof command === 'string' && command) || (typeof type === 'string' && type) || null
-    if (raw) found.push(`${event}: ${raw}`)
+    const record = Object.fromEntries(parseTomlAssignments(section.lines))
+    appendTomlHooks([record], event, found)
   }
   return found
 }
