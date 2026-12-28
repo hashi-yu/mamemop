@@ -115,6 +115,34 @@ for (const kind of ['unreadable', 'FIFO']) {
   })
 }
 
+for (const [transcript, expected] of [[false, 'usage unknown'], [true, '2 unused skills']]) {
+  test(`status reports ${expected} on the unused row ${transcript ? 'with' : 'without'} Claude Code transcripts`, t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-status-'))
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+    const env = { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+    for (const name of ['invoked', 'idle', 'other']) {
+      fs.mkdirSync(`${home}/.agents/skills/${name}`, { recursive: true })
+      fs.writeFileSync(`${home}/.agents/skills/${name}/SKILL.md`, name)
+    }
+    fs.mkdirSync(`${home}/.claude/projects/p`, { recursive: true })
+    fs.writeFileSync(`${home}/.claude/settings.json`, '{"enabledPlugins":{"a@test":false,"b@test":false}}')
+    if (transcript) fs.writeFileSync(`${home}/.claude/projects/p/session.jsonl`, '{"name":"Skill","input":{"skill":"invoked"}}\n')
+
+    const status = (...args) => {
+      const result = spawnSync(process.execPath, [CLI, 'status', ...args], { cwd: home, env, encoding: 'utf8' })
+      assert.equal(result.status, 0, result.stderr)
+      return result.stdout
+    }
+    const detail = `${expected}, 0 dead projects, 2 disabled Claude plugins`
+    const row = status().split('\n').find(line => /\bunused\s+\d+/.test(line))
+    assert.doesNotMatch(row, /0 unused skills/)
+    assert.ok(row.includes(detail), row)
+    const data = JSON.parse(status('--json'))
+    assert.equal(data.rows.find(r => r.area === 'unused').detail, detail)
+    assert.equal(data.summary.unusedSkills, transcript ? 2 : 0)
+  })
+}
+
 function askFixture(t) {
   const home = fs.mkdtempSync(`${os.tmpdir()}/mamemop-ask-`)
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))
