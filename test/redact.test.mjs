@@ -1404,13 +1404,31 @@ test('backtick-wrapped and quoted assignments keep their delimiters while redact
     ['Run: `API_KEY=CanaryAlpha999` done', 'Run: `API_KEY=<REDACTED>` done'],
     ['Run: "API_KEY=CanaryAlpha999" done', 'Run: "API_KEY=<REDACTED>" done'],
     ['Use `API_KEY=CanaryAlpha999` and `OTHER_TOKEN=CanaryBeta999`', 'Use `API_KEY=<REDACTED>` and `OTHER_TOKEN=<REDACTED>`'],
+    ['Run: `export API_KEY=CanaryTheta999` then publish', 'Run: `export API_KEY=<REDACTED>` then publish'],
+  ]) assert.equal(redactInline(text), expected)
+})
+
+test('delimiter-separated assignments without spaces redact every secret value', () => {
+  for (const [text, expected] of [
+    ['Run: API_KEY=CanaryZeta999,--token=CanaryEta999', 'Run: API_KEY=<REDACTED>,--token=<REDACTED>'],
+    ['API_KEY=<REDACTED>,PASSWORD=CanaryDelta999', 'API_KEY=<REDACTED>,PASSWORD=<REDACTED>'],
+    ['API_KEY=Secret1;PASSWORD=Secret2', 'API_KEY=<REDACTED>;PASSWORD=<REDACTED>'],
+    ['API_KEY=Secret1&PASSWORD=Secret2', 'API_KEY=<REDACTED>&PASSWORD=<REDACTED>'],
+    ['API_KEY=Secret1|PASSWORD=Secret2', 'API_KEY=<REDACTED>|PASSWORD=<REDACTED>'],
+    ['(API_KEY=Secret1,PASSWORD=Secret2)', '(API_KEY=<REDACTED>,PASSWORD=<REDACTED>)'],
+    ['[API_KEY=Secret1;PASSWORD=Secret2]', '[API_KEY=<REDACTED>;PASSWORD=<REDACTED>]'],
+    ['API_KEY=Secret1"PASSWORD=Secret2"', 'API_KEY=<REDACTED>"PASSWORD=<REDACTED>"'],
+    ['API_KEY=Secret1`PASSWORD=Secret2`', 'API_KEY=<REDACTED>`PASSWORD=<REDACTED>`'],
+    ['API_KEY=Secret1;--token=Secret2', 'API_KEY=<REDACTED>;--token=<REDACTED>'],
+    ['--token=Secret1;PASSWORD=Secret2', '--token=<REDACTED>;PASSWORD=<REDACTED>'],
+    ['API_KEY=<REDACTED>PASSWORD=CanaryDelta999', 'API_KEY=<REDACTED>'],
   ]) assert.equal(redactInline(text), expected)
 })
 
 test('skill descriptions hide secrets in text, skill JSON, skills JSON and everything JSON, and skills --grep cannot match them', t => {
   const h = changeHome('skill-description-secrets')
   t.after(h.end)
-  const token = secret('ghp_'), bare = secret('sk-'), alpha = secret('CanaryAlpha'), beta = secret('CanaryBeta'), gamma = secret('ghp_')
+  const token = secret('ghp_'), bare = secret('sk-'), alpha = secret('CanaryAlpha'), beta = secret('CanaryBeta'), gamma = secret('ghp_'), zeta = secret('CanaryZeta'), eta = secret('CanaryEta'), delta = secret('CanaryDelta'), theta = secret('CanaryTheta')
   h.put('.agents/skills/quoted-secret/SKILL.md', `---\nname: quoted-secret\ndescription: "Run with API_KEY=${token} to publish"\n---\nBody.\n`)
   h.put('.agents/skills/block-secret/SKILL.md', `---\nname: block-secret\ndescription: >\n  Uses ${bare} for requests\n  and keeps going\n---\nBody.\n`)
   // Backtick-wrapped assignment, multiline Authorization/Bearer and a multiline phrase for --grep.
@@ -1419,6 +1437,8 @@ test('skill descriptions hide secrets in text, skill JSON, skills JSON and every
   h.put('.agents/skills/multi/SKILL.md', '---\nname: multi\ndescription: |+\n  First\n  Last\n---\nBody.\n')
   // A secret-shaped directory name must not be a grep oracle.
   h.put(`.agents/skills/${gamma}/SKILL.md`, '---\nname: demo\ndescription: Plain text\n---\nBody.\n')
+  h.put('.agents/skills/delimited/SKILL.md', `---\nname: delimited\ndescription: "API_KEY=${zeta},--token=${eta};PASSWORD=${delta}"\n---\nBody.\n`)
+  h.put('.agents/skills/exported/SKILL.md', `---\nname: exported\ndescription: "Run: \`export API_KEY=${theta}\` then publish"\n---\nBody.\n`)
   const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
   const env = { HOME: h.homeDir, TMPDIR: h.homeDir, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
   const run = (...args) => {
@@ -1428,7 +1448,7 @@ test('skill descriptions hide secrets in text, skill JSON, skills JSON and every
     return stdout
   }
   const skillsJson = run('skills', '--json'), everythingJson = run('json')
-  for (const [name, secretValue] of [['quoted-secret', token], ['block-secret', bare], ['assign', alpha], ['auth', beta], [gamma, gamma]]) {
+  for (const [name, secretValue] of [['quoted-secret', token], ['block-secret', bare], ['assign', alpha], ['auth', beta], [gamma, gamma], ['delimited', zeta], ['delimited', eta], ['delimited', delta], ['exported', theta]]) {
     const outputs = { text: run('skill', name), json: run('skill', name, '--json'), skills: skillsJson, everything: everythingJson }
     for (const [surface, output] of Object.entries(outputs)) assert.ok(!output.includes(secretValue), `${name}: secret leaked in ${surface}`)
     const detail = JSON.parse(outputs.json)
@@ -1442,6 +1462,9 @@ test('skill descriptions hide secrets in text, skill JSON, skills JSON and every
   assert.equal(JSON.parse(run('skill', 'auth', '--json')).description, 'Authorization: <REDACTED>')
   assert.match(run('skill', 'auth'), /description\s+Authorization: <REDACTED>/)
   assert.equal(JSON.parse(run('skill', 'multi', '--json')).description, 'First Last')
+  assert.equal(JSON.parse(run('skill', 'delimited', '--json')).description, 'API_KEY=<REDACTED>,--token=<REDACTED>;PASSWORD=<REDACTED>')
+  assert.equal(JSON.parse(run('skill', 'exported', '--json')).description, 'Run: `export API_KEY=<REDACTED>` then publish')
+  assert.match(run('skill', 'exported'), /then publish/)
   assert.deepEqual(JSON.parse(run('skills', '--grep', 'First Last', '--json')).map(r => r.name), ['multi'])
   assert.deepEqual(JSON.parse(run('skills', '--grep', 'first last', '--json')).map(r => r.name), ['multi'])
   assertClean(skillsJson + everythingJson, 'skills and everything JSON')

@@ -123,6 +123,7 @@ const LONE_FLAG = /(["'])--?([A-Za-z][\w-]{0,80})\1\s*,?\s*$/ // its value is th
 const INLINE_TABLE = new RegExp(`(?<![\\w-])(["']?(?:[A-Za-z0-9_-]{0,60}[_-])?${CONTAINER}["']?\\s*[:=]\\s*\\{)[^}]*`, 'gi')
 const FALLBACK = new RegExp(`(\\?\\?|\\|\\|)(\\s*)(?:${QUOTED})`, 'g') // process.env.API_KEY ?? "value"
 const REFERENCE = /^["']?(?:\$\{?[A-Za-z_]\w*\}?|process\.env\.\w+|os\.environ|true|false|null|undefined|[01])["']?[;,)}\]]*$/
+const REDACTED_VALUES = new Set([REDACTED, `"${REDACTED}"`, `'${REDACTED}'`, '`' + REDACTED + '`'])
 
 // ---- layer 4: token shapes ----
 const SHAPES = [
@@ -151,6 +152,26 @@ function redactUrl(origin, rest, hide) {
   })
 }
 
+function firstFlagBoundary(text, from, end) {
+  for (let i = from; i < end; i++) {
+    const ch = text[i]
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const close = quoteEnd(text, i, ch)
+      if (close < 0 || close >= end) break
+      i = close
+      continue
+    }
+    if (OPEN_BRACKET[ch]) {
+      const close = bracketEnd(text, i)
+      if (close < 0 || close > end) break
+      i = close - 1
+      continue
+    }
+    if (SEPARATOR.test(ch) && isSeparatorBoundary(text, i, '', [])) return i
+  }
+  return end
+}
+
 function redactFlags(out, hide) {
   // Consume a value only for a secret flag. A switch like --verbose may precede --token.
   let start = 0, flags = ''
@@ -170,6 +191,7 @@ function redactFlags(out, hide) {
       const close = literal.index + literal[0].length - 1
       if (close >= from && out[close] === out[literal.index] && /[\s,\]]/.test(out[close + 1] ?? ' ')) end = Math.min(end, close)
     }
+    end = Math.min(end, firstFlagBoundary(out, from, end))
     const value = out.slice(from, end)
     if (value === REDACTED) continue
     flags += out.slice(start, from) + hide(REDACTED)
@@ -186,18 +208,81 @@ function quoteEnd(text, at, ch) {
   return -1
 }
 
-// End of an assignment value, stopping before the closing delimiter of an enclosing
-// quoted or backtick span around an assignment such as API_KEY=value.
-function assignmentValueEnd(text, start, enclosing) {
+const OPEN_BRACKET = { '(': ')', '[': ']', '{': '}' }
+const SEPARATOR = /[,;&|]/
+
+// End of a balanced bracket group starting at `at`, or -1 when it is not closed.
+function bracketEnd(text, at) {
+  const stack = []
+  for (let i = at; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const end = quoteEnd(text, i, ch)
+      if (end < 0) return -1
+      i = end
+      continue
+    }
+    if (OPEN_BRACKET[ch]) stack.push(OPEN_BRACKET[ch])
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      if (stack.pop() !== ch) return -1
+      if (!stack.length) return i + 1
+    }
+  }
+  return -1
+}
+
+function startsSecretAssignment(text, at) {
+  let i = at
+  while (i < text.length && /[ \t([{"'`]/.test(text[i])) i++
+  const head = text.slice(i, i + 150)
+  const named = /^([A-Za-z_][\w.-]{0,120})\s*(?::=|={1,3}|:)/.exec(head)
+  if (named && isSecretName(named[1])) return true
+  return /^--?[A-Za-z][\w-]{0,80}\s*(?:=|\s)/.test(head)
+}
+
+function isSeparatorBoundary(text, pos, enclosing, brackets) {
+  let i = pos
+  while (i < text.length && SEPARATOR.test(text[i])) i++
+  if (i >= text.length || /\s/.test(text[i]) || text[i] === enclosing) return true
+  const ch = text[i]
+  if (ch === ')' || ch === ']' || ch === '}') return brackets[brackets.length - 1] === ch
+  return startsSecretAssignment(text, i)
+}
+
+// End of an assignment value, stopping at the closing delimiter of an enclosing
+// quoted or backtick span and before separators that start another assignment or flag.
+function assignmentValueEnd(text, start, enclosing, brackets) {
   let pos = start
-  while (pos < text.length && !/\s/.test(text[pos])) {
+  while (pos < text.length) {
     const ch = text[pos]
+    if (/\s/.test(ch)) break
     if (ch === '"' || ch === "'" || ch === '`') {
       if (enclosing === ch && pos > start) break
       const end = quoteEnd(text, pos, ch)
-      pos = end < 0 ? text.length : end + 1
+      if (pos === start) {
+        pos = end < 0 ? text.length : end + 1
+        continue
+      }
+      if (end < 0) {
+        if (/[\w]/.test(text[pos + 1] ?? '')) { pos++; continue }
+        break
+      }
+      if (startsSecretAssignment(text, pos + 1)) break
+      pos = end + 1
       continue
     }
+    if (OPEN_BRACKET[ch]) {
+      if (pos > start && startsSecretAssignment(text, pos + 1)) break
+      const end = bracketEnd(text, pos)
+      pos = end < 0 ? text.length : end
+      continue
+    }
+    if (ch === ')' || ch === ']' || ch === '}') {
+      if (pos > start && brackets[brackets.length - 1] === ch) break
+      pos++
+      continue
+    }
+    if (pos > start && SEPARATOR.test(ch) && isSeparatorBoundary(text, pos, enclosing, brackets)) break
     pos++
   }
   return pos > start ? pos : -1
@@ -205,10 +290,26 @@ function assignmentValueEnd(text, start, enclosing) {
 
 // Match assignments one at a time so a non-secret label keeps the value readable for
 // nested checks: a quoted API_KEY=value inside prose is still inspected.
-function redactAssignments(text, hide, done) {
+function redactAssignments(text, hide) {
   const re = new RegExp(ASSIGNMENT_HEAD.source, 'g')
   let named = false, out = '', start = 0
+  let statePos = 0, quoteState = ''
+  const brackets = []
+  const advanceTo = target => {
+    while (statePos < target) {
+      const ch = text[statePos]
+      if (quoteState) {
+        if (ch === '\\' && quoteState !== '`') { statePos = Math.min(statePos + 2, target); continue }
+        if (ch === quoteState) quoteState = ''
+      } else if (ch === '"' || ch === '`') quoteState = ch
+      else if (ch === "'" && (statePos === 0 || !/[\w]/.test(text[statePos - 1]))) quoteState = "'"
+      else if (OPEN_BRACKET[ch]) brackets.push(OPEN_BRACKET[ch])
+      else if ((ch === ')' || ch === ']' || ch === '}') && brackets[brackets.length - 1] === ch) brackets.pop()
+      statePos++
+    }
+  }
   for (let match; (match = re.exec(text)); ) {
+    advanceTo(match.index)
     const [m, q, name, sep] = match
     const last = /([\w.-]+)\s*=\s*$/.exec(sep)?.[1] || '' // "description: run with API_KEY=value" looks like a typed name
     if (!isSecretName(name) && !isSecretName(last)) {
@@ -220,14 +321,13 @@ function redactAssignments(text, hide, done) {
       }
       continue
     }
-    const prev = match.index > 0 ? text[match.index - 1] : ''
-    const enclosing = !q && (prev === '"' || prev === "'" || prev === '`') ? prev : ''
-    const end = assignmentValueEnd(text, match.index + m.length, enclosing)
+    const enclosing = !q && (quoteState === '"' || quoteState === "'" || quoteState === '`') ? quoteState : ''
+    const end = assignmentValueEnd(text, match.index + m.length, enclosing, brackets)
     if (end < 0) continue
     const value = text.slice(match.index + m.length, end)
     re.lastIndex = end
     named = true
-    if (done(value) || (REFERENCE.test(value) && !isPassName(name) && !isPassName(last))) continue
+    if (REDACTED_VALUES.has(value) || (REFERENCE.test(value) && !isPassName(name) && !isPassName(last))) continue
     const quote = /^["']/.exec(value)?.[0] || ''
     out += text.slice(start, match.index) + hide(q, name, q, sep, quote, REDACTED, quote)
     start = end
@@ -249,7 +349,7 @@ function scrub(text, { names = true } = {}) {
       .replace(INLINE_TABLE, (m, head) => m.slice(head.length).trim() && !done(m) ? hide(head, ' ', REDACTED, ' ') : m)
       .replace(FLAG_ITEM, (m, q, name, sep) => isSecretName(name) && !done(m) ? hide(m.slice(0, m.indexOf(sep, name.length)), sep, `"${REDACTED}"`) : m)
     out = redactFlags(out, hide)
-    const assignments = redactAssignments(out, hide, done)
+    const assignments = redactAssignments(out, hide)
     out = assignments.text
     if (assignments.named) out = out.replace(FALLBACK, (m, op, gap) => done(m) ? m : hide(op, gap, `"${REDACTED}"`))
   }
