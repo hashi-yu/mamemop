@@ -247,7 +247,7 @@ const UNUSED_KINDS = ['skill', 'app', 'plugin', 'project', 'secret']
 const unusedDetail = r => ({
   skill: () => `${NOT_USED} · ${sourceLabel(r.source)}`,
   app: () => `${r.state} · ${[r.dirs.join(' '), r.hooks ? plural(r.hooks, 'hook') : ''].filter(Boolean).join(' · ')}`,
-  plugin: () => `disabled in ${r.agent}, still on disk`,
+  plugin: () => `disabled in ${r.agent}, ${r.onDisk ? 'still on disk' : 'only listed in settings, no files on disk'}`,
   project: () => `remembered by ${r.agent}, path gone`,
   secret: () => `plaintext value in ${r.file} env`,
 })[r.kind]()
@@ -272,6 +272,7 @@ const unused = {
   dashboard({ rows, totals }) {
     const of = kind => rows.filter(r => r.kind === kind)
     const skillRows = of('skill'), appRows = of('app'), plugins = of('plugin'), projects = of('project'), secrets = of('secret')
+    const pluginsOnDisk = plugins.filter(r => r.onDisk).length, pluginsSettingsOnly = plugins.length - pluginsOnDisk
     title('unused', `${rows.length} items`)
     heading('SKILLS', 'claude-code transcripts')
     if (!totals.usageKnown) usageUnknown()
@@ -287,7 +288,8 @@ const unused = {
       { head: 'DIRS', get: r => r.dirs.join(' ') || dim('-') },
     ], appRows)
     heading('PLUGINS', 'claude-code')
-    stat('disabled, still on disk', plugins.length, dim(`plugin store ${human(totals.pluginStoreSize)}`))
+    stat('disabled, still on disk', pluginsOnDisk, dim(`plugin store ${human(totals.pluginStoreSize)}`))
+    stat('disabled, settings only', pluginsSettingsOnly)
     heading('PROJECTS', 'remembered by codex')
     stat('remembered', totals.projects)
     stat('path gone', projects.length, bar(projects.length / totals.projects))
@@ -295,8 +297,9 @@ const unused = {
       ...(secrets.length ? [['bad', `plaintext secret in ${secrets[0].file} env: ${secrets.map(s => s.name).join(', ')}`]] : []),
       ...(skillRows.length ? [['warn', `${skillRows.length} of ${totals.skills} skills ${NOT_USED}`, 'mamemop unused --kind skill']] : []),
       ...appRows.map(r => ['warn', `${r.name}: ${r.state === 'running-no-app' ? 'running without an app' : 'no app found'}, ${[r.dirs.length ? human(r.size) + ' left' : '', r.hooks ? plural(r.hooks, 'hook') + ' left' : ''].filter(Boolean).join(', ')}`]),
-      ...(plugins.length ? [['warn', `${plural(plugins.length, 'disabled plugin')} still on disk`, 'mamemop unused --kind plugin']] : []),
+      ...(pluginsOnDisk ? [['warn', `${plural(pluginsOnDisk, 'disabled plugin')} still on disk`, 'mamemop unused --kind plugin']] : []),
       ...(projects.length ? [['warn', `codex remembers ${plural(projects.length, 'project')} that no longer exist`, 'mamemop unused --kind project']] : []),
+      ...(pluginsSettingsOnly ? [['info', `${plural(pluginsSettingsOnly, 'disabled plugin')} only listed in settings, no files on disk`, 'mamemop clean --kind disabled-plugin']] : []),
     ])
   },
 }

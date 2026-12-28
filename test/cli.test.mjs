@@ -229,3 +229,40 @@ test('an interrupted change: commands that read only mention it and never write,
   assert.equal(l.cli('backup', '--restore', next.backupId, '--apply').status, 0)
   assert.deepEqual([l.read(), l.backups()], [CONFIG, []])
 })
+
+// ---- disabled plugins: files on disk, or only a line in settings.json ----
+const ON_DISK = n => `▲ ${n} disabled plugin${n === 1 ? '' : 's'} still on disk`
+const SETTINGS_ONLY = n => `· ${n} disabled plugin${n === 1 ? '' : 's'} only listed in settings, no files on disk → mamemop clean --kind disabled-plugin`
+for (const [name, settingsOnly, onDisk] of [
+  ['settings-only', ['ghost@m', 'gone@m'], []],
+  ['installed on disk', [], ['real@m']],
+  ['mixed', ['ghost@m', 'gone@m'], ['real@m']],
+]) {
+  test(`disabled plugins, ${name}: plugins, status and unused agree on what is on disk`, t => {
+    const l = lab(t), names = [...settingsOnly, ...onDisk]
+    fs.writeFileSync(l.at('.claude/settings.json'), JSON.stringify({ enabledPlugins: { ...Object.fromEntries(names.map(n => [n, false])), 'on@m': true } }))
+    fs.mkdirSync(l.at('.claude/plugins/cache/real'), { recursive: true })
+    // gone@m was installed once, but its folder is no longer there.
+    const installed = Object.fromEntries(names.filter(n => n !== 'ghost@m').map(n => [n, [{ scope: 'user', installPath: l.at('.claude/plugins/cache', n.split('@')[0]) }]]))
+    fs.writeFileSync(l.at('.claude/plugins/installed_plugins.json'), JSON.stringify({ plugins: installed }))
+    const before = l.tree()
+
+    for (const command of ['plugins', 'status', 'unused']) {
+      const { status, stdout, stderr } = l.cli(command)
+      assert.equal(status, 0, stderr)
+      const said = stdout.split('\n').map(line => line.trim()).filter(line => /^[▲·] \d+ disabled plugin/.test(line))
+      assert.equal(said.length, (onDisk.length ? 1 : 0) + (settingsOnly.length ? 1 : 0), `${command}: ${stdout}`)
+      if (onDisk.length) assert.ok(said[0].startsWith(ON_DISK(onDisk.length)), `${command}: ${said[0]}`)
+      if (settingsOnly.length) assert.equal(said.at(-1), SETTINGS_ONLY(settingsOnly.length), command)
+    }
+
+    const lines = l.cli('unused', '--kind', 'plugin').stdout.split('\n')
+    const line = n => lines.find(text => text.includes(n)) ?? ''
+    for (const n of settingsOnly) assert.match(line(n), /disabled in claude-code, only listed in settings, no files on disk/)
+    for (const n of onDisk) assert.match(line(n), /disabled in claude-code, still on disk/)
+    assert.deepEqual(Object.fromEntries(l.json('unused', '--kind', 'plugin').map(r => [r.name, r.onDisk])), Object.fromEntries(names.map(n => [n, onDisk.includes(n)])))
+    assert.equal(l.json('status').summary.disabledPlugins, names.length)
+    assert.deepEqual(l.json('clean', '--kind', 'disabled-plugin').map(r => r.target).sort(), [...names].sort())
+    assert.deepEqual(l.tree(), before)
+  })
+}

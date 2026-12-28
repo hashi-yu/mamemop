@@ -877,7 +877,9 @@ export function collectUnused({ cwd = process.cwd() } = {}) {
   for (const a of appRows({ cwd })) if (a.state !== 'installed') rows.push({ kind: 'app', name: a.app, state: a.state, dirs: a.dirs, size: a.size, hooks: a.hooks })
   const claudeSettingsFile = path.join(claudeConfigDir(HOME), 'settings.json')
   const settings = readJson(claudeSettingsFile)
-  for (const [plugin, enabled] of Object.entries(settings.enabledPlugins || {})) if (!enabled) rows.push({ kind: 'plugin', name: plugin, agent: 'claude-code' })
+  const installed = readJson(path.join(claudeConfigDir(HOME), 'plugins/installed_plugins.json')).plugins || {}
+  const onDisk = plugin => [installed[plugin]].flat().some(entry => !!entry?.installPath && exists(entry.installPath))
+  for (const [plugin, enabled] of Object.entries(settings.enabledPlugins || {})) if (!enabled) rows.push({ kind: 'plugin', name: plugin, agent: 'claude-code', onDisk: onDisk(plugin) })
   const codexConfigFile = path.join(codexHome(HOME), 'config.toml')
   const codexConfig = readTextSafe(codexConfigFile) ?? ''
   const projects = codexProjects(codexConfig)
