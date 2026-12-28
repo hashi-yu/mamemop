@@ -1286,7 +1286,7 @@ test('skill descriptions are parsed from single-line, quoted and block frontmatt
     'double-quoted': ['---\nname: double-quoted\ndescription: "Quoted Double Text"\n---\nBody.\n', 'Quoted Double Text'],
     'single-quoted': ["---\nname: single-quoted\ndescription: 'Quoted Single Text'\n---\nBody.\n", 'Quoted Single Text'],
     folded: ['---\nname: folded\ndescription: >\n  Folded line one\n  folded line two\n---\nBody.\n', 'Folded line one folded line two'],
-    literal: ['---\nname: literal\ndescription: |\n  Literal line one\n  literal line two\n---\nBody.\n', 'Literal line one\nliteral line two'],
+    literal: ['---\nname: literal\ndescription: |\n  Literal line one\n  literal line two\n---\nBody.\n', 'Literal line one literal line two'],
     missing: ['---\nname: missing\n---\nBody.\n', ''],
     'UpperCase-Skill': ['---\nname: UpperCase-Skill\ndescription: Plain lower text\n---\nBody.\n', 'Plain lower text'],
   }

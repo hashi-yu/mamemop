@@ -71,7 +71,7 @@ const skills = {
   legend: () => `${green('●')} loaded   ${red('●')} user-only but loaded (leak)   ${yellow('○')} auto but not loaded   ${dim('·')} not loaded   ${dim('?')} no answer`,
   filters: {
     source: { arg: '<text>', parse: text, test: (r, v) => sourceLabel(r.source).toLowerCase().includes(v), help: 'source contains text' },
-    grep: { arg: '<text>', parse: text, test: (r, v) => lower(r.name).includes(v) || lower(r.description).includes(v), help: 'name or description contains text' },
+    grep: { arg: '<text>', parse: text, test: (r, v) => lower(singleLine(r.name)).includes(v) || lower(singleLine(r.description)).includes(v), help: 'name or description contains text' },
     mode: { arg: '<user|auto>', parse: oneOf(['user', 'auto']), test: (r, v) => r.mode === v, help: 'user-only or model-invocable' },
     seen: { arg: '<agent>', parse: agentId, test: (r, v) => r.loaded[v] === true, help: 'loaded by agent (cc, cx, pi, oc, ag)' },
     unseen: { arg: '<agent>', parse: agentId, test: (r, v) => r.loaded[v] === false, help: 'not loaded by agent' },

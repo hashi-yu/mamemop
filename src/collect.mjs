@@ -457,7 +457,8 @@ function skillIndex(disabledRows, cwd = process.cwd(), moreDirs = [], moreRows =
       if (disabled) ownNames.set(real, fm.name || name)
       let created = ''
       try { created = day(fs.statSync(real).birthtimeMs) } catch {}
-      byRealPath.set(real, { name, path: tilde(real), description: redactInline(fm.description || ''), source: sourceOf(name, real), created, mode: userOnly ? 'user' : 'auto', links: [] })
+      const description = (fm.description || '').replace(/\s+/g, ' ').trim()
+      byRealPath.set(real, { name, path: tilde(real), description: redactInline(description), source: sourceOf(name, real), created, mode: userOnly ? 'user' : 'auto', links: [] })
       if (d.more) moreRows.add(byRealPath.get(real))
     }
     if (disabled && (d.shared || d.codex)) {

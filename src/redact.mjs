@@ -114,7 +114,7 @@ const CONTAINER_NAME = new RegExp(`^(?:[A-Za-z0-9_-]*[_-])?${CONTAINER}$|[a-z](?
 const QUOTED = `"(?:[^"\\\\]|\\\\.)*(?:"|$)|'(?:[^'\\\\]|\\\\.)*(?:'|$)|\`[^\`]*(?:\`|$)`
 const VALUE = `(?:${QUOTED}|[^\\s"'\`]+)+` // a shell word may glue quoted and bare parts together
 // name = value, name: value, "name": value, x["name"] = value, name: Type = value. Names are bounded to stay linear.
-const ASSIGNMENT = new RegExp(`(?<![\\w.-])(["']?)([A-Za-z_][\\w.-]{0,120})\\1(\\]?\\s*(?::\\s*[A-Za-z_][\\w<>\\[\\]|. ]{0,60}?=(?![=>])|:=|={1,3}|:)\\s*)(${VALUE})`, 'g')
+const ASSIGNMENT_HEAD = new RegExp(`(?<![\\w.-])(["']?)([A-Za-z_][\\w.-]{0,120})\\1(\\]?\\s*(?::\\s*[A-Za-z_][\\w<>\\[\\]|. ]{0,60}?=(?![=>])|:=|={1,3}|:)\\s*)`, 'g')
 const FLAG = /(?<![\w-])(["']?)--?([A-Za-z][\w-]{0,80})\1(=|\s+)/g
 const FLAG_VALUE = new RegExp(VALUE, 'y')
 const FLAG_LITERAL = new RegExp(QUOTED, 'g')
@@ -178,6 +178,63 @@ function redactFlags(out, hide) {
   return flags + out.slice(start)
 }
 
+function quoteEnd(text, at, ch) {
+  for (let i = at + 1; i < text.length; i++) {
+    if (ch !== '`' && text[i] === '\\') { i++; continue }
+    if (text[i] === ch) return i
+  }
+  return -1
+}
+
+// End of an assignment value, stopping before the closing delimiter of an enclosing
+// quoted or backtick span around an assignment such as API_KEY=value.
+function assignmentValueEnd(text, start, enclosing) {
+  let pos = start
+  while (pos < text.length && !/\s/.test(text[pos])) {
+    const ch = text[pos]
+    if (ch === '"' || ch === "'" || ch === '`') {
+      if (enclosing === ch && pos > start) break
+      const end = quoteEnd(text, pos, ch)
+      pos = end < 0 ? text.length : end + 1
+      continue
+    }
+    pos++
+  }
+  return pos > start ? pos : -1
+}
+
+// Match assignments one at a time so a non-secret label keeps the value readable for
+// nested checks: a quoted API_KEY=value inside prose is still inspected.
+function redactAssignments(text, hide, done) {
+  const re = new RegExp(ASSIGNMENT_HEAD.source, 'g')
+  let named = false, out = '', start = 0
+  for (let match; (match = re.exec(text)); ) {
+    const [m, q, name, sep] = match
+    const last = /([\w.-]+)\s*=\s*$/.exec(sep)?.[1] || '' // "description: run with API_KEY=value" looks like a typed name
+    if (!isSecretName(name) && !isSecretName(last)) {
+      // A URL's scheme is a label, not an assignment: leave its query to the URL scrubber below.
+      if (/^:\s*$/.test(sep) && text.startsWith('//', match.index + m.length)) {
+        let end = match.index + m.length
+        while (end < text.length && !/[\s"'`]/.test(text[end])) end++
+        re.lastIndex = end
+      }
+      continue
+    }
+    const prev = match.index > 0 ? text[match.index - 1] : ''
+    const enclosing = !q && (prev === '"' || prev === "'" || prev === '`') ? prev : ''
+    const end = assignmentValueEnd(text, match.index + m.length, enclosing)
+    if (end < 0) continue
+    const value = text.slice(match.index + m.length, end)
+    re.lastIndex = end
+    named = true
+    if (done(value) || (REFERENCE.test(value) && !isPassName(name) && !isPassName(last))) continue
+    const quote = /^["']/.exec(value)?.[0] || ''
+    out += text.slice(start, match.index) + hide(q, name, q, sep, quote, REDACTED, quote)
+    start = end
+  }
+  return { text: out + text.slice(start), named }
+}
+
 function scrub(text, { names = true } = {}) {
   let hits = 0
   const hide = (...keep) => { hits++; return keep.join('') }
@@ -188,20 +245,13 @@ function scrub(text, { names = true } = {}) {
     .replace(/((?:^|\s)(?:-H|--header)(?:\s+|=)["'][^:"']+:\s*)([^"']*)/g, (m, head, value) => done(value) ? m : hide(head, REDACTED))
     .replace(/((?:^|\s)(?:-u|--user)(?:\s+|=)["']?)([^\s"':]+:[^\s"']+)/g, (m, head) => hide(head, REDACTED))
   if (names) {
-    let named = false
     out = out
       .replace(INLINE_TABLE, (m, head) => m.slice(head.length).trim() && !done(m) ? hide(head, ' ', REDACTED, ' ') : m)
       .replace(FLAG_ITEM, (m, q, name, sep) => isSecretName(name) && !done(m) ? hide(m.slice(0, m.indexOf(sep, name.length)), sep, `"${REDACTED}"`) : m)
     out = redactFlags(out, hide)
-      .replace(ASSIGNMENT, (m, q, name, sep, value) => {
-        const last = /([\w.-]+)\s*=\s*$/.exec(sep)?.[1] || '' // "description: run with API_KEY=value" looks like a typed name
-        if (!isSecretName(name) && !isSecretName(last)) return m
-        named = true
-        if (done(value) || (REFERENCE.test(value) && !isPassName(name) && !isPassName(last))) return m
-        const quote = /^["']/.exec(value)?.[0] || ''
-        return hide(q, name, q, sep, quote, REDACTED, quote)
-      })
-    if (named) out = out.replace(FALLBACK, (m, op, gap) => done(m) ? m : hide(op, gap, `"${REDACTED}"`))
+    const assignments = redactAssignments(out, hide, done)
+    out = assignments.text
+    if (assignments.named) out = out.replace(FALLBACK, (m, op, gap) => done(m) ? m : hide(op, gap, `"${REDACTED}"`))
   }
   // Mask whole values before URL segments so a partial marker cannot hide a secret suffix.
   out = out
