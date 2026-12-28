@@ -39,7 +39,42 @@ function probeDir(t, name) {
     assert.equal(r.status, 0, r.stderr)
     return r.stdout
   }
-  return { root, run, calls }
+  return { root, run, calls, env }
+}
+
+function gitWorktreeEntries(repo, env = process.env) {
+  const r = spawnSync(realGit, ['-C', repo, 'worktree', 'list', '--porcelain'], { encoding: 'utf8', env })
+  assert.equal(r.status, 0, r.stderr)
+  const entries = []
+  let cur = null
+  const flush = () => {
+    if (!cur || !cur.path) return
+    entries.push({
+      path: cur.path,
+      head: cur.head || null,
+      branch: cur.branch ? cur.branch.replace(/^refs\/heads\//, '') : null,
+      isBare: !!cur.isBare,
+      detached: !!cur.detached,
+      locked: !!cur.locked,
+      prunable: !!cur.prunable,
+    })
+  }
+  for (const line of r.stdout.split('\n')) {
+    if (line.trim() === '') { flush(); cur = null; continue }
+    const gap = line.indexOf(' ')
+    const key = gap < 0 ? line : line.slice(0, gap)
+    const value = gap < 0 ? '' : line.slice(gap + 1)
+    if (key === 'worktree') { flush(); cur = { path: value }; continue }
+    if (!cur) continue
+    if (key === 'HEAD') cur.head = value
+    else if (key === 'branch') cur.branch = value
+    else if (key === 'bare') cur.isBare = true
+    else if (key === 'detached') cur.detached = true
+    else if (key === 'locked') cur.locked = true
+    else if (key === 'prunable') cur.prunable = true
+  }
+  flush()
+  return entries
 }
 
 test('projectRoot resolves the git toplevel via filesystem reads and memoizes repeated calls', t => {
@@ -299,6 +334,236 @@ test('collectWorktrees skips non-git directories and invalid .git entries withou
   assert.deepEqual(invalid.rows, [])
   assert.equal(invalid.totals.repos, 0)
   assert.equal(h.calls().length, 0, 'invalid .git entries must not spawn git')
+})
+
+test('collectWorktrees reads standard main worktrees from HEAD and refs without spawning git worktree list', t => {
+  const h = probeDir(t, 'worktrees-direct')
+  const projects = path.join(h.root, 'Projects')
+  fs.mkdirSync(projects, { recursive: true })
+  const init = (name, setup) => {
+    const repo = path.join(projects, name)
+    fs.mkdirSync(repo)
+    execFileSync(realGit, ['init', '-q', '-b', 'main', repo])
+    setup(repo)
+    return repo
+  }
+  const commit = repo => execFileSync(realGit, ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'])
+  const normal = init('normal', repo => { commit(repo); fs.writeFileSync(path.join(repo, 'dirty.txt'), 'x') })
+  const detached = init('detached', repo => { commit(repo); execFileSync(realGit, ['-C', repo, 'checkout', '-q', '--detach']) })
+  const packed = init('packed', repo => {
+    commit(repo)
+    execFileSync(realGit, ['-C', repo, 'checkout', '-q', '-b', 'feature'])
+    execFileSync(realGit, ['-C', repo, 'branch', '-f', 'main', 'HEAD'])
+    execFileSync(realGit, ['-C', repo, 'pack-refs', '--all', '--prune'])
+  })
+  const unborn = init('unborn', () => {})
+  const sub = path.join(normal, 'sub', 'deep')
+  fs.mkdirSync(sub, { recursive: true })
+  const repos = [normal, detached, packed, unborn]
+
+  const out = JSON.parse(h.run(`
+    const out = {
+      fromHome: collectWorktrees({ cwd: ${JSON.stringify(h.root)} }),
+      fromSub: collectWorktrees({ cwd: ${JSON.stringify(sub)} }),
+    };
+    console.log(JSON.stringify(out));
+  `))
+  assert.deepEqual(out.fromSub, out.fromHome, 'a subdirectory finds the same worktrees')
+
+  const byPath = new Map(out.fromHome.rows.map(row => [row.path, row]))
+  const expectedPaths = new Set()
+  for (const repo of repos) {
+    const entries = gitWorktreeEntries(repo, h.env)
+    entries.forEach((entry, i) => {
+      const short = p => p.replace(h.root, '~')
+      const expected = {
+        repo: path.basename(entries[0].path),
+        repoPath: short(entries[0].path),
+        path: short(entry.path),
+        exists: fs.existsSync(entry.path),
+        branch: entry.branch,
+        head: entry.head,
+        isMain: i === 0,
+        isBare: entry.isBare,
+        detached: entry.detached,
+        locked: entry.locked,
+        prunable: entry.prunable,
+      }
+      const row = byPath.get(expected.path)
+      assert.ok(row, `missing ${expected.path}`)
+      expectedPaths.add(expected.path)
+      for (const [key, value] of Object.entries(expected)) assert.equal(row[key], value, `${expected.repo} ${key}`)
+      const dirty = [normal, detached, packed, unborn].includes(repo) ? (repo === normal ? 1 : 0) : null
+      assert.equal(row.dirtyCount, dirty, `${expected.repo} dirtyCount`)
+    })
+  }
+  assert.equal(byPath.size, expectedPaths.size)
+  assert.equal(out.fromHome.totals.repos, repos.length)
+
+  const calls = h.calls()
+  assert.equal(calls.filter(c => c.includes('worktree list')).length, 0, 'single-worktree repos do not spawn git worktree list')
+  assert.ok(calls.length > 0, 'dirty checks still use git status')
+  assert.ok(calls.every(c => c.includes(' status --porcelain')), calls.join('\n'))
+  assert.equal(calls.length, repos.length * 2, 'one git status per worktree and pass')
+})
+
+test('collectWorktrees falls back to git worktree list for linked, locked and prunable worktrees', t => {
+  const h = probeDir(t, 'worktrees-linked-parity')
+  const projects = path.join(h.root, 'Projects')
+  const main = path.join(projects, 'app')
+  const linked = path.join(projects, 'app-linked')
+  const gone = path.join(projects, 'app-gone')
+  const moved = path.join(h.root, 'app-gone-moved')
+  fs.mkdirSync(main, { recursive: true })
+  execFileSync(realGit, ['init', '-q', '-b', 'main', main])
+  fs.writeFileSync(path.join(main, 'README.md'), '# app\n')
+  execFileSync(realGit, ['-C', main, 'add', '.'])
+  execFileSync(realGit, ['-C', main, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'init'])
+  execFileSync(realGit, ['-C', main, 'worktree', 'add', '-q', '-b', 'feature/locked', linked])
+  execFileSync(realGit, ['-C', main, 'worktree', 'add', '-q', '-b', 'feature/gone', gone])
+  execFileSync(realGit, ['-C', main, 'worktree', 'lock', linked])
+  fs.renameSync(gone, moved)
+  fs.mkdirSync(path.join(linked, 'sub'), { recursive: true })
+  fs.writeFileSync(path.join(linked, 'dirty.txt'), 'x')
+
+  const out = JSON.parse(h.run(`
+    console.log(JSON.stringify(collectWorktrees({ cwd: ${JSON.stringify(path.join(linked, 'sub'))} })));
+  `))
+  const entries = gitWorktreeEntries(main, h.env)
+  assert.deepEqual(out.rows.map(r => r.path), entries.map(e => e.path.replace(h.root, '~')))
+  assert.equal(out.totals.repos, 1)
+  assert.equal(out.totals.linked, 2)
+  assert.equal(out.totals.prunable, 1)
+  assert.equal(out.totals.missing, 1)
+  assert.deepEqual(out.rows.map(r => [r.isMain, r.branch, r.head, r.locked, r.prunable, r.exists, r.dirtyCount]), entries.map(e => [
+    e.path === entries[0].path, e.branch, e.head, e.locked, e.prunable, fs.existsSync(e.path), e.path === linked ? 1 : (e.path === main ? 0 : null),
+  ]))
+  assert.ok(h.calls().some(c => c.includes('worktree list')), 'linked worktrees still use git')
+})
+
+test('collectWorktrees falls back for bare, sha256 and unusual refs while standard repos stay direct', t => {
+  const h = probeDir(t, 'worktrees-fallback')
+  const projects = path.join(h.root, 'Projects')
+  fs.mkdirSync(projects, { recursive: true })
+  const init = (name, setup) => {
+    const repo = path.join(projects, name)
+    fs.mkdirSync(repo)
+    setup(repo)
+    return repo
+  }
+  const commit = repo => execFileSync(realGit, ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'])
+  const normal = init('normal', repo => {
+    execFileSync(realGit, ['init', '-q', '-b', 'main', repo])
+    commit(repo)
+  })
+  const bare = init('bare', repo => execFileSync(realGit, ['init', '-q', '--bare', path.join(repo, '.git')]))
+  const alias = init('alias', repo => {
+    execFileSync(realGit, ['init', '-q', '-b', 'main', repo])
+    commit(repo)
+    execFileSync(realGit, ['-C', repo, 'symbolic-ref', 'refs/heads/alias', 'refs/heads/main'])
+    execFileSync(realGit, ['-C', repo, 'symbolic-ref', 'HEAD', 'refs/heads/alias'])
+  })
+  let sha256 = null
+  try {
+    sha256 = init('sha256', repo => {
+      execFileSync(realGit, ['init', '-q', '-b', 'main', '--object-format=sha256', repo])
+      commit(repo)
+    })
+  } catch {
+    fs.rmSync(path.join(projects, 'sha256'), { recursive: true, force: true })
+  }
+
+  const out = JSON.parse(h.run(`
+    console.log(JSON.stringify(collectWorktrees({ cwd: ${JSON.stringify(h.root)} })));
+  `))
+  const fallbackRepos = [bare, alias, ...(sha256 ? [sha256] : [])]
+  const expectedPaths = new Set()
+  for (const repo of [...fallbackRepos, normal]) {
+    for (const entry of gitWorktreeEntries(repo, h.env)) {
+      const short = p => p.replace(h.root, '~')
+      const row = out.rows.find(r => r.path === short(entry.path))
+      assert.ok(row, `missing ${entry.path}`)
+      expectedPaths.add(row.path)
+      assert.equal(row.repoPath, short(gitWorktreeEntries(repo, h.env)[0].path))
+      assert.equal(row.branch, entry.branch)
+      assert.equal(row.head, entry.head)
+      assert.equal(row.isBare, entry.isBare)
+      assert.equal(row.locked, entry.locked)
+      assert.equal(row.prunable, entry.prunable)
+      assert.equal(row.exists, fs.existsSync(entry.path))
+    }
+  }
+  assert.equal(out.rows.length, expectedPaths.size)
+
+  const calls = h.calls()
+  const listed = calls.filter(c => c.includes('worktree list'))
+  assert.equal(listed.length, fallbackRepos.length, 'one fallback per bare, sha256 or unusual repo')
+  assert.ok(listed.some(c => c.includes(bare)), 'bare repo falls back')
+  assert.ok(listed.some(c => c.includes(alias)), 'symbolic loose ref falls back')
+  if (sha256) assert.ok(listed.some(c => c.includes(sha256)), 'sha256 repo falls back')
+  assert.ok(!listed.some(c => c.includes(normal)), 'standard repo does not spawn git worktree list')
+})
+
+test('collectWorktrees skips FIFO HEAD, refs and config without spawning git or hanging', t => {
+  const h = probeDir(t, 'worktrees-fifo')
+  const projects = path.join(h.root, 'Projects')
+  fs.mkdirSync(projects, { recursive: true })
+  for (const kind of ['HEAD', 'loose', 'packed', 'config']) {
+    const repo = path.join(projects, `fifo-${kind.toLowerCase()}`)
+    fs.mkdirSync(repo)
+    execFileSync(realGit, ['init', '-q', '-b', 'main', repo])
+    execFileSync(realGit, ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'])
+    const file = {
+      HEAD: path.join(repo, '.git', 'HEAD'),
+      loose: path.join(repo, '.git', 'refs', 'heads', 'main'),
+      packed: path.join(repo, '.git', 'packed-refs'),
+      config: path.join(repo, '.git', 'config'),
+    }[kind]
+    if (kind === 'packed') fs.rmSync(path.join(repo, '.git', 'refs', 'heads', 'main'), { force: true })
+    fs.rmSync(file, { force: true })
+    execFileSync('mkfifo', [file])
+  }
+  const out = JSON.parse(h.run(`
+    const started = Date.now();
+    const result = collectWorktrees({ cwd: ${JSON.stringify(h.root)} });
+    console.log(JSON.stringify({ result, ms: Date.now() - started }));
+  `))
+  assert.deepEqual(out.result, { rows: [], totals: { repos: 0, worktrees: 0, linked: 0, dirty: 0, prunable: 0, missing: 0 } })
+  assert.ok(out.ms < 5000, `took ${out.ms}ms`)
+  assert.equal(h.calls().length, 0, 'FIFO entries must not reach git')
+})
+
+test('worktrees, status and --json outputs match git worktree list without worktree list spawns for standard repos', t => {
+  const h = probeDir(t, 'worktrees-cli')
+  const tmp = path.join(h.root, 'tmp')
+  const projects = path.join(h.root, 'Projects')
+  const repo = path.join(projects, 'app')
+  fs.mkdirSync(tmp, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  execFileSync(realGit, ['init', '-q', '-b', 'main', repo])
+  fs.writeFileSync(path.join(repo, 'dirty.txt'), 'x')
+  execFileSync(realGit, ['-C', repo, 'add', '.'])
+  execFileSync(realGit, ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'init'])
+  fs.writeFileSync(path.join(repo, 'dirty.txt'), 'changed')
+  const env = { ...h.env, TMPDIR: tmp, NO_COLOR: '1' }
+  const cli = (...args) => {
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../mamemop.mjs', import.meta.url)), ...args], { cwd: repo, env, encoding: 'utf8', timeout: 20000 })
+    assert.equal(r.status, 0, r.stderr)
+    return r.stdout
+  }
+  const expected = gitWorktreeEntries(repo, h.env).map((entry, i) => ({
+    repo: 'app', repoPath: '~/Projects/app', path: '~/Projects/app', exists: true, branch: entry.branch, head: entry.head,
+    isMain: i === 0, isBare: false, detached: entry.detached, locked: false, prunable: false, dirtyCount: 1,
+  }))
+  assert.deepEqual(JSON.parse(cli('worktrees', '--json')), expected, 'worktrees --json matches git')
+  assert.equal(h.calls().filter(c => c.includes('worktree list')).length, 0, 'worktrees --json avoids git worktree list')
+  const status = JSON.parse(cli('status', '--json'))
+  assert.equal(status.summary.worktrees, expected.length)
+  assert.equal(status.summary.dirtyWorktrees, 1)
+  assert.equal(status.summary.repoRoot, '~/Projects/app')
+  assert.equal(h.calls().filter(c => c.includes('worktree list')).length, 0, 'status --json avoids git worktree list')
+  const table = cli('worktrees')
+  assert.match(table, /app +main +main dirty\(1\) +~\/Projects\/app/)
 })
 
 test('config root helpers read env at call time, trim, expand ~ and fall back on blanks', () => {

@@ -352,6 +352,220 @@ export function collectHere({ cwd = process.cwd() } = {}) {
 // ---- worktrees ----
 const WORKTREE_SKIP = new Set(['node_modules', '.git', 'Library', '.Trash'])
 const MAX_DISCOVERY_DEPTH = 2
+const ZERO_SHA1 = '0'.repeat(40)
+const SHA1_HEX = /^[0-9a-f]{40}$/i
+const FALLBACK_WORKTREE = Symbol('fallback-worktree')
+const SKIP_WORKTREE = Symbol('skip-worktree')
+
+function lstatEntry(file) {
+  try { return { st: fs.lstatSync(file) } } catch (e) {
+    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return { missing: true }
+    return { error: true }
+  }
+}
+
+// Read a file under .git through the regular-file guard. Links are followed only when asked.
+function readGitFile(file, { followLinks = true } = {}) {
+  const entry = lstatEntry(file)
+  if (entry.missing) return { state: 'missing' }
+  if (!entry.st) return { state: 'error' }
+  const st = entry.st
+  if (st.isSymbolicLink()) {
+    if (!followLinks) return { state: 'link' }
+    const target = statSafe(file)
+    if (!target) return { state: 'link' }
+    if (target.isDirectory()) return { state: 'dir' }
+    if (!target.isFile()) return { state: 'nonregular' }
+  } else if (st.isDirectory()) {
+    return { state: 'dir' }
+  } else if (!st.isFile()) {
+    return { state: 'nonregular' }
+  }
+  const text = readRegularFile(file, 'utf8')
+  return text === null ? { state: 'error' } : { state: 'ok', text }
+}
+
+function parseGitConfigValue(raw) {
+  let out = ''
+  let quoted = false
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (quoted) {
+      if (ch === '\\') {
+        const next = raw[++i]
+        if (next === undefined) return null
+        if (next === 'n') out += '\n'
+        else if (next === 't') out += '\t'
+        else if (next === 'b') out += '\b'
+        else if (next === '\\' || next === '"') out += next
+        else return null
+        continue
+      }
+      if (ch === '"') { quoted = false; continue }
+      out += ch
+      continue
+    }
+    if (ch === '"') { quoted = true; continue }
+    if (ch === '#' || ch === ';') break
+    if (ch === '\\') return null
+    out += ch
+  }
+  return quoted ? null : out.trim()
+}
+
+// Only the settings that decide whether the main worktree and its refs can be read as sha1 files.
+function parseWorktreeConfig(text) {
+  const values = new Map()
+  let section = null
+  for (const line of String(text).split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue
+    if (trimmed.startsWith('[')) {
+      const m = /^\[\s*([A-Za-z0-9-]+)(?:\s+("(?:\\.|[^"\\])*"))?\s*\](?:\s*(?:[#;].*)?)?$/.exec(trimmed)
+      if (!m) return null
+      section = m[2] ? `${m[1].toLowerCase()} ${m[2]}` : m[1].toLowerCase()
+      if (section === 'include' || section.startsWith('includeif')) return null
+      continue
+    }
+    if (!section) return null
+    if (section !== 'core' && section !== 'extensions') continue
+    const m = /^([A-Za-z][A-Za-z0-9-]*)(?:\s*=\s*(.*))?$/.exec(trimmed)
+    if (!m) return null
+    let value = 'true'
+    if (m[2] !== undefined) {
+      value = parseGitConfigValue(m[2])
+      if (value === null) return null
+    }
+    values.set(`${section}.${m[1].toLowerCase()}`, value)
+  }
+  return values
+}
+
+function directWorktreeConfig(gitDir) {
+  const file = readGitFile(path.join(gitDir, 'config'))
+  if (file.state !== 'ok') return file.state === 'nonregular' ? SKIP_WORKTREE : FALLBACK_WORKTREE
+  const values = parseWorktreeConfig(file.text)
+  if (!values) return FALLBACK_WORKTREE
+  const boolOf = value => {
+    if (value === undefined) return false
+    const v = value.trim().toLowerCase()
+    if (['true', 'yes', 'on', '1'].includes(v)) return true
+    if (['false', 'no', 'off', '0', ''].includes(v)) return false
+    return null
+  }
+  const bare = boolOf(values.get('core.bare'))
+  if (bare !== false) return FALLBACK_WORKTREE
+  if (values.has('core.worktree')) return FALLBACK_WORKTREE
+  const version = values.get('core.repositoryformatversion')
+  if (version !== undefined && !/^[01]$/.test(version.trim())) return FALLBACK_WORKTREE
+  const objectFormat = values.get('extensions.objectformat')
+  if (objectFormat !== undefined && objectFormat.trim().toLowerCase() !== 'sha1') return FALLBACK_WORKTREE
+  const refStorage = values.get('extensions.refstorage')
+  if (refStorage !== undefined && refStorage.trim().toLowerCase() !== 'files') return FALLBACK_WORKTREE
+  if (values.has('extensions.compatobjectformat')) return FALLBACK_WORKTREE
+  const worktreeConfig = boolOf(values.get('extensions.worktreeconfig'))
+  if (worktreeConfig === null) return FALLBACK_WORKTREE
+  if (worktreeConfig && !lstatEntry(path.join(gitDir, 'config.worktree')).missing) return FALLBACK_WORKTREE
+  const knownExtensions = new Set(['objectformat', 'refstorage', 'compatobjectformat', 'worktreeconfig', 'preciousobjects', 'partialclone'])
+  for (const key of values.keys()) {
+    if (!key.startsWith('extensions.')) continue
+    if (!knownExtensions.has(key.slice('extensions.'.length))) return FALLBACK_WORKTREE
+  }
+  return null
+}
+
+function isSafeBranchRef(ref) {
+  if (!ref.startsWith('refs/heads/')) return false
+  const rest = ref.slice('refs/heads/'.length)
+  if (!rest || rest.endsWith('.') || rest.endsWith('/')) return false
+  return rest.split('/').every(part => part && part !== '.' && part !== '..' && !part.startsWith('.') && !part.endsWith('.lock') && /^[A-Za-z0-9._@+-]+$/.test(part))
+}
+
+function lookupPackedRef(text, ref) {
+  let found = null
+  for (const line of String(text).split(/\r?\n/)) {
+    if (!line) continue
+    if (line.startsWith('#')) continue
+    if (line.startsWith('^')) {
+      if (!SHA1_HEX.test(line.slice(1).trim())) return FALLBACK_WORKTREE
+      continue
+    }
+    const gap = line.indexOf(' ')
+    if (gap <= 0) return FALLBACK_WORKTREE
+    const oid = line.slice(0, gap)
+    const name = line.slice(gap + 1).trim()
+    if (!SHA1_HEX.test(oid) || !name) return FALLBACK_WORKTREE
+    if (name === ref) found = oid.toLowerCase()
+  }
+  return found || ZERO_SHA1
+}
+
+function resolveDirectBranchRef(gitDir, ref) {
+  const loose = readGitFile(path.join(gitDir, ...ref.split('/')))
+  if (loose.state === 'ok') {
+    const oid = loose.text.trim()
+    return SHA1_HEX.test(oid) ? oid.toLowerCase() : FALLBACK_WORKTREE
+  }
+  if (loose.state === 'missing') {
+    const packed = readGitFile(path.join(gitDir, 'packed-refs'))
+    if (packed.state === 'missing') return ZERO_SHA1
+    if (packed.state === 'ok') return lookupPackedRef(packed.text, ref)
+    return packed.state === 'nonregular' ? SKIP_WORKTREE : FALLBACK_WORKTREE
+  }
+  return loose.state === 'nonregular' ? SKIP_WORKTREE : FALLBACK_WORKTREE
+}
+
+function resolveDirectHead(gitDir) {
+  const headFile = readGitFile(path.join(gitDir, 'HEAD'), { followLinks: false })
+  if (headFile.state === 'nonregular') return SKIP_WORKTREE
+  if (headFile.state !== 'ok') return FALLBACK_WORKTREE
+  const text = headFile.text.trim()
+  const sym = /^ref:\s*(\S+)$/.exec(text)
+  if (sym) {
+    const ref = sym[1]
+    if (!isSafeBranchRef(ref)) return FALLBACK_WORKTREE
+    const head = resolveDirectBranchRef(gitDir, ref)
+    if (head === FALLBACK_WORKTREE || head === SKIP_WORKTREE) return head
+    return { head, branch: ref.slice('refs/heads/'.length), detached: false }
+  }
+  if (!SHA1_HEX.test(text)) return FALLBACK_WORKTREE
+  return { head: text.toLowerCase(), branch: null, detached: true }
+}
+
+// Main single-worktree repos can be read from HEAD and refs without spawning git.
+function directWorktreeEntries(repo) {
+  if (!repo) return FALLBACK_WORKTREE
+  const dotGit = path.join(repo.root, '.git')
+  const dotEntry = lstatEntry(dotGit)
+  if (!dotEntry.st || !dotEntry.st.isDirectory()) return FALLBACK_WORKTREE
+  if (path.resolve(repo.gitDir) !== path.resolve(dotGit)) return FALLBACK_WORKTREE
+  if (path.resolve(repo.commonDir) !== path.resolve(repo.gitDir)) return FALLBACK_WORKTREE
+  if (!lstatEntry(path.join(repo.gitDir, 'reftable')).missing) return FALLBACK_WORKTREE
+
+  const worktreesEntry = lstatEntry(path.join(repo.gitDir, 'worktrees'))
+  if (!worktreesEntry.missing) {
+    if (!worktreesEntry.st || !worktreesEntry.st.isDirectory()) return FALLBACK_WORKTREE
+    let names
+    try { names = fs.readdirSync(path.join(repo.gitDir, 'worktrees')) } catch { return FALLBACK_WORKTREE }
+    if (names.length) return FALLBACK_WORKTREE
+  }
+
+  const config = directWorktreeConfig(repo.gitDir)
+  if (config !== null) return config
+
+  const head = resolveDirectHead(repo.gitDir)
+  if (head === FALLBACK_WORKTREE || head === SKIP_WORKTREE) return head
+
+  return [{
+    path: repo.root,
+    head: head.head,
+    branch: head.branch,
+    isBare: false,
+    detached: head.detached,
+    locked: false,
+    prunable: false,
+  }]
+}
 
 function discoverRepos() {
   const found = []
@@ -440,15 +654,19 @@ export function collectWorktrees({ cwd = process.cwd() } = {}) {
     if (!repo) continue
     let common
     try { common = fs.realpathSync(repo.commonDir) } catch { common = path.resolve(repo.commonDir) }
-    if (!repos.has(common)) repos.set(common, candidate)
+    if (!repos.has(common)) repos.set(common, { probe: candidate, repo })
   }
 
   const rows = []
   let repoCount = 0
-  for (const probe of repos.values()) {
-    const listing = git(['-C', probe, 'worktree', 'list', '--porcelain'], { timeout: 4000 })
-    if (!listing.ok) continue
-    const entries = parseWorktreePorcelain(listing.stdout)
+  for (const { probe, repo } of repos.values()) {
+    let entries = directWorktreeEntries(repo)
+    if (entries === SKIP_WORKTREE) continue
+    if (entries === FALLBACK_WORKTREE) {
+      const listing = git(['-C', probe, 'worktree', 'list', '--porcelain'], { timeout: 4000 })
+      if (!listing.ok) continue
+      entries = parseWorktreePorcelain(listing.stdout)
+    }
     if (!entries.length) continue
     repoCount++
     const mainPath = entries[0].path
