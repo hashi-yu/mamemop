@@ -223,10 +223,12 @@ function scrub(text, { names = true } = {}) {
 export const redactInline = text => text == null ? '' : scrub(String(text)).text
 
 // One argument is one value, spaces included. Joined with the others first, only its first word would be hidden.
-const HIDES_NEXT = /^(?:-p|-H|--headers?)$/ // short for a password, or a header that can have any name
+const HIDES_NEXT = /^(?:-[pPH]|--headers?)$/ // short for a password, or a header that can have any name
 function scrubArg(arg, previous) {
-  const flag = /^--?([A-Za-z][\w-]*)$/.exec(previous), hidden = { text: REDACTED, hits: 1 }
-  if (HIDES_NEXT.test(previous) || (flag && isSecretName(flag[1])) || (/^(?:-u|--user)$/.test(previous) && arg.includes(':'))) return hidden
+  const flag = /^--?([A-Za-z][\w.-]*)$/.exec(previous), hidden = { text: REDACTED, hits: 1 }
+  if (HIDES_NEXT.test(previous) || (flag && isSecretName(flag[1])) || (/^(?:-u|--user)$/i.test(previous) && arg.includes(':'))) return hidden
+  const attached = /^(-[pPH]=?)/.exec(arg) || (arg.includes(':') && /^(-u=?|--user=)/i.exec(arg))
+  if (attached && arg.length > 2) return { text: attached[1] + REDACTED, hits: 1 }
   const [, head, name] = /^(-{0,2}([A-Za-z_][\w.-]*)\s*[=:]\s*)\S/.exec(arg) || []
   if (name && (isSecretName(name) || HIDES_NEXT.test(`--${name}`))) return { text: head + REDACTED, hits: 1 }
   const r = scrub(arg), at = r.text.indexOf(REDACTED)
