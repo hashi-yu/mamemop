@@ -86,6 +86,35 @@ test('help and version leave a writable TMPDIR empty', t => {
   }
 })
 
+for (const kind of ['unreadable', 'FIFO']) {
+  test(`here and status skip ${kind} project and global instructions`, t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-instructions-'))
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+    const cwd = path.join(home, 'project')
+    fs.mkdirSync(cwd)
+    fs.mkdirSync(path.join(home, '.claude'))
+    fs.writeFileSync(path.join(cwd, 'GEMINI.md'), 'keep me\n')
+    for (const file of [path.join(cwd, 'AGENTS.md'), path.join(home, '.claude', 'CLAUDE.md')]) {
+      if (kind === 'FIFO') {
+        if (spawnSync('mkfifo', [file]).status !== 0) return t.skip('mkfifo unavailable')
+      } else {
+        fs.writeFileSync(file, 'private')
+        fs.chmodSync(file, 0o000)
+        if (process.getuid?.() === 0) return t.skip('root can read mode 000')
+      }
+    }
+    const env = { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin' }
+    const json = command => {
+      const result = spawnSync(process.execPath, [CLI, command, '--json'], { cwd, env, encoding: 'utf8', timeout: 5000 })
+      assert.ifError(result.error)
+      assert.equal(result.status, 0, result.stderr)
+      return JSON.parse(result.stdout)
+    }
+    assert.deepEqual(json('here').filter(row => row.kind === 'instruction').map(row => row.name), ['GEMINI.md'])
+    assert.match(json('status').rows.find(row => row.area === 'here').detail, /^1 instructions?\b/)
+  })
+}
+
 function askFixture(t) {
   const home = fs.mkdtempSync(`${os.tmpdir()}/mamemop-ask-`)
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))
