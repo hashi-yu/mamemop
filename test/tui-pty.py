@@ -2002,32 +2002,35 @@ def search_elsewhere(cols, rows):
     write(os.path.join(home, '.cursor/mcp.json'), json.dumps({'mcpServers': {'linear-board': {'command': 'npx'}}}))
     file = os.path.join(home, '.claude.json'); settings = json.loads(read(file))
     settings['mcpServers']['browser-pilot'] = {'command': 'npx'}; write(file, json.dumps(settings))
-    before, app, nowhere = fingerprint(home), os.path.join(home, 'projects/app'), 'Hidden values are never searched.'
+    before, app, note = fingerprint(home), os.path.join(home, 'projects/app'), 'Hidden values are never searched.'
+    glued = lambda t: re.sub(r'\s', '', t)
+    notes = lambda a: sum(glued(''.join(part)).count(glued(note)) for part in a.regions())  # how often it is on the screen, wherever its lines are broken
 
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
         def search(where, q, says, head='Search Claude Code: '):
             a.type('/' + q); beside = a.pane().strip()
-            ok(f'{where}, "{q}": "{says}"', a.st['items'] == 0 and beside == says and a.says(f'Nothing matches "{q}"') and a.bean() == 'No luck. ' + nowhere, (beside, a.text()))
+            ok(f'{where}, "{q}": "{says}"', a.st['items'] == 0 and beside == says and a.says(f'Nothing matches "{q}"') and a.bean() == 'No luck. ' + note, (beside, a.text()))
+            ok(f'{where}, "{q}": the note about hidden values is there once', notes(a) == 1, (notes(a), a.text()))
             ok(f'{where}, "{q}": the row above the list says what was searched', a.P.row_text(2).strip().startswith(head), a.P.row_text(2))
             return a
         def hits(q):
             n = a.type('/' + q).st['items']; a.key(ESC); return n
 
         a.ready(); ok('the first column of All still searches all', a.type('/linear').st['items'] == 1 and 'Search all: linear' in a.P.row_text(2), a.text()); a.key(ESC)
-        ok('All on This Mac has no other place to name', a.type('/zzqx').pane().strip() == nowhere, a.pane()); a.key(ESC)
+        search('All on This Mac, nowhere', 'zzqx', '', 'Search all: '); snapshot(a, 'nowhere'); a.key(ESC)
         a.tab('claude-code'); search('another agent only', 'linear', '1 match in All'); snapshot(a, 'other-agent')
         a.key(ENTER); ok('the footer does not promise to search all there', '/ search' in a.keys_shown(), a.keys_shown())
         a.key(TAB); ok('Tab still leaves the search behind', (a.st['tab'], a.st['filter']) == ('codex', None), a.st)
-        a.home().tab('claude-code'); search('nowhere', 'zzqx', nowhere).key(ESC)
+        a.home().tab('claude-code'); search('nowhere', 'zzqx', '').key(ESC)
         a.open('cap:claude-code/mcp'); search('a list of one agent', 'linear', '1 match in All').key(ESC)
         ok('a search with matches names the agent too', a.type('/browser').st['items'] == 1 and 'Search Claude Code: ' in a.P.row_text(2) and ' match' not in a.pane(), a.text()); a.key(ESC)
 
         a.home().key(b'p'); search('This Mac only', 'browser', '1 match in This Mac', 'Search all: '); snapshot(a, 'this-mac')
         a.key(ENTER).key(b'p'); ok('and p leads to it', (a.st['scope'], a.st['filter'], a.st['items']) == ('global', 'browser', 1), a.st); a.key(b'p').key(ESC)
-        search('this project, nowhere', 'zzqx', nowhere, 'Search all: ').key(ESC)
+        search('this project, nowhere', 'zzqx', '', 'Search all: ').key(ESC)
         a.tab('claude-code'); search('this project, one agent, This Mac only', 'browser', '1 match in This Mac').key(ESC)
         search('this project, another agent on This Mac', 'linear', '1 match in All on This Mac').key(ESC)
-        search('this project, one agent, nowhere', 'zzqx', nowhere).key(ESC)
+        search('this project, one agent, nowhere', 'zzqx', '').key(ESC)
 
         # the numbers are what the other place really lists
         a.home().tab('codex'); a.type('/claude'); told, mine = a.pane().strip(), a.st['items']; a.key(ESC)
@@ -2041,7 +2044,7 @@ def search_elsewhere(cols, rows):
         ok('the counting is on', a.type('/linear').pane().strip() == '1 match in All on This Mac', a.pane()); a.key(ESC)
         for label, value in secrets.items():
             a.type('/' + value[:7])
-            if a.st['items'] or a.pane().strip() != nowhere:
+            if a.st['items'] or a.pane().strip() or notes(a) != 1:
                 told.append(label)
             a.key(ESC)
         ok(f'the start of any of {len(secrets)} hidden values is reported nowhere', secrets and not told, told)
