@@ -23,15 +23,16 @@ const isFile = p => { const st = statSafe(p); return !!st && st.isFile() }
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store').sort() } catch { return [] } }
+const readRegularFile = (file, encoding) => {
+  if (!isFile(file)) return null
+  try { return fs.readFileSync(file, encoding) } catch { return null }
+}
 const readTextSafe = file => {
   if (isBlockedCredentialFile(file)) return null
   let real
   try { real = fs.realpathSync(file) } catch { return null }
   if (isBlockedCredentialFile(real)) return null
-  try {
-    if (!fs.statSync(real).isFile()) return null
-    return fs.readFileSync(real, 'utf8')
-  } catch { return null }
+  return readRegularFile(real, 'utf8')
 }
 const readJson = file => { try { return JSON.parse(readText(file)) } catch { return null } }
 const unique = values => [...new Set(values)]
@@ -228,7 +229,7 @@ export function collectHere({ cwd = process.cwd() } = {}) {
   // aliases (AGENTS.md linked to CLAUDE.md) stay listed with their link relation.
   const seenCanonical = new Map()
   for (const item of candidates) {
-    if (!isFile(item.file)) continue
+    if (!exists(item.file)) continue
     if (isBlockedCredentialFile(item.file)) continue
     const linkStat = lstatSafe(item.file)
     const isLink = !!linkStat && linkStat.isSymbolicLink()
@@ -243,8 +244,8 @@ export function collectHere({ cwd = process.cwd() } = {}) {
     } else {
       seenCanonical.set(realPath, { allBase: !!item.base, baseIdentities: new Set(item.base ? [identity] : []) })
     }
-    let buf
-    try { buf = fs.readFileSync(item.file) } catch { continue }
+    const buf = readRegularFile(item.file)
+    if (buf === null) continue
     const text = buf.toString('utf8')
     const lines = text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
     let linkTarget = null
