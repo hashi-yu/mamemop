@@ -266,3 +266,32 @@ for (const [name, settingsOnly, onDisk] of [
     assert.deepEqual(l.tree(), before)
   })
 }
+
+const CODEX_OFF = '[plugins."codex@m"]\nenabled = false\n'
+for (const [name, { settings, custom, codex, env = {} }, hints, cleaned] of [
+  ['the default settings.json', { settings: 'default@m' }, { clean: 1 }, ['default@m']],
+  ['Codex only', { codex: true }, { plugins: 1 }, []],
+  ['Codex and the default settings.json', { settings: 'default@m', codex: true }, { clean: 1, plugins: 1 }, ['default@m']],
+  ['another CLAUDE_CONFIG_DIR', { settings: 'default@m', custom: 'custom@m', env: { CLAUDE_CONFIG_DIR: '~/custom' } }, { plugins: 1 }, ['default@m']],
+  ['CLAUDE_CONFIG_DIR set to the default folder', { settings: 'default@m', env: { CLAUDE_CONFIG_DIR: '~/.claude' } }, { clean: 1 }, ['default@m']],
+]) {
+  test(`disabled plugins without files, ${name}: clean is suggested only for what it can remove`, t => {
+    const l = lab(t), put = (dir, plugin) => { fs.mkdirSync(l.at(dir), { recursive: true }); fs.writeFileSync(l.at(dir, 'settings.json'), JSON.stringify({ enabledPlugins: { [plugin]: false } })) }
+    fs.writeFileSync(l.config, codex ? CODEX_OFF : '')
+    if (settings) put('.claude', settings)
+    if (custom) put('custom', custom)
+    const cli = (...args) => {
+      const r = spawnSync(process.execPath, [CLI, ...args], { cwd: l.home, env: { HOME: l.home, TMPDIR: l.at('tmp'), PATH: '/usr/bin:/bin', NO_COLOR: '1', ...env }, encoding: 'utf8' })
+      assert.equal(r.status, 0, r.stderr)
+      return r.stdout
+    }
+    const line = (n, hint) => `· ${n} disabled plugin only listed in settings, no files on disk → mamemop ${hint}`
+    const all = [...(hints.clean ? [line(hints.clean, 'clean --kind disabled-plugin')] : []), ...(hints.plugins ? [line(hints.plugins, 'plugins --disabled')] : [])]
+    for (const command of ['plugins', 'status', 'unused']) {
+      // unused lists Claude Code plugins only.
+      const expected = command === 'unused' && codex ? all.filter(text => text.includes('clean')) : all
+      assert.deepEqual(cli(command).split('\n').map(text => text.trim()).filter(text => /^[▲·] \d+ disabled plugin/.test(text)), expected, command)
+    }
+    assert.deepEqual(JSON.parse(cli('clean', '--kind', 'disabled-plugin', '--json')).map(r => r.target), cleaned)
+  })
+}

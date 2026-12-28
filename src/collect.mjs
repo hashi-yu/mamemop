@@ -871,6 +871,15 @@ export const collectApps = ({ cwd = process.cwd() } = {}) => ({ rows: appRows({ 
 // ---- things nobody uses any more ----
 export const SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i
 
+/** Disabled plugins without files on disk, counted per command to suggest. `clean` only edits ~/.claude/settings.json: not Codex, not another CLAUDE_CONFIG_DIR. */
+export function settingsOnlyPlugins(rows) {
+  const file = path.join(claudeConfigDir(HOME), 'settings.json')
+  const settings = realOf(file) === realOf(home('.claude/settings.json')) ? readJson(file).enabledPlugins || {} : {}
+  const cleanable = r => r.agent === 'claude-code' && settings[r.marketplace ? `${r.name}@${r.marketplace}` : r.name] === false
+  const found = rows.filter(r => !r.onDisk), n = found.filter(cleanable).length
+  return [{ n, hint: 'mamemop clean --kind disabled-plugin' }, { n: found.length - n, hint: 'mamemop plugins --disabled' }].filter(group => group.n)
+}
+
 export function collectUnused({ cwd = process.cwd() } = {}) {
   const skills = skillIndex(undefined, cwd), counts = usage(), rows = []
   if (counts) for (const s of skills) if (!counts[s.name]) rows.push({ kind: 'skill', name: s.name, source: s.source, path: s.path })

@@ -4,7 +4,7 @@
 import path from 'node:path'
 import os from 'node:os'
 import { redactInline } from './redact.mjs'
-import { AGENTS, APP_STATES, linkDirAgent, tilde, collectSkills, collectSkill, collectHooks, collectApps, collectUnused, collectAll } from './collect.mjs'
+import { AGENTS, APP_STATES, linkDirAgent, tilde, collectSkills, collectSkill, collectHooks, collectApps, collectUnused, collectAll, settingsOnlyPlugins } from './collect.mjs'
 import { claudeConfigDir } from './config-roots.mjs'
 import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMcp, collectBloat, collectAudit, collectDiff, InvalidSnapshotDirectoryError } from './collect-extra.mjs'
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
@@ -243,6 +243,7 @@ const apps = {
 }
 
 // ---- unused ----
+const settingsOnlyFindings = disabled => settingsOnlyPlugins(disabled).map(({ n, hint }) => ['info', `${plural(n, 'disabled plugin')} only listed in settings, no files on disk`, hint])
 const UNUSED_KINDS = ['skill', 'app', 'plugin', 'project', 'secret']
 const unusedDetail = r => ({
   skill: () => `${NOT_USED} · ${sourceLabel(r.source)}`,
@@ -299,7 +300,7 @@ const unused = {
       ...appRows.map(r => ['warn', `${r.name}: ${r.state === 'running-no-app' ? 'running without an app' : 'no app found'}, ${[r.dirs.length ? human(r.size) + ' left' : '', r.hooks ? plural(r.hooks, 'hook') + ' left' : ''].filter(Boolean).join(', ')}`]),
       ...(pluginsOnDisk ? [['warn', `${plural(pluginsOnDisk, 'disabled plugin')} still on disk`, 'mamemop unused --kind plugin']] : []),
       ...(projects.length ? [['warn', `codex remembers ${plural(projects.length, 'project')} that no longer exist`, 'mamemop unused --kind project']] : []),
-      ...(pluginsSettingsOnly ? [['info', `${plural(pluginsSettingsOnly, 'disabled plugin')} only listed in settings, no files on disk`, 'mamemop clean --kind disabled-plugin']] : []),
+      ...settingsOnlyFindings(plugins),
     ])
   },
 }
@@ -541,7 +542,7 @@ const plugins = {
     const stale = rows.filter(r => r.enabled === false && r.onDisk)
     findings([
       ...(stale.length ? [['warn', `${plural(stale.length, 'disabled plugin')} still on disk (${human(stale.reduce((sum, r) => sum + r.size, 0))})`, 'mamemop plugins --disabled']] : []),
-      ...(totals.disabled > stale.length ? [['info', `${plural(totals.disabled - stale.length, 'disabled plugin')} only listed in settings, no files on disk`, 'mamemop clean --kind disabled-plugin']] : []),
+      ...settingsOnlyFindings(rows.filter(r => r.enabled === false)),
     ])
   },
 }
