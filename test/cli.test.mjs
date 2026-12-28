@@ -192,6 +192,32 @@ for (const rel of ['.codex/config.toml', '.codex/hooks.json', '.claude/settings.
   })
 }
 
+for (const rel of ['.codex/hooks.json', '.claude/settings.json']) {
+  test('clean keeps scripts but still removes dead projects with malformed ' + rel, t => {
+    const l = lab(t), script = l.at('.codex/notify.sh')
+    fs.writeFileSync(script, 'echo hello')
+    fs.writeFileSync(l.at(rel), '{"hooks":')
+    assert.deepEqual(l.json('clean').map(row => row.kind), ['dead-project', 'dead-project'])
+    l.json('clean', '--apply')
+    assert.ok(fs.existsSync(script))
+    assert.equal(l.read(), 'model = "x"\n\n')
+  })
+
+  test('clean respects escaped hook references in ' + rel + ' and restores genuine orphans', t => {
+    const l = lab(t), active = l.at('.codex/notify.sh'), orphan = l.at('.codex/old.sh')
+    fs.writeFileSync(active, 'echo hello')
+    fs.writeFileSync(orphan, 'echo old')
+    fs.writeFileSync(l.at(rel), '{"hooks":{"Stop":[{"hooks":[{"command":"sh ~\\/.codex\\/notif\\u0079.sh"}]}]}}')
+    const args = ['clean', '--kind', 'orphan-hook']
+    assert.deepEqual(l.json(...args).map(row => row.target), ['~/.codex/old.sh'])
+    const { backupId } = l.json(...args, '--apply')
+    assert.ok(fs.existsSync(active))
+    assert.ok(!fs.existsSync(orphan))
+    l.json('backup', '--restore', backupId, '--apply')
+    assert.equal(fs.readFileSync(orphan, 'utf8'), 'echo old')
+  })
+}
+
 test('backup --restore undoes the change and keeps what was edited since; the preview writes nothing, and the used backup goes', t => {
   const l = lab(t), { backupId: id } = l.json(...clean)
   assert.equal(l.read(), 'model = "x"\n\n')
