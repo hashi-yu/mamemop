@@ -7,7 +7,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { safeReadPreview, redactInline, isBlockedCredentialFile, stripAnsiControls, REDACTED } from '../src/redact.mjs'
+import { safeReadPreview, redactArgs, redactInline, isBlockedCredentialFile, stripAnsiControls, REDACTED } from '../src/redact.mjs'
 import { FINDINGS } from '../src/tui-copy.mjs'
 
 const modeOf = p => fs.lstatSync(p).mode & 0o777
@@ -1885,4 +1885,23 @@ echo "- demo: safe (file: r0/demo/SKILL.md)"`)
   h.put(h.cache, JSON.stringify({ skills: [token, 'demo'] }))
   assert.ok(!h.run('json').includes(token))
   assert.deepEqual(stateOf(h).agents.find(a => a.id === 'codex').skills, ['demo'])
+})
+
+test('redactArgs hides attached passwords, credentials and headers as whole arguments', () => {
+  assert.deepEqual(redactArgs(['-psecret']), ['-p<REDACTED>'])
+  assert.deepEqual(redactArgs(['-Pabc', '-Ume:first secret', '--User=:first secret']),
+    ['-P<REDACTED>', '-U<REDACTED>', '--User=<REDACTED>'])
+  assert.deepEqual(redactArgs(['-pabc', '-p"first secret"', '-p=first secret', '-uuser:pass', '-H=X: first secret']),
+    ['-p<REDACTED>', '-p<REDACTED>', '-p=<REDACTED>', '-u<REDACTED>', '-H=<REDACTED>'])
+  assert.deepEqual(redactArgs(['-p', 'first secret', '-u', 'me:first secret', '-p', 'last']),
+    ['-p', REDACTED, '-u', REDACTED, '-p', REDACTED])
+  const safe = ['node', 'script.mjs', '-v', '-n', '-h', '--flag=first public', '--db.host', 'localhost']
+  assert.deepEqual(redactArgs(safe), safe)
+})
+
+test('redactArgs recognizes dotted secret flags with separate and attached values', () => {
+  for (const flag of ['--db.password', '--Auth.ToKeN', '--api.secret', '--service.api_key']) {
+    assert.deepEqual(redactArgs([flag, 'first secret', flag + '=second secret', '-v']), [flag, REDACTED, flag + '=' + REDACTED, '-v'])
+    assert.deepEqual(redactArgs(['first secret'], 'node ' + flag), [REDACTED])
+  }
 })
