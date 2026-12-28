@@ -146,6 +146,8 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
   const read = fileReader()
   const codexDir = path.join(homeDir, '.codex')
   const configFile = path.join(codexDir, 'config.toml')
+  const settingsFile = path.join(homeDir, '.claude', 'settings.json')
+  const readJson = jsonReader(read)
   if (wanted.includes('dead-project')) {
     const config = read(configFile)
     if (config) {
@@ -198,9 +200,18 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
   }
 
   if (wanted.includes('orphan-hook')) {
-    // Both files can reference scripts. An unreadable file cannot prove a hook is unused.
-    const sources = [path.join(codexDir, 'hooks.json'), configFile].filter(existsLstat).map(read)
-    const settingsText = sources.map(source => source?.text).join('')
+    // Only classify scripts when every existing reference source is readable.
+    const config = existsLstat(configFile) ? read(configFile)?.text : ''
+    const sources = [path.join(codexDir, 'hooks.json'), settingsFile].filter(existsLstat).map(file => readJson(file))
+    const references = [config, ...sources.map(source => source?.text)]
+    const pending = sources.map(source => source?.doc)
+    while (pending.length) {
+      const value = pending.pop()
+      if (typeof value === 'string') references.push(value)
+      else if (value && typeof value === 'object') {
+        for (const child of Object.values(value)) pending.push(child)
+      }
+    }
     let installedApps = []
     try { installedApps = fs.readdirSync(appsDir) } catch {}
     const appInstalled = app => {
@@ -208,19 +219,19 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
       return installedApps.some(entry => entry.toLowerCase().replace(/\s+/g, '').includes(norm))
     }
     let names = []
-    if (sources.every(Boolean)) try { names = fs.readdirSync(codexDir).sort() } catch {}
+    if (config != null && sources.every(source => source?.plain)) try { names = fs.readdirSync(codexDir).sort() } catch {}
     for (const name of names) {
       if (!name.endsWith('.sh')) continue
       const p = path.join(codexDir, name)
       const st = lstatOrNull(p)
       if (!st || st.isDirectory()) continue
-      if (settingsText.includes(name)) continue
+      if (references.some(text => text.includes(name))) continue
       const app = hookAppOf(name)
       if (app && appInstalled(app)) continue
       add('orphan-hook', {
         target: tilde(p, homeDir),
         summary: app ? `remove orphan ${app} hook` : 'remove unreferenced codex hook script',
-        detail: app ? `${app} is not installed in ${tilde(appsDir, homeDir)}` : 'not referenced in ~/.codex/hooks.json or config.toml',
+        detail: app ? `${app} is not installed in ${tilde(appsDir, homeDir)}` : 'not referenced in ~/.codex/hooks.json, ~/.codex/config.toml or ~/.claude/settings.json',
         sizeBytes: st.isFile() ? st.size : null,
         reversible: true,
         blocked: null,
@@ -230,8 +241,7 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
   }
 
   if (wanted.includes('disabled-plugin')) {
-    const settingsFile = path.join(homeDir, '.claude', 'settings.json')
-    const settings = jsonReader(read)(settingsFile)?.doc
+    const settings = readJson(settingsFile)?.doc
     const plugins = settings && settings.enabledPlugins && typeof settings.enabledPlugins === 'object' ? settings.enabledPlugins : null
     if (plugins) {
       for (const [name, value] of Object.entries(plugins)) {
