@@ -373,7 +373,7 @@ test('audit, unused and status agree on plaintext env keys without printing valu
 
 test('status adds plaintext secrets to the unused breakdown only when present', () => {
   const { root, run } = isolatedCli()
-  const detail = '0 unused skills, 0 dead projects, 0 disabled Claude plugins'
+  const detail = 'usage unknown, 0 dead projects, 0 disabled Claude plugins'
   const unused = () => JSON.parse(run('status', '--json')).rows.find(r => r.area === 'unused')
   assert.equal(unused().detail, detail)
   fs.mkdirSync(path.join(root, '.claude'), { recursive: true })
