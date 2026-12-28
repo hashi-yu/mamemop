@@ -504,6 +504,45 @@ test('collectWorktrees falls back for bare, sha256 and unusual refs while standa
   assert.ok(!listed.some(c => c.includes(normal)), 'standard repo does not spawn git worktree list')
 })
 
+test('collectWorktrees never opens credentials through Git metadata links', t => {
+  const h = probeDir(t, 'worktrees-credentials')
+  const targets = []
+  for (const kind of ['direct', 'intermediate']) {
+    for (const name of ['HEAD', 'config', 'packed-refs', 'refs/heads/main', '.git', 'commondir']) {
+      const repo = path.join(h.root, 'Projects', kind + '-' + path.basename(name))
+      const dotGit = path.join(repo, '.git')
+      const gitDir = name === 'commondir' ? path.join(repo, 'metadata') : dotGit
+      fs.mkdirSync(repo, { recursive: true })
+      if (name !== '.git') {
+        fs.mkdirSync(path.join(gitDir, 'refs', 'heads'), { recursive: true })
+        if (name === 'commondir') fs.writeFileSync(dotGit, 'gitdir: metadata\n')
+        if (name !== 'HEAD') fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n')
+        if (name !== 'config') fs.writeFileSync(path.join(gitDir, 'config'), '[core]\n bare = false\n')
+      }
+      const auth = path.join(repo, 'auth.json')
+      const target = kind === 'direct' ? auth : path.join(repo, 'payload')
+      fs.writeFileSync(target, 'worktree-sentinel')
+      targets.push(target)
+      if (kind === 'intermediate') fs.symlinkSync('payload', auth)
+      fs.symlinkSync(auth, name === '.git' ? dotGit : path.join(gitDir, name))
+    }
+  }
+  const out = JSON.parse(h.run(`
+    const { default: fs } = await import('node:fs')
+    const targets = new Set(${JSON.stringify(targets)})
+    const reads = []
+    const read = fs.readFileSync
+    fs.readFileSync = (file, ...args) => {
+      if (fs.existsSync(file) && targets.has(fs.realpathSync(file))) reads.push(path.relative(process.cwd(), file))
+      return read(file, ...args)
+    }
+    console.log(JSON.stringify({ result: collectWorktrees(), reads }))
+  `))
+  assert.deepEqual(out.reads, [])
+  assert.doesNotMatch(JSON.stringify(out.result), /worktree-sentinel/)
+  assert.deepEqual(h.calls(), [], 'blocked files must not reach git')
+})
+
 test('collectWorktrees skips FIFO HEAD, refs and config without spawning git or hanging', t => {
   const h = probeDir(t, 'worktrees-fifo')
   const projects = path.join(h.root, 'Projects')
