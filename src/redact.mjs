@@ -222,6 +222,20 @@ function scrub(text, { names = true } = {}) {
 /** Any single string shown outside a file preview: hook commands, MCP targets, descriptions, names. */
 export const redactInline = text => text == null ? '' : scrub(String(text)).text
 
+// One argument is one value, spaces included. Joined with the others first, only its first word would be hidden.
+const HIDES_NEXT = /^(?:-p|-H|--headers?)$/ // short for a password, or a header that can have any name
+function scrubArg(arg, previous) {
+  const flag = /^--?([A-Za-z][\w-]*)$/.exec(previous), hidden = { text: REDACTED, hits: 1 }
+  if (HIDES_NEXT.test(previous) || (flag && isSecretName(flag[1])) || (/^(?:-u|--user)$/.test(previous) && arg.includes(':'))) return hidden
+  const [, head, name] = /^(-{0,2}([A-Za-z_][\w.-]*)\s*[=:]\s*)\S/.exec(arg) || []
+  if (name && (isSecretName(name) || HIDES_NEXT.test(`--${name}`))) return { text: head + REDACTED, hits: 1 }
+  const r = scrub(arg), at = r.text.indexOf(REDACTED)
+  return r.hits && at >= 0 && /\s/.test(arg) ? { text: r.text.slice(0, at) + REDACTED, hits: r.hits } : r // where the secret ends is not known
+}
+const scrubArgs = (args, command) => args.map((arg, i) => scrubArg(arg, i ? args[i - 1] : command.trim().split(/\s+/).at(-1)))
+/** The arguments of a program, each redacted as a whole. A flag at the end of `command` takes the first one. */
+export const redactArgs = (args, command = '') => scrubArgs(args.map(String), command).map(r => r.text)
+
 // ---- layer 2: structure ----
 function redactJson(value, secret) {
   if (Array.isArray(value)) {
@@ -238,6 +252,12 @@ function redactJson(value, secret) {
     let hits = 0
     const out = {}
     for (const [k, v] of Object.entries(value)) {
+      if (!secret && (k === 'args' || k === 'command') && Array.isArray(v) && v.every(x => x === null || typeof x !== 'object')) {
+        const args = scrubArgs(v.map(String), k === 'args' && typeof value.command === 'string' ? value.command : '')
+        out[k] = args.map((r, i) => r.hits || typeof v[i] === 'string' ? r.text : v[i])
+        for (const r of args) hits += r.hits
+        continue
+      }
       const r = redactJson(v, secret || CONTAINER_NAME.test(k) || isSecretName(k))
       out[k] = r.value
       hits += r.hits

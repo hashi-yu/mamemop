@@ -226,7 +226,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
       scope,
       agent,
       event,
-      by: ownerOf(`${event}: ${rawWhat}`),
+      by: ownerOf(safeWhat), // a path inside a secret names no app
       script: scriptName(safeWhat),
       file: tilde(file),
     })

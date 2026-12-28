@@ -1,8 +1,8 @@
-// Where Antigravity keeps hooks, and what they run. Read-only; the commands are returned raw, so callers redact them.
+// Where Antigravity keeps hooks, and what they run. Read-only. Arguments are redacted here, one by one; callers redact the whole command.
 // Formats: https://antigravity.google/docs/hooks and https://antigravity.google/docs/build-plugins
 import fs from 'node:fs'
 import path from 'node:path'
-import { isBlockedCredentialFile } from './redact.mjs'
+import { isBlockedCredentialFile, redactArgs } from './redact.mjs'
 import { jsonReader } from './mcp.mjs'
 
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -47,6 +47,6 @@ export function antigravityHooks({ home, root, json = jsonReader() }) {
       .flatMap(def => Object.entries(def)).flatMap(([event, groups]) => listOf(groups)
         .flatMap(g => Array.isArray(g.hooks) ? listOf(g.hooks) : [g])
         .filter(h => typeof h.command === 'string' && h.command.trim())
-        .map(h => ({ file, scope, event, command: [h.command, ...(Array.isArray(h.args) ? h.args.filter(a => typeof a === 'string') : [])].join(' ') })))
+        .map(h => ({ file, scope, event, command: [h.command, ...redactArgs(Array.isArray(h.args) ? h.args.filter(a => typeof a === 'string') : [], h.command)].join(' ') })))
   })
 }

@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { claudeConfigDir, codexHome, piAgentDir } from '../src/config-roots.mjs'
+import { safeReadPreview } from '../src/redact.mjs'
 
 const MODULE = new URL('../src/collect-extra.mjs', import.meta.url).href
 const COLLECT = new URL('../src/collect.mjs', import.meta.url).href
@@ -1416,4 +1417,39 @@ test('Antigravity hooks: a project file that is a link to the global one is list
   const out = fx.run()
   assert.deepEqual(out.hooks.rows.map(h => h.file), [`~/${GLOBAL_HOOKS}`])
   assert.deepEqual(out.phase1.hooks.map(h => h.scope), ['global'])
+})
+
+test('Antigravity hooks: an argument is hidden whole, and none of it names an app', t => {
+  const fx = configFixture(t, 'antigravity-args'), tail = 'secretTail'
+  const cases = [
+    [['--password', `first ${tail}`], '--password <REDACTED>'], [['--token', `first ${tail}`], '--token <REDACTED>'],
+    [['--secret', `first\n${tail}`], '--secret <REDACTED>'], [['--api-key', `"first" ${tail}`], '--api-key <REDACTED>'],
+    [['--key', `first ${tail}`], '--key <REDACTED>'], [['-p', `first ${tail}`], '-p <REDACTED>'],
+    [[`--password=first ${tail}`], '--password=<REDACTED>'], [[`--token=$first ${tail}`], '--token=<REDACTED>'],
+    [['-e', `API_KEY=first ${tail}`], '-e API_KEY=<REDACTED>'], [[`--env=API_KEY=first ${tail}`], '--env=API_KEY=<REDACTED>'],
+    [['-H', `X-Own: first ${tail}`], '-H <REDACTED>'], [['-u', `me:first ${tail}`], '-u <REDACTED>'],
+    [['--token', '--password', `first ${tail}`], '--token <REDACTED> <REDACTED>'],
+    [['--token', '/Applications/sk-abcdefghijklmnop.app/x'], '--token <REDACTED>'],
+    [['my check.mjs', '--verbose', 'a b'], 'my check.mjs --verbose a b'],
+  ]
+  const hooks = { Stop: cases.map(([args]) => ({ command: 'node', args })), SessionStart: [{ command: 'node --password', args: [`first ${tail}`] }] }
+  fx.write(PROJECT_HOOKS, { hooks })
+  const out = fx.run(), json = mamemop(fx, 'hooks', '--json'), listed = JSON.parse(json)
+  assert.deepEqual(listed.map(h => h.what), [...cases.map(([, shown]) => `Stop: node ${shown}`), 'SessionStart: node --password <REDACTED>'].map(w => w.slice(0, 60)))
+  assert.deepEqual(out.phase1.hooks.map(h => h.by), listed.map(() => null))
+  assert.deepEqual(listed.map(h => h.by), listed.map(() => null))
+  const file = safeReadPreview(path.join(fx.home, PROJECT_HOOKS), { maxLines: Infinity }).lines.join('\n') // what the TUI opens
+  assert.match(file, /my check\.mjs/)
+  const mixed = safeReadPreview(fx.write('mixed.json', { args: [`--password=first ${tail}`, 5, '--token', 1234567, null] })).lines.join('\n')
+  assert.deepEqual(JSON.parse(mixed).args, ['--password=<REDACTED>', 5, '--token', '<REDACTED>', null])
+  for (const said of [json, mamemop(fx, 'hooks'), mamemop(fx, 'audit', '--json'), mamemop(fx, 'status', '--json'), JSON.stringify(out), file]) assert.doesNotMatch(said, /secretTail|abcdefgh/)
+})
+
+test('the TUI loader names no app from a secret in a hook of any tool', t => {
+  const fx = configFixture(t, 'owner'), Stop = [{ hooks: [{ command: 'node x.mjs --token /Applications/sk-abcdefghijklmnop.app/x' }, { command: '/Applications/GoneTestApp.app/x' }] }]
+  fx.write('.claude/settings.json', { hooks: { Stop } })
+  fx.write('.codex/hooks.json', { hooks: { Stop } })
+  const { phase1 } = fx.run()
+  assert.deepEqual(phase1.hooks.map(h => h.by), [null, 'GoneTestApp', null, 'GoneTestApp'])
+  assert.doesNotMatch(JSON.stringify(phase1), /abcdefgh/)
 })
