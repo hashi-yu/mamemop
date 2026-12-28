@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { THEMES, PIXELS, SYMBOLS, SLOT, BEAN_ROWS, DELETE_IMAGES, isTheme, themeTitle, themeCalled, nextTheme, themeFile, readTheme, saveTheme, startTheme, surfaces, symbol, meter, beanPixels, renderMascot, beanImage, isUtf8, iconSet, colorDepth, BACKGROUNDS, startBackground, luminance, modeOf } from '../src/tui-theme.mjs'
+import { THEMES, PIXELS, SYMBOLS, SLOT, BEAN_ROWS, DELETE_IMAGES, isTheme, themeTitle, themeCalled, nextTheme, themeFile, readTheme, saveTheme, startTheme, surfaces, halfRuns, symbol, meter, beanPixels, renderMascot, beanImage, isUtf8, iconSet, colorDepth, BACKGROUNDS, startBackground, luminance, modeOf } from '../src/tui-theme.mjs'
 
 const OLD = ['bean', 'berry', 'citrus', 'peach', 'matcha', 'playdate', 'honey', 'strawberry', 'arcade', 'sand', 'retro', 'pastel', 'toy'], MOODS = ['secret', 'attention', 'tidy']
 
@@ -173,6 +173,14 @@ test('every word can be read on every surface, and every mark can be seen', () =
     }
     assert.ok(ratio(s.tab.fg, s.tab.bg) >= (tab === 'opencode' ? 4.3 : 4.5), `${theme} ${mode} tab ${tab}: ${ratio(s.tab.fg, s.tab.bg)}`)
   })
+})
+
+test('half blocks go over one background at a time, and never where words are', () => {
+  const row = [...'aaabbbcc']
+  assert.deepEqual(halfRuns(row, 0, 8), [{ x: 0, n: 3 }, { x: 3, n: 3 }, { x: 6, n: 2 }])
+  assert.deepEqual(halfRuns(row, 1, 4), [{ x: 1, n: 2 }, { x: 3, n: 2 }])
+  assert.deepEqual(halfRuns(row, 0, 8, c => c === 1 || c === 6), [{ x: 0, n: 1 }, { x: 2, n: 1 }, { x: 3, n: 3 }, { x: 7, n: 1 }])
+  assert.deepEqual(halfRuns(row, 0, 8, () => true), [])
 })
 
 test('a background is light above a luminance of 0.18', () => {

@@ -74,6 +74,19 @@ export function startTheme(flag, env = process.env) {
   if (env.MAMEMOP_THEME) return themeCalled(env.MAMEMOP_THEME) ?? DEFAULT_THEME
   return readTheme(themeFile(env)) ?? DEFAULT_THEME
 }
+// ── Half rows ── A half block draws one half of a cell in its own colour, and the other half is the background.
+/** Where half blocks go between x and x + w: [{ x, n }], each over one background, so that it can be printed at once. under: the backgrounds of the row. taken(x): whether there are words. */
+export function halfRuns(under, x, w, taken = () => false) {
+  const runs = []
+  for (let c = x; c < x + w; c++) {
+    if (taken(c)) continue
+    const last = runs.at(-1)
+    if (last && last.x + last.n === c && under[c] === under[last.x]) last.n++
+    else runs.push({ x: c, n: 1 })
+  }
+  return runs
+}
+
 // ── The symbols ── [Nerd Font v3, any other font, ASCII, whose colour]. One is told from the next by its shape, not by its colour.
 export const SYMBOLS = {
   brand: ['\u{f00e2}', '', '', 'good'], // md-broom. Only there to look nice, so it has no stand-in

@@ -11,8 +11,8 @@ import { FIX_KINDS, planClean, planFix, planImpact, executePlan, restoreBackup }
 import { applyChanges, recoverUnfinished } from './changes.mjs'
 import { asksCodex, planLater, planSkill } from './skill-plan.mjs'
 import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
-import { findScript, isMarkdown, outline } from './tui-preview.mjs'
-import { surfaces, nextTheme, saveTheme, startTheme, themeTitle, THEMES, iconSet, isUtf8, startBackground, modeOf, symbol, meter, SLOT, beanImage, DELETE_IMAGES } from './tui-theme.mjs'
+import { findScript, isMarkdown } from './tui-preview.mjs'
+import { surfaces, nextTheme, saveTheme, startTheme, themeTitle, THEMES, iconSet, isUtf8, startBackground, modeOf, symbol, meter, SLOT, halfRuns, beanImage, DELETE_IMAGES } from './tui-theme.mjs'
 import { createDecoder } from './tui-input.mjs'
 import * as T from './tui-copy.mjs'
 
@@ -217,16 +217,6 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   /** The badges of an item: always on a page of all tools. On the page of one tool only when others have the item too, because its own badge says nothing there. */
   const ownBadges = (tab, list) => tab !== 'all' && list.every(b => b.tool === tab) ? [] : badges([...list].sort((a, b) => (b.tool === tab) - (a.tool === tab)))
   const names = (list, items) => items.length ? [{ list, items }] : []
-  /** What a file is made of, under one heading. */
-  function inside(id) {
-    const { path } = parseFile(id.slice('file:'.length)), o = readable(path) && outlineOf(id)
-    if (!o) return []
-    const size = h => o.kind === 'sections' ? h.open ? T.VIEW.atLeastEntries(h.count) : T.VIEW.entries(h.count) : h.open ? T.VIEW.atLeast(h.count) : T.VIEW.lines(h.count), least = Math.min(...o.items.map(h => h.level))
-    const lines = o.items.length ? o.items.map(h => [h.line, '  '.repeat(Math.min(3, h.level - least)) + clean(h.text), size(h)]) : o.kind === 'script' ? o.code.slice(0, 8).map(l => [l.line, clean(l.text), '']) : []
-    const read = o.kind === 'headings' ? preview(id) : wholeFile(id), after = read.truncated ? [{ text: T.VIEW.cut(read.lines.length), quiet: true }] : []
-    if (!lines.length) return o.singles.length ? [{ text: T.VIEW.singles(o.singles.map(clean).join(', ')), quiet: true, most: 2 }, ...after] : after
-    return [{ code: T.LABEL.inFile(base(path)), lines }, ...after]
-  }
 
   // ── Skills ── A tool has a skill (on), has it turned off, or does not have it.
   const isOff = (k, t) => !!k.disabledIn[t], isUnsure = (k, t) => k.states[t]?.value === 'unknown' && !!k.linked[t], isOn = (k, t) => !isOff(k, t) && !isUnsure(k, t) && !!(k.linked[t] || k.loaded[t])
@@ -265,7 +255,6 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         ...(size ? [[F.memory, T.diskSize(size.bytes)]] : []), ...(from ? [[F.source, from]] : []), ...scopeFact(own || here()), [F.where, k.path]] },
       ...stateNotes(k, tab),
       ...(more.fix && fixFor(more.fix) ? [{ text: T.SKILL.notLinked, quiet: true }] : []),
-      ...inside(`file:${k.skillFile}`),
     ] })
   }
   /** Shortcuts that lead nowhere, on top of the skills they were for. */
@@ -318,8 +307,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       read: readable(file) ? `file:${file}${file === h.file && h.event !== 'script' ? '#hooks' : ''}` : undefined,
       todo: () => gone && !fixFor('hook:' + h.id) ? T.FINDINGS.hook.todo() : null,
       view: () => [...ownBadges(tab, [{ tool: h.agent }]), ...(gone ? [leftoverAlert(h.by, [h])] : []),
-        { facts: [...statusFact(h.unused ? 'off' : 'on'), ...(h.event === 'script' ? [[F.runs, moment]] : [[F.event, h.event]]), ...(script ? [[F.script, script]] : []), ...(h.by ? [[F.addedBy, h.by]] : []), ...scopeFact(h.scope === 'repo'), ...(script === h.file ? [] : [[F.writtenIn, h.file]])] },
-        ...(script && readable(script) ? inside(`file:${script}`) : [])] })
+        { facts: [...statusFact(h.unused ? 'off' : 'on'), ...(h.event === 'script' ? [[F.runs, moment]] : [[F.event, h.event]]), ...(script ? [[F.script, script]] : []), ...(h.by ? [[F.addedBy, h.by]] : []), ...scopeFact(h.scope === 'repo'), ...(script === h.file ? [] : [[F.writtenIn, h.file]])] }] })
   }
   const leftoverAlert = (app, wrote) => ({ alert: 'attention', say: T.FINDINGS.hook.say({ app }), why: T.FINDINGS.hook.why({ unused: wrote.every(h => h.unused) }) })
   function pluginRow(p, tab) {
@@ -328,8 +316,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     return row('plugin:' + p.id, p.name, join(p.enabled === null ? T.TAG.notStated : off ? T.TAG.off : T.TAG.on, from, !here() && !p.project && p.scope === 'repo' && projectName()), { ...(off ? OFF : p.enabled ? { state: 'on' } : {}), ...(gone ? { mark: 'attention', note: T.TAG.leftover } : {}), tool: agentName(p.agent), fix: 'plugin:' + p.id, find: `${p.marketplace || ''} ${p.project || ''} ${p.by || ''}`,
       read: readable(p.configFile) ? `file:${p.configFile}` : undefined,
       view: () => [...ownBadges(tab, [{ tool: p.agent, off }]), ...(gone ? [leftoverAlert(p.by, [p])] : []),
-        { facts: [[F.status, p.enabled === null ? T.TAG.notStated : off ? T.TAG.off : T.TAG.on], ...(p.by ? [[F.addedBy, p.by]] : []), ...(p.marketplace ? [[F.source, p.marketplace]] : []), ...(p.version ? [[F.version, p.version]] : []), ...(p.project ? [[F.project, p.project]] : scopeFact(p.scope === 'repo')), [F.where, p.configFile]] },
-        ...(base(p.configFile) === p.name ? inside(`file:${p.configFile}`) : [])] }) // a file of its own, not the settings that list it
+        { facts: [[F.status, p.enabled === null ? T.TAG.notStated : off ? T.TAG.off : T.TAG.on], ...(p.by ? [[F.addedBy, p.by]] : []), ...(p.marketplace ? [[F.source, p.marketplace]] : []), ...(p.version ? [[F.version, p.version]] : []), ...(p.project ? [[F.project, p.project]] : scopeFact(p.scope === 'repo')), [F.where, p.configFile]] }] })
   }
   /** What only capabilities.mjs found of one capability: a file, or something a settings file lists. */
   function extraRows(tool, cap, tab) {
@@ -357,7 +344,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       const size = measuredItem('instruction', path), p = readable(path) && preview('file:' + path)
       return [...ownBadges(tab, agentsOf(path).map(tool => ({ tool }))), ...(told ? [{ alert: bad.mark, say: told.say(data), why: told.why(data) }] : []),
         { facts: [...(size ? [[F.memory, T.diskSize(size.bytes)]] : []), ...(p?.ok && !p.blocked ? [[F.length, T.VIEW.length(T.VIEW.lines(p.totalLines), p.redactedCount)]] : []), ...scopeFact(own), [F.where, path]] },
-        ...names(T.LABEL.remembered, dead.map(d => ({ name: d }))), ...inside('file:' + path)]
+        ...names(T.LABEL.remembered, dead.map(d => ({ name: d })))]
     } })
   }
   // Settings files that are there and could not be read, with the tools they belong to.
@@ -551,7 +538,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   }
   function keyKind(tool) {
     const from = state.overview[tool].settings[scope], file = from?.files.find(f => f.state !== 'absent' && readable(f.path))
-    return alone('set:key', row('set:key', T.LABEL.keySettings, keySettings(tool), { read: file && `file:${file.path}`, view: () => [...(from ? [{ facts: settingFacts(tool) }] : [{ text: tool === 'cursor' ? T.SETTING.cursor : T.SETTING.unchecked, quiet: true }]), ...(file?.state === 'ok' ? inside(`file:${file.path}`) : [])] }))
+    return alone('set:key', row('set:key', T.LABEL.keySettings, keySettings(tool), { read: file && `file:${file.path}`, view: () => [...(from ? [{ facts: settingFacts(tool) }] : [{ text: tool === 'cursor' ? T.SETTING.cursor : T.SETTING.unchecked, quiet: true }])] }))
   }
   function setUpKind(tool, cap, c) {
     const id = `cap:${tool}/${cap}`, name = nameOfCap(tool, cap), partly = c.doubts.length ? [{ text: T.CAP.partly(c.doubts.map(d => d.path).join(', ')), quiet: true }] : []
@@ -820,15 +807,9 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const { path, focus } = parseFile(id.slice('file:'.length))
     return safeReadPreview(path, { maxLines, jsonFocusKey: focus })
   })
-  // The gate always reads and hides the same part of a file. For counting what is in it, all of that part is needed.
-  const wholeFile = id => preview(id, Infinity)
-  const outlineOf = id => once(`outline ${id}`, () => { // of a file, or null when it has no parts to name
-    const { path, focus } = parseFile(id.slice('file:'.length)), p = isMarkdown(path) ? preview(id) : wholeFile(id)
-    return p.ok && !p.blocked ? outline(path, p, focus) : null
-  })
   /** The file a hook runs, from the redacted text of the settings that start it. null when they do not name one. */
   const scriptOf = h => once(`script ${h.id}`, () => {
-    const found = findScript(wholeFile(`file:${h.file}#hooks`), h.event, h.script)
+    const found = findScript(preview(`file:${h.file}#hooks`, Infinity), h.event, h.script)
     return found && tilde(found.replace(/^\$(?:\{HOME\}|HOME)(?=\/)/, '~').replace(/^\$(?:\{CLAUDE_PROJECT_DIR\}|CLAUDE_PROJECT_DIR)(?=\/)/, () => state.project.path))
   })
 
@@ -955,21 +936,21 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     }
     const keyText = t => utf8 ? t : ({ '↑↓': 'Up/Down', '↑': 'Up', '↓': 'Down', '←': 'Left', '→': 'Right' })[t] || t
     const keyWidth = t => /^[↑↓←→]+$/.test(t) && utf8 ? (ambiguous === 2 ? 2 * t.length : t.length + 1) : keyText(t).length + 1 // the blank after it included
+    /** The keys that do something here. ? and q always stand at the right end; the others move closer together when there are many. */
     function footer(keys) {
-      const F = T.FOOTER, wide = (l, gap) => l.reduce((n, [t, label]) => n + keyWidth(t) + F[label].length + gap, 2) - gap, without = t => { keys = keys.filter(x => x[0] !== t) }
-      // The first to go when there is no room for all: ? still names them. Before p goes, the keys move closer together.
-      if (wide(keys, 3) > cols - 1) without('t')
-      const gap = wide(keys, 3) > cols - 1 ? 2 : 3
-      if (wide(keys, gap) > cols) without('p')
-      let x = 2
-      for (const [t, label] of keys) {
-        const w = keyWidth(t) + F[label].length
-        if (x + w > cols) { info.footCut = true; break }
+      const F = T.FOOTER, wide = ([t, label]) => keyWidth(t) + F[label].length, total = (l, gap) => l.reduce((n, k) => n + wide(k) + gap, -gap)
+      const isFixed = k => !small && ['?', 'q'].includes(k[0]), fixed = keys.filter(isFixed), rest = keys.filter(k => !isFixed(k)), from = fixed.length ? cols - 2 - total(fixed, 3) : cols
+      const lay = (l, x, gap, end) => { for (const [t, label] of l) {
+        const w = wide([t, label])
+        if (x + w > end) { info.footCut = true; break }
         put(rows - 1, x, keyText(t), 'body', true); put(rows - 1, x + keyWidth(t), F[label], 'muted')
         info.foot.push({ key: t, label: F[label], x, w }); x += w + gap
-      }
+      } }
+      const gap = [3, 2, 1].find(g => 2 + total(rest, g) + g <= from) ?? 1
+      lay(rest, 2, gap, from - 1); lay(fixed, from, 3, cols)
     }
     const areaH = rows >= 30 ? 5 : 3, areaY = rows - 2 - areaH, floor = areaY - TOP // floor: rows for the third column, and for everything that takes the whole width
+    const halves = utf8 && ambiguous === 1 // where a half block takes two cells it would run into its neighbours, so there everything stays whole
     let bean = null
 
     if (small) notice()
@@ -978,9 +959,21 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       if (phase !== 'idle') { whole(); phase === 'help' ? help() : dialog() }
       else if (reader) { whole(); file() }
       else columns()
+      band()
       speak()
     }
     return { back, pieces, bean, info }
+
+    /** Half of the cells of a row in colour c, the 'top' or the 'bottom' one. The other half keeps its background. Where words are (or beside them) nothing is drawn. */
+    function half(row, x, w, c, side) {
+      const said = pieces.filter(p => p.row === row && !/^[▀▄]/.test(p.t)).map(p => [p.x - 1, p.x + sw(p.t) + 1])
+      for (const run of halfRuns(back[row], x, w, c => said.some(([a, b]) => c >= a && c < b))) put(row, run.x, (side === 'top' ? '▀' : '▄').repeat(run.n), c)
+    }
+    /** Below the tabs: the upper half in the colour of the open one, the lower half as what is below it. */
+    function band() {
+      if (!halves) return fill(0, 1, cols, 1, C.tab.bg)
+      back[1] = [...back[2]]; half(1, 0, cols, C.tab.bg, 'top')
+    }
 
     // The tabs, and at the right end what this is and where it looks.
     function top() {
@@ -992,7 +985,6 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         put(0, x + 1 + (own.length ? SLOT : 0), name, open ? C.tab.fg : 'body', open)
         info.tabs.push({ id, x, w, open, mark: strongest(own) }); x += w + 1
       }
-      fill(0, 1, cols, 1, C.tab.bg)
       const free = cols - 2 - x - 1, app = T.APP_NAME, whole = clean(scopeName()), named = app.length + 2 + sw(whole) <= free, name = named ? whole : cut(whole, free)
       const from = atRight(0, cols - 2, name)
       info.scopeText = name
@@ -1016,13 +1008,12 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       else if (query()) elsewhere().forEach((t, i) => words(TOP + i, x, w, t, 'muted')) // that hidden values are never searched, the bean says
       else words(TOP, x, w, find ? T.LABEL.typeToSearch : here() ? T.SCOPE.emptyHere : T.SCOPE.emptyMac, 'muted')
       lastPage = focus ? Math.max(1, Math.floor(room / Math.max(1, info.density)) - 1) : 10
-      const F = here() ? 'mac' : state.project.inRepo ? 'project' : 'folder'
       footer(typing ? [['Type', 'toSearch'], ...(v.items.length ? [['Enter', 'done']] : []), ['Esc', 'clear']] : [
         ...(find ? [['Esc', 'clear']] : focus ? [['←', drill ? 'back' : 'column']] : k.list ? [['→', 'column']] : k.item.read ? [['Enter', 'read']] : []),
         ...(!focus || v.items.length > 1 ? [['↑↓', 'move']] : []),
         ...(focus && r?.go ? [['Enter', 'open']] : focus && r?.read ? [['Enter', 'read']] : []),
         ...(canFix() ? [['f', 'fix']] : []), ...(canToggle() ? [['o', toggleOf(current().toggle).action === 'on' ? 'turnOn' : 'turnOff'], ['d', 'delete']] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
-        ...(tools().length ? [['Tab', 'agent']] : []), ['/', tab === 'all' && (find ? find.all : !focus) ? 'searchAll' : 'search'], ['p', F], ['t', 'theme'], ['?', 'keys'], ['q', 'quit'],
+        ...(tools().length ? [['Tab', 'agent']] : []), ['/', tab === 'all' && (find ? find.all : !focus) ? 'searchAll' : 'search'], ['?', 'keys'], ['q', 'quit'],
       ])
     }
     /** The selected row takes the colour of the column it leads to. The column you move in has a mark at its left edge. */
@@ -1041,6 +1032,13 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         info.kinds.push({ row: y, id: r.id, key: r.key, name: r.name, count, mark: r.mark, dim: r.dim, on, nameX: x })
       })
     }
+    /** What is known about an item, below its name. A sprout already says "on", so there the word gives way to how far it reaches: what Scope says beside it, where only being global goes without saying. */
+    function belowName(r) {
+      const facts = r.facts.split(DOT), at = facts[0] === r.tool ? 1 : 0
+      if (r.mark || r.state !== 'on' || facts[at] !== T.TAG.on) return r.facts
+      const more = facts.slice(at + 1).map(f => f === T.MCP.differs ? T.MCP.setupsDiffer : f), own = cached(r.view, () => r.view().some(b => b.facts?.some(f => f[0] === T.FACT.scope)))
+      return join(...facts.slice(0, at), ...(more.length && !(own && more.length === 1 && more[0] === projectName()) ? more : [own ? T.TAG.onlyProject : T.TAG.allProjects]))
+    }
     function itemList(x, room) {
       const end = x + W.items - 2, nameX = x + 2 + SLOT, w = end - nameX, all = v.all.filter(r => !r.gap), list = v.rows.filter(r => !r.gap)
       if (find) {
@@ -1052,7 +1050,8 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       info.items = v.items.length; info.index = v.at
       if (!list.length) return words(TOP, x + 2, end - x - 2, find?.q.trim() ? T.LABEL.noMatch(plain(find.q)) : find ? '' : T.LABEL.empty, 'muted')
       const h = info.density = all.length * 3 <= room ? 3 : all.length * 2 <= room ? 2 : 1 // from the whole list, so that no row changes its height during a search
-      const heights = list.map((r, i) => r.head ? h === 3 || h === 2 && i ? 2 : 1 : r.id ? h : 1), tops = []
+      const airy = h === 2 || h === 1 && list.length + count(list, (r, i) => i && r.head) <= room // a blank before each heading: in a list of single lines only when all of it still fits
+      const heights = list.map((r, i) => r.head ? h === 3 || airy && i ? 2 : 1 : r.id ? h : 1), tops = []
       const total = heights.reduce((sum, n) => { tops.push(sum); return sum + n }, 0), at = Math.max(0, list.indexOf(v.row)), key = listKey()
       const first = at && list[at - 1].head ? tops[at - 1] : tops[at], last = tops[at] + h + (at < list.length - 1 && total > room ? 1 : 0)
       let start = Math.min(scrolls.get(key) || 0, first)
@@ -1068,24 +1067,33 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         const tool = find?.all && tab === 'all' ? r.tool || '' : '', own = !twins.has(r.twin) ? '' : r.apart || r.facts.split(' · ').filter(p => ![T.TAG.on, T.TAG.off, T.MCP.differs, r.tool].includes(p)).join(' · '), room = w - sw(r.name) - 2
         return [own, own && ELL + [...own].slice(-Math.max(1, room - 2)).join(''), tool].find((t, i) => t && sw(t) <= room && (i !== 1 || room >= 8)) || ''
       }
+      let onRow = null
       list.forEach((r, i) => {
         const y = TOP + tops[i] - start, two = h > 1 && y + 1 < TOP + room
         if (y < TOP || y >= TOP + room) return
-        if (r.head) { const line = y + (h === 2 && i ? 1 : 0); if (line >= TOP + room) return; words(line, x + 2, end - x - 2, r.head, 'muted'); return void info.heads.push({ row: line, x: x + 2, text: r.head }) }
+        if (r.head) { const line = y + (airy && i ? 1 : 0); if (line >= TOP + room) return; words(line, x + 2, end - x - 2, r.head, 'muted'); return void info.heads.push({ row: line, x: x + 2, text: r.head }) }
         if (r.say) return void words(y, nameX, w, r.say, 'muted')
-        const on = r === v.row, sub = join(r.note, r.facts), right = h > 1 ? '' : hint(r)
-        if (on) select(x, y, W.items, two ? 2 : 1, C.detail, focus === 1)
+        const on = r === v.row, sub = join(r.note, belowName(r)), right = h > 1 ? '' : hint(r)
+        if (on) { select(x, y, W.items, two ? 2 : 1, C.detail, focus === 1); onRow = y }
         icon(y, x + 2, r.mark || r.state)
         words(y, nameX, w - (right ? sw(right) + 2 : 0), r.name, r.dim && !on ? 'muted' : 'body', on)
         if (right) atRight(y, end, right, 'muted', on)
         if (two) r.size ? measure(y + 1, nameX, r.size[1], r.size[0]) : words(y + 1, nameX, w, sub, 'muted', on)
-        info.list.push({ row: y, id: r.id, name: r.name, facts: r.size ? r.size[0] : r.facts, note: r.note, mark: r.mark, state: r.state, dim: !!r.dim, on, right, nameX, h: two ? 2 : 1 })
+        info.list.push({ row: y, id: r.id, name: r.name, facts: r.size ? r.size[0] : r.facts, below: two && !r.size ? sub : '', note: r.note, mark: r.mark, state: r.state, dim: !!r.dim, on, right, nameX, h: two ? 2 : 1 })
       })
+      if (halves && h === 3 && onRow != null) for (const [row, side] of [[onRow - 1, 'bottom'], [onRow + 2, 'top']]) { // half a row more above and below it, in the blank rows around it
+        half(row, x + 1, W.items - 1, C.detail, side); half(row, x, 1, focus === 1 ? C.mark : C.detail, side)
+      }
     }
 
+    /** What is known about an item, in two groups: what it is, and from Scope on where it is. */
+    function inTwo(b) {
+      const at = b.facts ? b.facts.findIndex(f => f[0] === T.FACT.scope) : -1
+      return at > 1 ? [{ ...b, facts: b.facts.slice(0, at) }, { ...b, facts: b.facts.slice(at) }] : [b]
+    }
     /** The third column: the name, why it is worth a look, what is known, what is in it, and what you can do. When there is little room the blanks go first, then the ends of the lists, then whole lists, then the ends of long texts. */
     function detail(r, x, full) {
-      const w = Math.min(full, 96), view = r.view().filter(b => !b.facts || b.facts.length), todo = (r.todo?.() || []).flatMap(t => wrap(clean(t), w))
+      const w = Math.min(full, 96), view = r.view().flatMap(inTwo).filter(b => !b.facts || b.facts.length), todo = (r.todo?.() || []).flatMap(t => wrap(clean(t), w))
       const title = r.title || r.name, col = Math.max(VALUE, ...view.flatMap(b => b.facts || []).map(f => sw(clean(f[0])) + 2)) // one column for the values of an item, further right when one of its labels is long
       info.title = title
       const line = (...parts) => parts // [cells from the left, words, colour, bold, { icon } or { badge } or { share }]
@@ -1110,19 +1118,22 @@ export function runTui({ theme: wanted, icons, background } = {}) {
             const text = clean(value), room = full - col, sign = label === T.FACT.status && ['on', 'off'].includes(text) && text
             return (b.short ? [cut(text, room)] : cutAt(wrap(text, Math.min(room, 110)), each, Math.min(room, 110))).map((l, i) => line(...(i ? [] : [[0, clean(label), 'muted']]), [col, l, quiet ? 'muted' : 'body'], ...(sign ? [[col + sw(l) + 2, '', null, false, { icon: sign }]] : [])))
           }) })
-          else if (b.code) {
-            const cw = Math.min(full, 90), meta = Math.max(...b.lines.map(l => sw(l[2])))
-            out.push({ head: clean(b.code), units: b.lines.map(([n, t, m]) => [line([0, String(n).padStart(4), 'muted'], [6, cut(clean(t), cw - 6 - (meta ? meta + 2 : 0))], [cw - sw(m), m, 'muted'])]) })
-          } else {
-            const all = b.items.map(it => ({ ...it, name: clean(it.name), val: clean(it.val || '') })), bars = all.some(it => it.bar), { n, step } = meter(set, ambiguous)
+          else {
+            const all = b.items.map(it => ({ ...it, name: clean(it.name), val: clean(it.val || '') })), bars = all.some(it => it.bar), vals = all.some(it => it.val), { n, step } = meter(set, ambiguous)
             const nameW = Math.min(Math.max(...all.map(it => sw(it.name))), Math.max(VALUE - 2, w - (bars ? n * step + 10 : 22))), vx = bars ? nameW + 2 : Math.max(col, nameW + 2)
-            out.push({ head: b.list && clean(b.list), units: all.map(it => [line([0, cut(it.name, it.val || it.bar ? nameW : w)], ...(it.bar ? [[vx, it.val, null, false, { share: it.bar }]] : it.val ? [[vx, cut(it.val, w - vx), 'muted']] : [])), ...(it.sub ? wrap(clean(it.sub), w - 2).slice(0, 3).map(l => line([2, l, 'muted'])) : [])]) })
+            const subX = vals ? vx : 2 // a note stands below the value it is about
+            out.push({ head: b.list && clean(b.list), units: all.map(it => {
+              const [val, ...rest] = it.val && !it.bar ? cutAt(wrap(it.val, w - vx), Math.min(2, each), w - vx) : []
+              return [line([0, cut(it.name, it.val || it.bar ? nameW : w)], ...(it.bar ? [[vx, it.val, null, false, { share: it.bar }]] : val ? [[vx, val, 'muted']] : [])),
+                ...rest.map(l => line([vx, l, 'muted'])), ...(it.sub ? wrap(clean(it.sub), w - subX).slice(0, 3).map(l => line([subX, l, 'muted'])) : [])]
+            }) })
           }
         }
         if (todo.length) out.push({ todo: true, lines: [line([0, r.todoTitle || T.LABEL.toDo, 'body', true]), ...todo.map(l => line([0, l]))] })
         return out
       }
-      const least = b => b.lines ? b.lines.length : (b.head ? 1 : 0) + Math.min(3, b.units.flat().length), sum = (l, f) => l.reduce((n, b, i) => n + f(b, i), 0)
+      const few = b => Math.min(b.units.flat().length, Math.max(3, b.units[0].length + (b.units.length > 1 ? 1 : 0))) // rows of a list that are always there: its first entry whole, and how many more there are
+      const least = b => b.lines ? b.lines.length : (b.head ? 1 : 0) + few(b), sum = (l, f) => l.reduce((n, b, i) => n + f(b, i), 0)
       const gap = (b, i, tight) => !i || b.near ? 0 : tight === 0 ? 1 : tight === 1 ? +!!(b.todo || b.units || i === 1) : 0, need = (l, tight) => sum(l, least) + sum(l, (b, i) => gap(b, i, tight))
       let blocks
       for (const [most, each] of [[4, 3], [3, 3], [2, 2], [1, 1]]) { blocks = build(most, each); if (sum(blocks.filter(b => b.lines), least) <= floor) break }
@@ -1135,11 +1146,11 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         y += gap(b, i, tight)
         let lines = b.lines
         if (!lines) {
-          const units = b.units, all = units.flat().length, more = clamp(0, all - Math.min(3, all), spare), room = Math.min(3, all) + more
+          const units = b.units, all = units.flat().length, more = clamp(0, all - few(b), spare), room = few(b) + more
           spare -= more; lines = b.head ? [line([0, b.head, 'body', true])] : []
           let used = 0, n = 0
           while (n < units.length && used + units[n].length + (n < units.length - 1 ? 1 : 0) <= room) { lines.push(...units[n]); used += units[n].length; n++ }
-          if (n < units.length) { lines.push(line([b.units[0][0][0][0] === 0 && b.head && /^ *\d+$/.test(b.units[0][0][0][1]) ? 6 : 0, T.LABEL.more(units.length - n), 'muted'])); hidden += units.length - n }
+          if (n < units.length) { lines.push(line([0, T.LABEL.more(units.length - n), 'muted'])); hidden += units.length - n }
         }
         for (const parts of lines) {
           if (y < areaY) for (const [dx, t, ink, bold, extra] of parts) {
@@ -1165,7 +1176,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     // Under the third column, on every screen in the same place, and nothing else ever goes in there.
     function speak() {
       const x = W.kinds + W.items, s = speech(), y = areaY + (areaH - 3 >> 1), at = x + PAD + BEAN_W, from = at + SLOT, w = cols - PAD - from, more = wrap(clean(s.words[1]), w).slice(0, 2)
-      fill(x, areaY, W.detail, areaH, C.items)
+      fill(x, areaY, W.detail, areaH, C.detail)
       icon(y, at, s.icon)
       words(y, from, w, s.words[0], 'good', true)
       more.forEach((l, i) => words(y + 1 + i, from, w, l, 'muted'))
@@ -1197,7 +1208,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         put(y, x, l.n.padStart(4), l.mark ? 'exposed' : 'muted', l.mark); if (l.mark) icon(y, x + 5, 'secret')
         words(y, textX, cols - PAD - textX, l.t, 'body', l.bold || l.mark, true)
       })
-      footer([...(last ? [['↑↓', 'scroll']] : []), ['←', 'back'], ...(tools().length ? [['Tab', 'agent']] : []), ['t', 'theme'], ['?', 'keys'], ['q', 'quit']])
+      footer([...(last ? [['↑↓', 'scroll']] : []), ['←', 'back'], ...(tools().length ? [['Tab', 'agent']] : []), ['?', 'keys'], ['q', 'quit']])
     }
     function help() {
       const x = PAD, textX = x + 11, legend = 84

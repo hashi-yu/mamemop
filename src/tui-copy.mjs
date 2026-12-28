@@ -81,7 +81,6 @@ export const LABEL = {
   look: 'Worth a look', aiTools: 'AI tools', keySettings: 'Key settings',
   on: 'On', off: 'Off', notUsed: 'Not used', none: 'None',
   onIn: name => `On in ${name}`, offIn: name => `Off in ${name}`, unsureIn: name => `Could not check in ${name}`, notIn: name => `Not in ${name}`,
-  inFile: name => `In ${name}`,
   toDo: 'What you can do', howTo: 'How to set it up',
   similar: 'Similar in your other tools', added: 'Added to your AI tools', folders: 'Folders', remembered: 'Deleted folders it remembers',
   builtIn: ['Built-in and plugin skills', 'are not listed here'],
@@ -230,7 +229,7 @@ export const RESULT = {
 // ── Footer: what each key does right now ──
 export const FOOTER = {
   move: 'move', scroll: 'scroll', open: 'open', read: 'read', back: 'back', column: 'column', clear: 'clear', fix: 'fix', undo: 'undo', turnOn: 'turn on', turnOff: 'turn off', delete: 'delete', tools: 'tools', agent: 'agent', search: 'search', searchAll: 'search all',
-  project: 'project', folder: 'folder', mac: 'all Mac', theme: 'theme', keys: 'keys', quit: 'quit', apply: 'apply', cancel: 'cancel', close: 'close', toSearch: 'to search', done: 'done',
+  theme: 'theme', keys: 'keys', quit: 'quit', apply: 'apply', cancel: 'cancel', close: 'close', toSearch: 'to search', done: 'done',
 }
 
 // ── The page that ? opens: every key, and what the marks mean. ──
@@ -337,6 +336,7 @@ export const TAG = {
   synced: 'synced',
   on: 'on',
   off: 'off',
+  allProjects: 'all projects', onlyProject: 'this project only',
   offTag: name => `${name}: off`,
   notStated: 'on or off not stated',
   leftover: 'leftover',
@@ -351,7 +351,7 @@ export const TAG = {
 // ── The same MCP server in several places. `parts`: what can differ, by the names mcp.mjs gives them. ──
 export const MCP = {
   heading: 'Set up in',
-  differs: 'differs',
+  differs: 'differs', setupsDiffer: 'setups differ',
   different: parts => `different ${parts}`,
   same: 'same setup',
   parts: { program: 'program', arguments: 'arguments', address: 'address', environment: 'settings', status: 'status' },
@@ -432,15 +432,10 @@ export const PREVIEW = {
   missing: 'This file cannot be read.',
 }
 
-// ── What is in a file, beside its row ──
+// ── How long a file is ──
 export const VIEW = {
-  entries: n => plural(n, 'entry', 'entries'),
-  atLeastEntries: n => `${n}+ entries`,
   lines: n => plural(n, 'line'),
-  atLeast: n => `${n}+ lines`,
-  singles: names => `Single settings: ${names}`,
   length: (lines, hidden) => `${lines}${hidden ? `, ${plural(hidden, 'private value')} hidden` : ''}`,
-  cut: n => `Long file: only its first ${plural(n, 'line')} are covered here.`,
 }
 
 /** One or two words for what a file holds, beside its path. */
