@@ -1155,7 +1155,7 @@ export function collectStatus({ cwd = process.cwd() } = {}) {
     { area: 'skills', count: skills.rows.length, issues: leakedSkills, detail: `${userOnlySkills} user-only, ${skills.usageKnown ? `${unusedSkills} unused` : 'usage unknown'}, ${leakedSkills} leaked` },
     { area: 'hooks', count: hooks.rows.length, issues: orphanHooks, detail: `${appRows.length} apps, ${orphanHooks} orphan hooks` },
     { area: 'apps', count: appRows.length, issues: appsNonInstalled, detail: `${installedApps} installed, ${appsNonInstalled} without app` },
-    { area: 'unused', count: unusedCount, issues: deadProjects + claudeDisabledPlugins, detail: `${unusedSkills} unused skills, ${deadProjects} dead projects, ${claudeDisabledPlugins} disabled Claude plugins${secretDetail}` },
+    { area: 'unused', count: unusedCount, issues: deadProjects + claudeDisabledPlugins, detail: `${skills.usageKnown ? `${unusedSkills} unused skills` : 'usage unknown'}, ${deadProjects} dead projects, ${claudeDisabledPlugins} disabled Claude plugins${secretDetail}` },
     { area: 'here', count: here.rows.length, issues: 0, detail: `${here.instructions.length} instructions, ${here.configs.length} configs, ${here.localSkills.length} local skills` },
     { area: 'worktrees', count: worktrees.rows.length, issues: dirtyWorktrees + worktrees.totals.prunable + worktrees.totals.missing, detail: `${worktrees.totals.repos} repos, ${worktrees.totals.linked} linked, ${dirtyWorktrees} dirty, ${worktrees.totals.missing} missing` },
     { area: 'plugins', count: plugins.rows.length, issues: disabledPlugins, detail: `${enabledPlugins} enabled, ${disabledPlugins} disabled` },
