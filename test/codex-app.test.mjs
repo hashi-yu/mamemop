@@ -298,3 +298,79 @@ test('SIGKILL to mamemop in the middle of an edit leaves no process and no copy'
   child.kill('SIGKILL'); await gone
   await l.clean()
 })
+
+// ---- the TUI: a list of names from Codex says nothing about a folder that Codex does not read ----
+/** What the TUI makes of every skill, before and after Codex says which skills are on. `cached`: the names in its last saved answer. */
+function tuiSkills(l, cached, { env, setup = '' } = {}) {
+  l.write('tmp/mamemop-cache/codex-native.json', JSON.stringify({ checkedAt: Date.now(), skills: cached }))
+  const script = `import fs from 'node:fs'
+    ${setup}
+    const { loadPhase1, startPhase2 } = await import(${JSON.stringify(new URL('../src/tui-loader.mjs', import.meta.url).href)})
+    const state = loadPhase1(), see = () => ({ total: state.agents.find(a => a.id === 'codex').total, rows: Object.fromEntries(state.skills.map(k => [k.path, { loaded: k.loaded.codex, linked: k.linked.codex, off: !!k.disabledIn.codex }])) })
+    const file = see()
+    let done = false
+    startPhase2(state, () => { if (state.loading.codexStates || done) return; done = true; process.stdout.write(JSON.stringify({ file, agent: see(), unconfirmed: state.codexUnconfirmed }), () => process.exit(0)) })`
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: l.at('repo'), env: l.env(env), encoding: 'utf8', timeout: 15000 })
+  assert.equal(r.status, 0, r.stderr)
+  return JSON.parse(r.stdout)
+}
+const loadedIn = ({ rows }) => Object.keys(rows).filter(p => rows[p].loaded).sort()
+const COPIES = ['.agents/skills', '.claude/skills', '.gemini/config/skills']
+
+test('the TUI: of skills with the same name, only the one in a folder of Codex is loaded by Codex', t => {
+  const l = lab(t)
+  for (const dir of COPIES) l.skill(`home/${dir}/dup`)
+  const { file, agent, unconfirmed } = tuiSkills(l, ['dup'])
+  assert.equal(unconfirmed, null)
+  for (const seen of [file, agent]) {
+    assert.deepEqual(loadedIn(seen), ['~/.agents/skills/dup'])
+    assert.deepEqual(Object.keys(seen.rows).filter(p => seen.rows[p].linked), ['~/.agents/skills/dup'])
+    assert.equal(Object.keys(seen.rows).length, 3)
+  }
+})
+
+test('the TUI: a copy elsewhere does not keep a skill loaded that is off in Codex', t => {
+  const l = lab(t)
+  for (const dir of COPIES) l.skill(`home/${dir}/dup`)
+  l.plan({ off: ['.agents/skills/dup/SKILL.md'] })
+  const { file, agent } = tuiSkills(l, ['dup'])
+  assert.deepEqual([loadedIn(file), file.total], [['~/.agents/skills/dup'], 1])
+  assert.deepEqual([loadedIn(agent), agent.total], [[], 0])
+  assert.equal(agent.rows['~/.agents/skills/dup'].off, true)
+})
+
+test('the TUI: CODEX_HOME is a folder of Codex, and the usual one is not any more', t => {
+  const l = lab(t)
+  for (const dir of ['home/.codex/skills', 'home/.claude/skills', 'cx/skills']) l.skill(`${dir}/dup`)
+  const { file, agent } = tuiSkills(l, ['dup'], { env: { CODEX_HOME: l.at('cx') } })
+  for (const seen of [file, agent]) assert.deepEqual(loadedIn(seen), [l.at('cx/skills/dup')])
+})
+
+test('the TUI: links count by the real path, in either direction, for a folder and for SKILL.md alone', t => {
+  const l = lab(t)
+  l.skill('home/.agents/skills/there'); l.link(l.at('home/.agents/skills/there'), 'home/.claude/skills/there')
+  l.skill('home/.claude/skills/back'); l.link(l.at('home/.claude/skills/back'), 'home/.agents/skills/back'); l.skill('home/.gemini/config/skills/back')
+  l.skill('home/.agents/skills/md'); l.link(l.at('home/.agents/skills/md/SKILL.md'), 'home/.claude/skills/md/SKILL.md'); l.skill('home/.gemini/config/skills/md')
+  const want = ['~/.agents/skills/md', '~/.agents/skills/there', '~/.claude/skills/back', '~/.claude/skills/md']
+  const { file, agent } = tuiSkills(l, ['there', 'back', 'md'])
+  assert.deepEqual([loadedIn(file), loadedIn(agent)], [want, want])
+  l.plan({ off: ['.agents/skills/md/SKILL.md'] })
+  assert.deepEqual(loadedIn(tuiSkills(l, ['there', 'back', 'md']).agent), ['~/.agents/skills/there', '~/.claude/skills/back'])
+  l.plan({})
+  l.write('home/.codex/config.toml', `[[skills.config]]\npath = ${JSON.stringify(l.at('home/.agents/skills/md/SKILL.md'))}\nenabled = false\n`)
+  assert.deepEqual(loadedIn(tuiSkills(l, ['there', 'back', 'md']).file), ['~/.agents/skills/there', '~/.claude/skills/back'])
+})
+
+test('the TUI: a link into the skills folder of the machine counts, a copy with the same name does not', t => {
+  const l = lab(t)
+  l.skill('etc/shared'); l.link(l.at('etc/shared'), 'home/.claude/skills/shared'); l.skill('home/.gemini/config/skills/shared')
+  const setup = `const real = fs.realpathSync; fs.realpathSync = p => real(p === '/etc/codex/skills' ? ${JSON.stringify(l.at('etc'))} : p)`
+  assert.deepEqual(loadedIn(tuiSkills(l, ['shared'], { setup }).file), [l.at('etc/shared')])
+})
+
+test('the TUI: a link from the project alone does not make a skill of the user one that Codex loads everywhere', t => {
+  const l = lab(t)
+  l.skill('home/.claude/skills/only'); l.link(l.at('home/.claude/skills/only'), 'repo/.agents/skills/only')
+  const { file, agent } = tuiSkills(l, ['only'])
+  assert.deepEqual([loadedIn(file), loadedIn(agent)], [[], []])
+})
