@@ -70,7 +70,7 @@ function resolveGitRepo(start) {
       if (!st) return null
       if (st.isDirectory()) return { root: dir, gitDir: dotGit, commonDir: dotGit }
       if (!st.isFile()) return null
-      const firstLine = readText(dotGit).split(/\r?\n/, 1)[0].trim()
+      const firstLine = (readTextSafe(dotGit) ?? '').split(/\r?\n/, 1)[0].trim()
       const match = /^gitdir:\s*(.+)$/.exec(firstLine)
       if (!match) return null
       const gitDir = path.resolve(dir, match[1].trim())
@@ -80,7 +80,7 @@ function resolveGitRepo(start) {
       if (lstatSafe(commonFile)) {
         const cst = statSafe(commonFile)
         if (!cst || !cst.isFile()) return null
-        const raw = readText(commonFile).trim()
+        const raw = readTextSafe(commonFile)?.trim()
         if (!raw) return null
         commonDir = path.resolve(gitDir, raw)
         if (!isDir(commonDir)) return null
@@ -346,6 +346,8 @@ function readGitFile(file, { followLinks = true } = {}) {
   const entry = lstatEntry(file)
   if (entry.missing) return { state: 'missing' }
   if (!entry.st) return { state: 'error' }
+  // Check every link hop before either opening the file or handing a linked HEAD to Git.
+  if (isBlockedCredentialFile(file)) return { state: 'nonregular' }
   const st = entry.st
   if (st.isSymbolicLink()) {
     if (!followLinks) return { state: 'link' }
