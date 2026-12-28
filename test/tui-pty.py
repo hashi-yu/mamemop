@@ -1995,6 +1995,61 @@ def scope_toggle(cols, rows):
     return out, {}, {}
 
 
+def search_elsewhere(cols, rows):
+    """A search without matches says where else there are some, and never that a hidden value is anywhere."""
+    tag = f'search elsewhere {cols}x{rows}'; out, ok = checks(tag)
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-elsewhere-{cols}'))
+    write(os.path.join(home, '.cursor/mcp.json'), json.dumps({'mcpServers': {'linear-board': {'command': 'npx'}}}))
+    file = os.path.join(home, '.claude.json'); settings = json.loads(read(file))
+    settings['mcpServers']['browser-pilot'] = {'command': 'npx'}; write(file, json.dumps(settings))
+    before, app, nowhere = fingerprint(home), os.path.join(home, 'projects/app'), 'Hidden values are never searched.'
+
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+        def search(where, q, says, head='Search Claude Code: '):
+            a.type('/' + q); beside = a.pane().strip()
+            ok(f'{where}, "{q}": "{says}"', a.st['items'] == 0 and beside == says and a.says(f'Nothing matches "{q}"') and a.bean() == 'No luck. ' + nowhere, (beside, a.text()))
+            ok(f'{where}, "{q}": the row above the list says what was searched', a.P.row_text(2).strip().startswith(head), a.P.row_text(2))
+            return a
+        def hits(q):
+            n = a.type('/' + q).st['items']; a.key(ESC); return n
+
+        a.ready(); ok('the first column of All still searches all', a.type('/linear').st['items'] == 1 and 'Search all: linear' in a.P.row_text(2), a.text()); a.key(ESC)
+        ok('All on This Mac has no other place to name', a.type('/zzqx').pane().strip() == nowhere, a.pane()); a.key(ESC)
+        a.tab('claude-code'); search('another agent only', 'linear', '1 match in All'); snapshot(a, 'other-agent')
+        a.key(ENTER); ok('the footer does not promise to search all there', '/ search' in a.keys_shown(), a.keys_shown())
+        a.key(TAB); ok('Tab still leaves the search behind', (a.st['tab'], a.st['filter']) == ('codex', None), a.st)
+        a.home().tab('claude-code'); search('nowhere', 'zzqx', nowhere).key(ESC)
+        a.open('cap:claude-code/mcp'); search('a list of one agent', 'linear', '1 match in All').key(ESC)
+        ok('a search with matches names the agent too', a.type('/browser').st['items'] == 1 and 'Search Claude Code: ' in a.P.row_text(2) and ' match' not in a.pane(), a.text()); a.key(ESC)
+
+        a.home().key(b'p'); search('This Mac only', 'browser', '1 match in This Mac', 'Search all: '); snapshot(a, 'this-mac')
+        a.key(ENTER).key(b'p'); ok('and p leads to it', (a.st['scope'], a.st['filter'], a.st['items']) == ('global', 'browser', 1), a.st); a.key(b'p').key(ESC)
+        search('this project, nowhere', 'zzqx', nowhere, 'Search all: ').key(ESC)
+        a.tab('claude-code'); search('this project, one agent, This Mac only', 'browser', '1 match in This Mac').key(ESC)
+        search('this project, another agent on This Mac', 'linear', '1 match in All on This Mac').key(ESC)
+        search('this project, one agent, nowhere', 'zzqx', nowhere).key(ESC)
+
+        # the numbers are what the other place really lists
+        a.home().tab('codex'); a.type('/claude'); told, mine = a.pane().strip(), a.st['items']; a.key(ESC)
+        everyone = a.home().goto_first() and hits('claude'); a.key(b'p').tab('codex'); mac = hits('claude')
+        want = ' '.join(f'{n} match{"es" * (n != 1)} in {where}' for n, where in ((everyone, 'All'), (mac, 'This Mac')) if n)
+        ok('the numbers are what is listed there', mine == 0 and everyone > 1 and told == want, (told, want, mine))
+        ok('q exits 0', a.finish() == 0); ok('0 banned words', not banned(a), banned(a)); out.update(a.verdicts(tag))
+
+    with App(cols, rows, home=home, tmpdir=tmp, secrets={}, cwd=app) as a:  # typed secrets are on screen here, so only the answers count
+        a.ready().key(b'p').tab('claude-code'); told = []  # from here every other place is counted
+        ok('the counting is on', a.type('/linear').pane().strip() == '1 match in All on This Mac', a.pane()); a.key(ESC)
+        for label, value in secrets.items():
+            a.type('/' + value[:7])
+            if a.st['items'] or a.pane().strip() != nowhere:
+                told.append(label)
+            a.key(ESC)
+        ok(f'the start of any of {len(secrets)} hidden values is reported nowhere', secrets and not told, told)
+        a.finish()
+    ok('0 changes under HOME', fingerprint(home) == before)
+    return out, {}, {}
+
+
 def chat_memory(cols, rows):
     """What fills a chat at its start, per tool: sizes looked up on disk and in `mamemop bloat`, not asked of the screen."""
     tag = f'chat memory {cols}x{rows}'; out, ok = checks(tag)
@@ -3344,6 +3399,7 @@ SCENARIO_DOCS = {
     'linked_skills': '110x30 and 160x45 (--size picks one): skills of each tool: on, off and not there',
     'shell': '110x30 and 160x45 (--size picks one): tabs, columns, footer and the bean, both widths, Nerd Font, light and ASCII',
     'scope_toggle': '110x30 and 160x45 (--size picks one): p keeps the page, the selected item and the search; empty pages say so',
+    'search_elsewhere': '110x30 and 160x45 (--size picks one): a search without matches counts them in All and This Mac, and never finds a hidden value there',
     'chat_memory': '110x30 and 160x45 (--size picks one): chat memory per tool, against the disk and mamemop bloat',
     'mcp_servers': '110x30 and 160x45 (--size picks one): MCP servers of all 6 tools, grouped, opened and redacted',
     'mcp_differs': '110x30 and 160x45 (--size picks one): the same MCP server set up differently, compared and redacted',
@@ -3461,6 +3517,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         ]),
         group('scope_toggle', 'p keeps the page', [
             task('scope_toggle', scope_toggle, c, r, size=(c, r)) for c, r in sizes
+        ]),
+        group('search_elsewhere', 'a search without matches', [
+            task('search_elsewhere', search_elsewhere, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('chat_memory', 'chat memory', [
             task('chat_memory', chat_memory, c, r, size=(c, r)) for c, r in sizes
@@ -3613,6 +3672,7 @@ TASK_WEIGHTS = {
     'shell': {(110, 30): 6.0, (160, 45): 6.0},
     'list_design': {(110, 30): 3.0, (160, 45): 3.0},
     'scope_toggle': {(110, 30): 4.0, (160, 45): 5.0},
+    'search_elsewhere': {(110, 30): 12.0, (160, 45): 15.0},
     'chat_memory': {(110, 30): 7.0, (160, 45): 9.0},
     'mcp_servers': {(110, 30): 3.0, (160, 45): 4.0},
     'mcp_differs': {(110, 30): 3.0, (160, 45): 4.0},

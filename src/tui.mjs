@@ -591,7 +591,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const rows = SHARED.includes(list) ? sharedPage(list, tab) : list === 'memory' ? tab === 'all' ? memoryPage() : memoryOfTool(tab, tab) : list === 'apps' ? scoped().apps.map(appRow) : list === 'worktrees' ? worktreesPage() : extraRows(tab, list, tab)
     return { title, rows }
   })
-  const hit = (r, q) => cached(`text ${scope} ${r.id} ${r.facts}`, () => clean([r.name, r.title || '', r.facts, r.note, r.tool || '', clean(r.find)].join('\n')).toLowerCase()).includes(q) // cleaned, so a hidden value cannot be guessed by searching
+  const hit = (r, q) => cached(r, () => clean([r.name, r.title || '', r.facts, r.note, r.tool || '', clean(r.find)].join('\n')).toLowerCase()).includes(q) // cleaned, so a hidden value cannot be guessed by searching
   // One list over every kind of a tab. A row stands alone here, so it says what its heading says elsewhere.
   const everything = tab => cached(`everything ${scope} ${tab} ${size().cols}`, () => {
     const seen = new Set(), fresh = r => !seen.has(r.id) && seen.add(r.id), items = sub => itemsOf(page(tab, sub).rows)
@@ -849,8 +849,10 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (now.key !== kind) { kind = now.key; focus = 0; drill = null; if (find && !find.all) { find = null; typing = false } }
     if (!now.list && !find) { focus = 0; drill = null }
   }
+  const query = () => (find?.q || '').trim().toLowerCase()
+  const allNow = () => find?.all ? everything(tab) : kindNow().list ? page(tab, drill ? `memory/${drill}` : kind).rows : []
   function rowsNow() {
-    const all = find?.all ? everything(tab) : kindNow().list ? page(tab, drill ? `memory/${drill}` : kind).rows : [], q = (find?.q || '').trim().toLowerCase(), rows = []
+    const all = allNow(), q = query(), rows = []
     if (!q) return { all, rows: find?.all ? [] : all }
     let head = null
     for (const r of all) {
@@ -858,6 +860,13 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       else if (r.id && hit(r, q)) { if (head) rows.push(...(rows.length ? [GAP] : []), head); head = null; rows.push(r) }
     }
     return { all, rows }
+  }
+  /** Where else a search without matches has some, as lines. Through hit() like the list itself, so a hidden value is not found there either. */
+  function elsewhere() {
+    const q = query(), now = scope
+    const line = (where, at, rows) => { scope = at; try { const n = count(itemsOf(rows()), r => hit(r, q)); return n ? [T.LABEL.matchesIn(n, where)] : [] } finally { scope = now } }
+    const L = T.LABEL, near = [...(tab !== 'all' ? line(L.all, now, () => everything('all')) : []), ...(here() ? line(T.SCOPE.mac, 'global', allNow) : [])] // what Tab and what p would lead to
+    return near.length || !here() ? near : line(L.allOnMac, 'global', () => everything('all'))
   }
   function view() {
     settle()
@@ -1004,7 +1013,8 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       if (split) itemList(itemX, room)
       const r = current(), x = detailX + PAD, w = cols - detailX - PAD * 2
       if (r) detail(r, x, w)
-      else words(TOP, x, w, find?.q.trim() ? T.LABEL.hiddenNeverFound : find ? T.LABEL.typeToSearch : here() ? T.SCOPE.emptyHere : T.SCOPE.emptyMac, 'muted')
+      else if (query()) { const found = elsewhere(); (found.length ? found : [T.LABEL.hiddenNeverFound]).forEach((t, i) => words(TOP + i, x, w, t, 'muted')) }
+      else words(TOP, x, w, find ? T.LABEL.typeToSearch : here() ? T.SCOPE.emptyHere : T.SCOPE.emptyMac, 'muted')
       lastPage = focus ? Math.max(1, Math.floor(room / Math.max(1, info.density)) - 1) : 10
       const F = here() ? 'mac' : state.project.inRepo ? 'project' : 'folder'
       footer(typing ? [['Type', 'toSearch'], ...(v.items.length ? [['Enter', 'done']] : []), ['Esc', 'clear']] : [
@@ -1012,7 +1022,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         ...(!focus || v.items.length > 1 ? [['↑↓', 'move']] : []),
         ...(focus && r?.go ? [['Enter', 'open']] : focus && r?.read ? [['Enter', 'read']] : []),
         ...(canFix() ? [['f', 'fix']] : []), ...(canToggle() ? [['o', toggleOf(current().toggle).action === 'on' ? 'turnOn' : 'turnOff'], ['d', 'delete']] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
-        ...(tools().length ? [['Tab', 'agent']] : []), ['/', find ? find.all ? 'searchAll' : 'search' : focus || tab !== 'all' ? 'search' : 'searchAll'], ['p', F], ['t', 'theme'], ['?', 'keys'], ['q', 'quit'],
+        ...(tools().length ? [['Tab', 'agent']] : []), ['/', tab === 'all' && (find ? find.all : !focus) ? 'searchAll' : 'search'], ['p', F], ['t', 'theme'], ['?', 'keys'], ['q', 'quit'],
       ])
     }
     /** The selected row takes the colour of the column it leads to. The column you move in has a mark at its left edge. */
@@ -1034,7 +1044,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     function itemList(x, room) {
       const end = x + W.items - 2, nameX = x + 2 + SLOT, w = end - nameX, all = v.all.filter(r => !r.gap), list = v.rows.filter(r => !r.gap)
       if (find) {
-        const label = (find.all ? T.LABEL.searchAll : T.LABEL.search) + ': ', n = find.q.trim() ? String(v.items.length) : '', from = words(2, x + 2, w, label.trim(), 'muted') + 1, space = end - from - 1 - (n ? n.length + 2 : 0)
+        const label = (tab !== 'all' ? T.LABEL.searchIn(agentName(tab)) : find.all ? T.LABEL.searchAll : T.LABEL.search) + ': ', n = find.q.trim() ? String(v.items.length) : '', from = words(2, x + 2, w, label.trim(), 'muted') + 1, space = end - from - 1 - (n ? n.length + 2 : 0)
         let q = plain(find.q)
         if (sw(q) > space) { const all = [...seg.segment(q)].map(s => s.segment); while (all.length && sw(ELL + all.join('')) > space) all.shift(); q = ELL + all.join('') } // the end is what is being typed
         put(2, from, q, 'body', true); if (typing) put(2, from + sw(q), '_', 'muted'); if (n) atRight(2, end, n)

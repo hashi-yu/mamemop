@@ -90,10 +90,11 @@ export const LABEL = {
   crashed: 'mamemop crashed (terminal restored):',
   checkingFolders: 'Checking folders…',
   checkingCodex: 'Checking Codex…',
-  search: 'Search', searchAll: 'Search all',
+  search: 'Search', searchAll: 'Search all', searchIn: name => `Search ${name}`,
   noMatch: q => `Nothing matches "${q}"`,
   typeToSearch: 'Type a word, a tool or a file name.',
   hiddenNeverFound: 'Hidden values are never searched.',
+  matchesIn: (n, where) => `${plural(n, 'match', 'matches')} in ${where}`, allOnMac: 'All on This Mac',
   position: (i, n) => `${i} of ${n}`,
   more: n => `and ${n} more`,
 }
