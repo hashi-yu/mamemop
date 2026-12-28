@@ -208,7 +208,7 @@ test('skills --json keeps every key it had, in a project it lists the skills of 
   l.link(l.at('home/.agents/skills/alpha'), 'home/.claude/skills/alpha')
   l.write('home/.claude/settings.json', '{"skillOverrides":{"alpha":"off"}}'); l.write('repo/.claude/settings.json', '{"skillOverrides":{"rcc":false}}')
   const rows = l.json('skills'), alpha = rows.find(r => r.name === 'alpha')
-  assert.deepEqual(Object.keys(alpha), ['name', 'path', 'source', 'created', 'mode', 'links', 'uses', 'loaded', 'state'])
+  assert.deepEqual(Object.keys(alpha), ['name', 'path', 'description', 'source', 'created', 'mode', 'links', 'uses', 'loaded', 'state'])
   assert.deepEqual(rows.map(r => r.name).sort(), ['alpha', 'rcc', 'rcx'])
   assert.deepEqual([alpha.state['claude-code'].value, alpha.state['claude-code'].by], ['off', '~/.claude/settings.json'])
   assert.equal(rows.find(r => r.name === 'rcc').state['claude-code'].value, 'on')

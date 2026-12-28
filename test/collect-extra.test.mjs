@@ -1279,6 +1279,49 @@ test('transcripts behind a linked projects folder are found and counted', t => {
   assert.equal(fx.json('skill', 'invoked', '--json').uses, 1)
 })
 
+test('skill descriptions are parsed from single-line, quoted and block frontmatter, shown in skill output and JSON, and matched case-insensitively by skills --grep', t => {
+  const fx = usageFixture(t, 'skill-descriptions')
+  const written = {
+    'single-line': ['---\nname: single-line\ndescription: Write a changelog entry for a release\n---\nBody.\n', 'Write a changelog entry for a release'],
+    'double-quoted': ['---\nname: double-quoted\ndescription: "Quoted Double Text"\n---\nBody.\n', 'Quoted Double Text'],
+    'single-quoted': ["---\nname: single-quoted\ndescription: 'Quoted Single Text'\n---\nBody.\n", 'Quoted Single Text'],
+    folded: ['---\nname: folded\ndescription: >\n  Folded line one\n  folded line two\n---\nBody.\n', 'Folded line one folded line two'],
+    literal: ['---\nname: literal\ndescription: |\n  Literal line one\n  literal line two\n---\nBody.\n', 'Literal line one\nliteral line two'],
+    missing: ['---\nname: missing\n---\nBody.\n', ''],
+    'UpperCase-Skill': ['---\nname: UpperCase-Skill\ndescription: Plain lower text\n---\nBody.\n', 'Plain lower text'],
+  }
+  for (const [name, [text]] of Object.entries(written)) fx.write(`.agents/skills/${name}/SKILL.md`, text)
+  const oneLine = value => value.replace(/\s+/g, ' ').trim()
+  const expected = Object.fromEntries(Object.entries(written).map(([name, [, value]]) => [name, value]))
+
+  // collectSkills keeps the parsed frontmatter description, matching parseFrontmatter().
+  assert.deepEqual(Object.fromEntries(fx.run({}).skills.rows.map(r => [r.name, r.description])), expected)
+
+  const rows = fx.json('skills', '--json')
+  assert.deepEqual(Object.fromEntries(rows.map(r => [r.name, r.description])), Object.fromEntries(Object.entries(expected).map(([name, value]) => [name, oneLine(value)])))
+  assert.equal(fx.json('json').skills.find(r => r.name === 'folded').description, 'Folded line one folded line two')
+
+  for (const [name, value] of Object.entries(expected)) {
+    const text = fx.cli('skill', name)
+    if (value) assert.ok(text.includes(oneLine(value)), `${name}: ${text}`)
+    else assert.match(text, /description\s+-/)
+    assert.equal(fx.json('skill', name, '--json').description, oneLine(value))
+  }
+  assert.match(fx.cli('skill', 'uppercase-skill'), /Plain lower text/)
+  assert.equal(fx.json('skill', 'UPPERCASE-SKILL', '--json').name, 'UpperCase-Skill')
+
+  const grep = (...args) => fx.json('skills', '--grep', ...args, '--json').map(r => r.name)
+  assert.deepEqual(grep('CHANGELOG'), ['single-line'])
+  assert.deepEqual(grep('QUOTED DOUBLE'), ['double-quoted'])
+  assert.deepEqual(grep('UPPERCASE'), ['UpperCase-Skill'])
+  assert.deepEqual(grep('uppercase-skill'), ['UpperCase-Skill'])
+  assert.deepEqual(grep('PLAIN LOWER'), ['UpperCase-Skill'])
+  assert.deepEqual(grep('folded line'), ['folded'])
+  assert.deepEqual(grep('literal line'), ['literal'])
+  assert.deepEqual(grep('missing'), ['missing'])
+  assert.match(fx.cli('skills', '--help'), /name or description contains text/)
+})
+
 for (const [name, key] of [
   ['double-quoted', p => `"${p}"`],
   ['single-quoted', p => `'${p}'`],

@@ -71,7 +71,7 @@ const skills = {
   legend: () => `${green('●')} loaded   ${red('●')} user-only but loaded (leak)   ${yellow('○')} auto but not loaded   ${dim('·')} not loaded   ${dim('?')} no answer`,
   filters: {
     source: { arg: '<text>', parse: text, test: (r, v) => sourceLabel(r.source).toLowerCase().includes(v), help: 'source contains text' },
-    grep: { arg: '<text>', parse: text, test: (r, v) => r.name.includes(v), help: 'name contains text' },
+    grep: { arg: '<text>', parse: text, test: (r, v) => lower(r.name).includes(v) || lower(r.description).includes(v), help: 'name or description contains text' },
     mode: { arg: '<user|auto>', parse: oneOf(['user', 'auto']), test: (r, v) => r.mode === v, help: 'user-only or model-invocable' },
     seen: { arg: '<agent>', parse: agentId, test: (r, v) => r.loaded[v] === true, help: 'loaded by agent (cc, cx, pi, oc, ag)' },
     unseen: { arg: '<agent>', parse: agentId, test: (r, v) => r.loaded[v] === false, help: 'not loaded by agent' },
@@ -141,6 +141,7 @@ function skillView(row) {
   const head = `${bold(row.name)}  ${dim(`${row.mode === 'user' ? 'user-only' : 'auto'} · ${sourceLabel(row.source)} · ${row.uses === null ? 'usage unknown' : `${plural(row.uses, 'use')} in Claude Code`} · ${human(row.size)}`)}`
   const leakedTo = AGENTS.filter(a => row.mode === 'user' && row.loaded[a.id]).map(a => a.id)
   tree(head, [
+    ['description', row.description || dim('-')],
     ['real', `${row.path}  ${dim(row.created)}`],
     ...row.links.map(l => ['link', l]),
     ['model', AGENTS.map(a => `${a.abbr} ${loadedGlyph(row, a.id)}`).join('   ')],

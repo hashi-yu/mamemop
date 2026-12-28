@@ -330,13 +330,33 @@ export function skillFrontmatter(text) {
   return match ? { block: match[0], lines: match[1].split(/\r?\n/) } : { block: '', lines: [] }
 }
 
+/** Frontmatter fields with single-line, quoted and block scalar (>, |) values. */
+export function parseFrontmatter(text) {
+  const { block, lines } = skillFrontmatter(text)
+  const fields = {}
+  for (let i = 0; i < lines.length; i++) {
+    const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(lines[i])
+    if (!kv) continue
+    let value = kv[2].trim()
+    if (/^[|>][+-]?$/.test(value)) {
+      const folded = value.startsWith('>')
+      const parts = []
+      while (i + 1 < lines.length && !/^[A-Za-z0-9_-]+:/.test(lines[i + 1]) && (/^\s/.test(lines[i + 1]) || lines[i + 1] === '')) {
+        parts.push(lines[++i].replace(/^\s+/, ''))
+      }
+      value = parts.join(folded ? ' ' : '\n').trim()
+    } else if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1)
+    }
+    fields[kv[1]] = value
+  }
+  return { fields, block }
+}
+
 function frontmatter(file) {
   const text = readTextSafe(file)
   if (text == null) return null
-  const { lines } = skillFrontmatter(text)
-  const fields = {}
-  for (const line of lines) { const kv = /^([A-Za-z_-]+):\s*(.*)/.exec(line); if (kv) fields[kv[1]] = kv[2] }
-  return fields
+  return parseFrontmatter(text).fields
 }
 
 // Same files as `find <root> -name SKILL.md -not -path '*/node_modules/*'`, without spawning find.
@@ -437,7 +457,7 @@ function skillIndex(disabledRows, cwd = process.cwd(), moreDirs = [], moreRows =
       if (disabled) ownNames.set(real, fm.name || name)
       let created = ''
       try { created = day(fs.statSync(real).birthtimeMs) } catch {}
-      byRealPath.set(real, { name, path: tilde(real), source: sourceOf(name, real), created, mode: userOnly ? 'user' : 'auto', links: [] })
+      byRealPath.set(real, { name, path: tilde(real), description: redactInline(fm.description || ''), source: sourceOf(name, real), created, mode: userOnly ? 'user' : 'auto', links: [] })
       if (d.more) moreRows.add(byRealPath.get(real))
     }
     if (disabled && (d.shared || d.codex)) {
@@ -612,8 +632,9 @@ function addStates(rows, where) {
 
 export function collectSkill(name, { cwd = process.cwd() } = {}) {
   const { rows } = collectSkills({ cwd, state: true })
-  const row = rows.find(r => r.name === name)
-  if (!row) return { row: null, similar: rows.filter(r => r.name.includes(name)).map(r => r.name).slice(0, 8) }
+  const key = String(name).toLowerCase()
+  const row = rows.find(r => r.name === name) || rows.find(r => r.name.toLowerCase() === key)
+  if (!row) return { row: null, similar: rows.filter(r => r.name.toLowerCase().includes(key)).map(r => r.name).slice(0, 8) }
   return { row: { ...row, size: dirSize(row.path.replace('~', HOME)) } }
 }
 

@@ -1398,6 +1398,36 @@ test('skill lock URLs hide credentials in skill listings, details, unused skills
   } finally { h.end() }
 })
 
+test('skill descriptions hide secrets in text, skill JSON and skills JSON, and skills --grep cannot match them', t => {
+  const h = changeHome('skill-description-secrets')
+  t.after(h.end)
+  const token = secret('ghp_'), bare = secret('sk-')
+  h.put('.agents/skills/quoted-secret/SKILL.md', `---\nname: quoted-secret\ndescription: "Run with API_KEY=${token} to publish"\n---\nBody.\n`)
+  h.put('.agents/skills/block-secret/SKILL.md', `---\nname: block-secret\ndescription: >\n  Uses ${bare} for requests\n  and keeps going\n---\nBody.\n`)
+  const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+  const env = { HOME: h.homeDir, TMPDIR: h.homeDir, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+  const run = (...args) => {
+    const { stdout, stderr, status } = spawnSync(process.execPath, [cli, ...args], { cwd: h.homeDir, env, encoding: 'utf8' })
+    assertClean(stdout + stderr, args.join(' '))
+    assert.equal(status, 0, stderr)
+    return stdout
+  }
+  for (const [name, secretValue] of [['quoted-secret', token], ['block-secret', bare]]) {
+    const text = run('skill', name)
+    assert.match(text, /description\s+.*<REDACTED>/)
+    const detail = JSON.parse(run('skill', name, '--json'))
+    assert.ok(detail.description.includes(REDACTED), detail.description)
+    assert.ok(!detail.description.includes(secretValue.slice(0, 6)))
+    for (const query of [secretValue, secretValue.toLowerCase(), secretValue.slice(0, 12)]) {
+      assert.deepEqual(JSON.parse(run('skills', '--grep', query, '--json')), [], `${name}: --grep ${query}`)
+      assert.doesNotMatch(run('skills', '--grep', query), new RegExp(name))
+    }
+  }
+  const all = run('skills', '--json') + run('json')
+  assertClean(all, 'skills and everything JSON')
+  assert.ok(all.includes(REDACTED))
+})
+
 function runCliIn(h) {
   const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
   const env = { HOME: h.homeDir, TMPDIR: h.homeDir, PATH: '/usr/bin:/bin' }

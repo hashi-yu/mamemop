@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, repoRoots, findProject, projectTest, skillFrontmatter, collectSkillDirs, projectSkillDirs, projectPluginDirs, projectRootOf, projectCodexDirs, readText, settingsOnlyPlugins } from './collect.mjs'
+import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, repoRoots, findProject, projectTest, parseFrontmatter, collectSkillDirs, projectSkillDirs, projectPluginDirs, projectRootOf, projectCodexDirs, readText, settingsOnlyPlugins } from './collect.mjs'
 import { isBlockedCredentialFile } from './redact.mjs'
 import { readMcp, codexProjects, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
@@ -109,29 +109,6 @@ const claudeDir = () => claudeConfigDir(HOME)
 const codexDir = () => codexHome(HOME)
 const piDir = () => piAgentDir(HOME)
 const skillDirs = (cwd = process.cwd()) => collectSkillDirs(cwd)
-
-// ---- frontmatter ----
-function parseFrontmatter(text) {
-  const { block, lines } = skillFrontmatter(text)
-  const fields = {}
-  for (let i = 0; i < lines.length; i++) {
-    const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(lines[i])
-    if (!kv) continue
-    let value = kv[2].trim()
-    if (/^[|>][+-]?$/.test(value)) {
-      const folded = value.startsWith('>')
-      const parts = []
-      while (i + 1 < lines.length && !/^[A-Za-z0-9_-]+:/.test(lines[i + 1]) && (/^\s/.test(lines[i + 1]) || lines[i + 1] === '')) {
-        parts.push(lines[++i].replace(/^\s+/, ''))
-      }
-      value = parts.join(folded ? ' ' : '\n').trim()
-    } else if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1)
-    }
-    fields[kv[1]] = value
-  }
-  return { fields, block }
-}
 
 // Measured size of a skill's per-turn catalog entry: name plus description.
 // Falls back to the frontmatter block (or first line) when fields are missing.
