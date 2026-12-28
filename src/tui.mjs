@@ -1051,7 +1051,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       if (!list.length) return words(TOP, x + 2, end - x - 2, find?.q.trim() ? T.LABEL.noMatch(plain(find.q)) : find ? '' : T.LABEL.empty, 'muted')
       const h = info.density = all.length * 3 <= room ? 3 : all.length * 2 <= room ? 2 : 1 // from the whole list, so that no row changes its height during a search
       const airy = h === 2 || h === 1 && list.length + count(list, (r, i) => i && r.head) <= room // a blank before each heading: in a list of single lines only when all of it still fits
-      const heights = list.map((r, i) => r.head ? h === 3 || airy && i ? 2 : 1 : r.id ? h : 1), tops = []
+      const heights = list.map((r, i) => r.head ? h === 3 || airy && i ? 2 : 1 : r.id ? h : h === 3 && !list[i + 1]?.say ? 2 : 1), tops = [] // among items of 3 rows a line of words, such as "None", has a blank below it too
       const total = heights.reduce((sum, n) => { tops.push(sum); return sum + n }, 0), at = Math.max(0, list.indexOf(v.row)), key = listKey()
       const first = at && list[at - 1].head ? tops[at - 1] : tops[at], last = tops[at] + h + (at < list.length - 1 && total > room ? 1 : 0)
       let start = Math.min(scrolls.get(key) || 0, first)
