@@ -202,7 +202,11 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
   if (wanted.includes('orphan-hook')) {
     // Only classify scripts when every existing reference source is readable.
     const config = existsLstat(configFile) ? read(configFile)?.text : ''
-    const sources = [path.join(codexDir, 'hooks.json'), settingsFile].filter(existsLstat).map(file => readJson(file))
+    const sources = [
+      path.join(codexDir, 'hooks.json'),
+      settingsFile,
+      path.join(homeDir, '.claude', 'settings.local.json'),
+    ].filter(existsLstat).map(file => readJson(file))
     const references = [config, ...sources.map(source => source?.text)]
     const pending = sources.map(source => source?.doc)
     while (pending.length) {
