@@ -12,7 +12,7 @@ import { redactInline } from './redact.mjs'
 import { readOverview } from './capabilities.mjs'
 import { readMcp, fileReader, jsonReader, codexProjects, parseTomlSections, tomlBool } from './mcp.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
-import { claudeState, dirsBetween, skillPlaces, skillStates } from './skill-state.mjs'
+import { claudeState, dirsBetween, skillPlaces, skillStates, within } from './skill-state.mjs'
 import { codexList } from './codex-app.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -398,14 +398,29 @@ function applyStates(state) {
   }
 }
 
+/**
+ * Tells whether Codex can have loaded a skill from where it is. A list of names cannot: copies elsewhere share them. The skill is in a folder of Codex, or its
+ * SKILL.md really is one that Codex lists as on or, until Codex has answered, one that lies in a folder of Codex and is not turned off in its settings.
+ */
+function codexReads({ skillFacts: { codex } }) {
+  const roots = [home('.agents/skills'), path.join(codexDir(), 'skills'), '/etc/codex/skills'].map(realOf)
+  return s => {
+    if (s.linked.codex) return true
+    const md = realOf(fromTilde(s.skillFile)), listed = codex?.answer?.skills
+    if (listed) return !!listed.get(md)?.enabled && listed.get(md).scope !== 'repo' // what only this project links says nothing about other places
+    return roots.some(root => within(md, root)) && !codex?.isOff(path.dirname(md))
+  }
+}
+
 function applyCodex(state, answer, checkedAt) {
   state.codexNative = { answer, checkedAt }
   // The answer can be older than the settings. A name stays while any skill that has it is on.
-  const own = name => String(name).split(':').pop(), on = new Set(state.skills.filter(s => !s.disabledIn.codex).map(s => s.name)), off = new Set(state.skills.filter(s => s.disabledIn.codex).map(s => s.name))
+  const own = name => String(name).split(':').pop(), read = new Set(state.skills.filter(codexReads(state)))
+  const on = new Set([...read].filter(s => !s.disabledIn.codex).map(s => s.name)), off = new Set(state.skills.filter(s => s.disabledIn.codex).map(s => s.name))
   const names = answer.filter(n => on.has(own(n)) || !off.has(own(n)))
   const loaded = new Set(names.map(own))
   const codex = state.agents.find(a => a.id === 'codex')
-  for (const s of state.skills) s.loaded.codex = s.scope === 'repo' ? null : loaded.has(s.name) && !s.disabledIn.codex && !refused(s)
+  for (const s of state.skills) s.loaded.codex = s.scope === 'repo' ? null : read.has(s) && loaded.has(s.name) && !s.disabledIn.codex && !refused(s)
   Object.assign(codex, { checked: true, skills: names, total: names.length, manualLoaded: state.skills.filter(s => s.mode === 'user' && s.loaded.codex).length })
   state.codexCheckedAt = checkedAt || null
 }
