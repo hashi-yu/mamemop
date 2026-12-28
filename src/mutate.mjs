@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { codexProjects } from './mcp.mjs'
+import { codexProjects, fileReader, jsonReader } from './mcp.mjs'
 import { isBlockedCredentialFile, redactInline, safeReadPreview } from './redact.mjs'
 import { applyChanges, inspectUndo, readRecords, refusalOf, isToml, stateOf, tomlSections, undoRecord, UNREADABLE_TOML } from './changes.mjs'
 
@@ -143,10 +143,13 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
   const rows = []
   const add = makeActionFactory('clean', rows)
 
+  const read = fileReader()
+  const codexDir = path.join(homeDir, '.codex')
+  const configFile = path.join(codexDir, 'config.toml')
   if (wanted.includes('dead-project')) {
-    const configFile = path.join(homeDir, '.codex', 'config.toml')
-    if (fs.existsSync(configFile)) {
-      const text = fs.readFileSync(configFile, 'utf8')
+    const config = read(configFile)
+    if (config) {
+      const { text } = config
       const readable = isToml(text), toml = readable ? tomlSections(text) : { sections: [] }
       // Without knowing for sure what is a table, nothing is taken out. It only says that there may be something.
       if (!readable && codexProjects(text).some(p => !fs.existsSync(p))) add('dead-project', { target: '~/.codex/config.toml', summary: 'dead Codex project entries cannot be removed', detail: `~/.codex/config.toml ${UNREADABLE_TOML}`, sizeBytes: null, reversible: false, blocked: UNREADABLE_TOML, _op: null })
@@ -195,10 +198,9 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
   }
 
   if (wanted.includes('orphan-hook')) {
-    const codexDir = path.join(homeDir, '.codex')
-    const hooksFile = path.join(codexDir, 'hooks.json')
-    let settingsText = '' // config.toml can call a script too, e.g. through notify
-    for (const f of [hooksFile, path.join(codexDir, 'config.toml')]) try { settingsText += fs.readFileSync(f, 'utf8') } catch {}
+    // Both files can reference scripts. An unreadable file cannot prove a hook is unused.
+    const sources = [path.join(codexDir, 'hooks.json'), configFile].filter(existsLstat).map(read)
+    const settingsText = sources.map(source => source?.text).join('')
     let installedApps = []
     try { installedApps = fs.readdirSync(appsDir) } catch {}
     const appInstalled = app => {
@@ -206,7 +208,7 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
       return installedApps.some(entry => entry.toLowerCase().replace(/\s+/g, '').includes(norm))
     }
     let names = []
-    try { names = fs.readdirSync(codexDir).sort() } catch {}
+    if (sources.every(Boolean)) try { names = fs.readdirSync(codexDir).sort() } catch {}
     for (const name of names) {
       if (!name.endsWith('.sh')) continue
       const p = path.join(codexDir, name)
@@ -229,7 +231,7 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
 
   if (wanted.includes('disabled-plugin')) {
     const settingsFile = path.join(homeDir, '.claude', 'settings.json')
-    const settings = readJsonOrNull(settingsFile)
+    const settings = jsonReader(read)(settingsFile)?.doc
     const plugins = settings && settings.enabledPlugins && typeof settings.enabledPlugins === 'object' ? settings.enabledPlugins : null
     if (plugins) {
       for (const [name, value] of Object.entries(plugins)) {
