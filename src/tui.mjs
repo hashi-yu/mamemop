@@ -1013,7 +1013,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       if (split) itemList(itemX, room)
       const r = current(), x = detailX + PAD, w = cols - detailX - PAD * 2
       if (r) detail(r, x, w)
-      else if (query()) { const found = elsewhere(); (found.length ? found : [T.LABEL.hiddenNeverFound]).forEach((t, i) => words(TOP + i, x, w, t, 'muted')) }
+      else if (query()) elsewhere().forEach((t, i) => words(TOP + i, x, w, t, 'muted')) // that hidden values are never searched, the bean says
       else words(TOP, x, w, find ? T.LABEL.typeToSearch : here() ? T.SCOPE.emptyHere : T.SCOPE.emptyMac, 'muted')
       lastPage = focus ? Math.max(1, Math.floor(room / Math.max(1, info.density)) - 1) : 10
       const F = here() ? 'mac' : state.project.inRepo ? 'project' : 'folder'
