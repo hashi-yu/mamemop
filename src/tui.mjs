@@ -688,7 +688,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   function toggleOf(path, who = tab === 'all' ? 'both' : tab, gone = false) {
     const k = scoped().skills.find(k => k.path === path), places = placesOf(k, who), agents = [...new Set(places.map(p => p.agent))]
     const names = agents.map(a => places.filter(p => p.agent === a).map(p => p.folder)), shared = [k.name, ...names.flat()].find(n => names.length && names.every(l => l.includes(n)))
-    return { action: gone ? 'delete' : agents.some(t => isOn(k, t)) || !agents.length && toolsOf(who).some(t => isOn(k, t)) ? 'off' : 'on', scope: here() ? 'repo' : 'user', who, folder: shared ?? names.flat()[0] ?? k.name }
+    return { action: gone ? 'delete' : agents.some(t => isOn(k, t)) || !agents.length && toolsOf(who).some(t => isOn(k, t)) ? 'off' : 'on', scope: here() ? 'repo' : 'user', who, folder: shared ?? names.flat()[0] ?? k.name, real: fromTilde(k.path) }
   }
   function previewToggle(toggle, note = '') {
     const request = toggleOf(toggle.path, toggle.who, toggle.gone), c = change = { phase: 'preview', toggle, request, plan: null, note, scroll: 0, seen: false }

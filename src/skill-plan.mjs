@@ -15,7 +15,7 @@ import { isBlockedCredentialFile, safeReadPreview } from './redact.mjs'
 import { claudeLayers, claudeState, claudeStateIf, dirsBetween, hasRelativeSkillRule, isOwnRoot, readOverrides, skillPlaces, usersOf, within } from './skill-state.mjs'
 
 /**
- * @typedef {{ action: 'on'|'off'|'delete', scope: 'user'|'repo', who: 'both'|'claude-code'|'codex', folder: string }} Request   folder: the name on disk, letter by letter
+ * @typedef {{ action: 'on'|'off'|'delete', scope: 'user'|'repo', who: 'both'|'claude-code'|'codex', folder: string, real?: string }} Request   folder: the name on disk, letter by letter. real: where the skill that was chosen really is, when others can have its name
  * @typedef {{ ok: true, label: string, changes: object[], notes: { kind: string }[], seen: any, codex: object|null }} Plan   changes: for applyChanges. codex: pass it on as `known`
  * @typedef {{ ok: false, why: string, file: string|null, elsewhere?: boolean, turnOff?: boolean, breaks?: string[] }} Refused   elsewhere: the skill is there, but in the other scope. turnOff: turning it off is the way. breaks: places that need what was to be deleted
  */
@@ -29,11 +29,14 @@ const listOf = dir => { try { return fs.readdirSync(dir) } catch { return [] } }
 const unique = list => [...new Set(list)]
 class Refusal extends Error { constructor(file, why, more) { super(why); this.answer = { ok: false, why, file, ...more } } }
 
-function contextOf({ action, scope, folder }, { home = os.homedir(), cwd = process.cwd(), known = null }) {
+function contextOf({ action, scope, folder, who, real }, { home = os.homedir(), cwd = process.cwd(), known = null }) {
   const at = path.resolve(cwd), project = findProject(at), where = { home, cwd: at, project }, places = skillPlaces(where)
   const show = p => p === home ? '~' : p.startsWith(home + path.sep) ? '~' + p.slice(home.length) : p
   const refuse = (file, why, more) => { throw new Refusal(file, `${show(file)} ${why}`, more) }
-  return { action, scope, folder, known, home, cwd: at, project, where, places, show, refuse, of: agent => places.filter(p => p.agent === agent && p.scope === scope && p.folder === folder) }
+  // Where the chosen skill is, for these tools if they have it: a place in the other scope when it has none in this one, and then a skill of the same name here is not the one that was meant.
+  const own = real ? places.filter(p => p.real === realOf(real)) : [], theirs = own.filter(p => who === 'both' || p.agent === who), chosen = theirs.length ? theirs : own
+  const astray = chosen.some(p => p.scope === scope) ? null : chosen[0] ?? null
+  return { action, scope, folder, known, astray, home, cwd: at, project, where, places, show, refuse, of: agent => places.filter(p => p.agent === agent && p.scope === scope && p.folder === folder) }
 }
 
 /** The undo copy of a file holds every private value that is in it. */
@@ -269,11 +272,11 @@ function planDelete(c, agents) {
 const hasCodex = home => !!codexCommand() || isThere(path.join(codexHome(home), 'config.toml'))
 /** Does this plan need an answer from Codex? Then it takes a while, and planLater() is the one to call from a screen. */
 export function asksCodex(request, where = {}) {
-  if (request.action === 'delete') {
-    if (request.who === 'claude-code' || !codexCommand()) return false
-    try { return rulesFor(contextOf(request, where)).blocks.length > 0 } catch (err) { if (err instanceof Refusal) return false; throw err }
-  }
-  return request.who !== 'claude-code' && !!codexCommand() && contextOf(request, where).of('codex').length > 0
+  if (request.who === 'claude-code' || !codexCommand()) return false
+  const c = contextOf(request, where)
+  if (c.astray) return false
+  if (request.action !== 'delete') return c.of('codex').length > 0
+  try { return rulesFor(c).blocks.length > 0 } catch (err) { if (err instanceof Refusal) return false; throw err }
 }
 
 /** The plan for one skill folder, or why there is none. Only reads. @returns {Plan | Refused} */
@@ -284,9 +287,11 @@ export function planSkill(request, where = {}) {
     const asked = request.who === 'both' ? Object.keys(NAMES) : [request.who], codexIsHere = hasCodex(c.home)
     if (request.who === 'codex' && !codexIsHere && action !== 'delete') throw new Refusal(null, 'Codex is not set up on this Mac')
     const agents = asked.filter(agent => agent !== 'codex' || codexIsHere || action === 'delete'), found = agents.filter(agent => c.of(agent).length)
+    const inOtherScope = p => refuse(p.entry, scope === 'user' ? 'belongs to this project, not to all projects' : 'is there for all projects, and not a skill of this one', { elsewhere: true })
+    if (found.length && c.astray) inOtherScope(c.astray)
     if (!found.length) {
       const near = c.places.filter(p => agents.includes(p.agent)), other = near.find(p => p.folder === folder), spelled = near.find(p => p.scope === scope && p.folder.toLowerCase() === folder.toLowerCase())
-      if (other) refuse(other.entry, scope === 'user' ? 'belongs to this project, not to all projects' : 'is there for all projects, and not a skill of this one', { elsewhere: true })
+      if (other) inOtherScope(other)
       if (spelled) refuse(spelled.entry, `is spelled differently from "${folder}", and the spelling counts`)
       throw new Refusal(null, `${agents.map(a => NAMES[a]).join(' and ')} ${agents.length > 1 ? 'have' : 'has'} no skill folder with the name "${folder}" here`)
     }
