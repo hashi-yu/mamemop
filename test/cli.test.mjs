@@ -128,12 +128,12 @@ for (const args of [['skills', '--json'], ['status', '--json'], ['json']]) {
 
 // ---- clean, fix and backup --restore on a disposable HOME ----
 const CONFIG = 'model = "x"\n\n[projects."/no/such/one"]\ntrust_level = "trusted"\n\n[projects."/no/such/two"]\ntrust_level = "trusted"\n'
-function lab(t) {
+function lab(t, timeout) {
   const home = fs.realpathSync(fs.mkdtempSync(`${os.tmpdir()}/mamemop-cli-`)), at = (...p) => path.join(home, ...p), config = at('.codex/config.toml')
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))
   for (const dir of ['.codex', '.claude', 'tmp']) fs.mkdirSync(at(dir))
   fs.writeFileSync(config, CONFIG)
-  const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: home, env: { HOME: home, TMPDIR: at('tmp'), PATH: '/usr/bin:/bin', NO_COLOR: '1' }, encoding: 'utf8' })
+  const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: home, timeout, env: { HOME: home, TMPDIR: at('tmp'), PATH: '/usr/bin:/bin', NO_COLOR: '1' }, encoding: 'utf8' })
   const json = (...args) => { const r = cli(...args, '--json'); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout) }
   const read = () => fs.readFileSync(config, 'utf8'), backups = () => { try { return fs.readdirSync(at('.mamemop-backups')) } catch { return [] } }
   const tree = () => fs.readdirSync(home, { recursive: true }).filter(f => !f.startsWith('tmp')).sort().map(f => { const s = fs.lstatSync(at(f)); return `${f} ${s.mode} ${s.isFile() ? s.mtimeMs : ''} ${s.isFile() ? fs.readFileSync(at(f), 'utf8') : ''}` })
@@ -141,6 +141,27 @@ function lab(t) {
   return { home, at, config, cli, json, read, backups, tree, interrupt }
 }
 const clean = ['clean', '--kind', 'dead-project', '--apply']
+
+for (const rel of ['.codex/config.toml', '.codex/hooks.json', '.claude/settings.json']) {
+  for (const mode of ['FIFO', 'unreadable']) test(`clean skips ${mode} ${rel} in dry-run and apply`, t => {
+    const l = lab(t, 5000), file = l.at(rel)
+    fs.unlinkSync(l.config)
+    if (rel.startsWith('.codex/')) fs.writeFileSync(l.at('.codex/notify.sh'), 'echo hello')
+    if (mode === 'FIFO') {
+      assert.equal(spawnSync('mkfifo', [file]).status, 0)
+    } else {
+      const text = rel === '.codex/config.toml' ? 'notify = ["notify.sh"]\n' + CONFIG
+        : rel === '.codex/hooks.json' ? '{"command":"notify.sh"}' : '{"enabledPlugins":{"example":false}}'
+      fs.writeFileSync(file, text)
+      fs.chmodSync(file, 0)
+      try { fs.accessSync(file, fs.constants.R_OK); return t.skip('process can read mode 000') } catch {}
+    }
+    assert.deepEqual(l.json('clean'), [])
+    assert.deepEqual(l.json('clean', '--apply').results, [])
+    assert.equal(fs.lstatSync(file).isFIFO(), mode === 'FIFO')
+    if (rel.startsWith('.codex/')) assert.ok(fs.existsSync(l.at('.codex/notify.sh')))
+  })
+}
 
 test('backup --restore undoes the change and keeps what was edited since; the preview writes nothing, and the used backup goes', t => {
   const l = lab(t), { backupId: id } = l.json(...clean)
