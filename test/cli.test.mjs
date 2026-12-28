@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { planClean } from '../src/mutate.mjs'
 
 const CLI = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
 const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -231,7 +232,31 @@ for (const rel of ['.codex/config.toml', '.codex/hooks.json', '.claude/settings.
   })
 }
 
-for (const rel of ['.codex/hooks.json', '.claude/settings.json']) {
+const localSettings = path.join('.claude', 'settings.local.json')
+for (const mode of ['FIFO', 'unreadable', 'directory', 'credential symlink']) {
+  test(`clean preserves hooks with ${mode} settings.local.json`, t => {
+    const l = lab(t, 5000), file = l.at(localSettings), script = l.at('.codex/notify.sh')
+    fs.writeFileSync(script, 'echo hello')
+    if (mode === 'FIFO') {
+      assert.equal(spawnSync('mkfifo', [file]).status, 0)
+    } else if (mode === 'unreadable') {
+      fs.writeFileSync(file, '{}', { mode: 0 })
+      try { fs.accessSync(file, fs.constants.R_OK); return t.skip('process can read mode 000') } catch {}
+    } else if (mode === 'directory') {
+      fs.mkdirSync(file)
+    } else {
+      const target = l.at('.codex/auth.json')
+      fs.writeFileSync(target, '{}')
+      fs.symlinkSync(target, file)
+    }
+    const args = ['clean', '--kind', 'orphan-hook']
+    assert.deepEqual(l.json(...args), [])
+    assert.deepEqual(l.json(...args, '--apply').results, [])
+    assert.equal(fs.readFileSync(script, 'utf8'), 'echo hello')
+  })
+}
+
+for (const rel of ['.codex/hooks.json', path.join('.claude', 'settings.json'), localSettings]) {
   test('clean keeps scripts but still removes dead projects with malformed ' + rel, t => {
     const l = lab(t), script = l.at('.codex/notify.sh')
     fs.writeFileSync(script, 'echo hello')
@@ -248,6 +273,8 @@ for (const rel of ['.codex/hooks.json', '.claude/settings.json']) {
     fs.writeFileSync(orphan, 'echo old')
     fs.writeFileSync(l.at(rel), '{"hooks":{"Stop":[{"hooks":[{"command":"sh ~\\/.codex\\/notif\\u0079.sh"}]}]}}')
     const args = ['clean', '--kind', 'orphan-hook']
+    const { rows } = planClean({ homeDir: l.home, kinds: ['orphan-hook'] })
+    assert.deepEqual(rows.map(row => row.target), ['~/.codex/old.sh'])
     assert.deepEqual(l.json(...args).map(row => row.target), ['~/.codex/old.sh'])
     const { backupId } = l.json(...args, '--apply')
     assert.ok(fs.existsSync(active))
