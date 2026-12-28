@@ -1319,3 +1319,101 @@ for (const [name, key] of [
     assert.equal(fs.readFileSync(file, 'utf8'), config)
   })
 }
+
+// ---- Antigravity hooks: named, in the global file, the project file and the plugins that are on ----
+const GLOBAL_HOOKS = '.gemini/config/hooks.json', PROJECT_HOOKS = 'projects/app/.agents/hooks.json', PLUGIN_HOOKS = '.gemini/config/plugins/on/hooks.json'
+const stopHook = command => ({ own: { Stop: [{ command }] } })
+function mamemop(fx, ...args) {
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd: fx.repo, env: { HOME: fx.home, TMPDIR: fx.tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1' }, encoding: 'utf8', timeout: 15000 })
+  assert.ifError(r.error)
+  return r.stdout
+}
+
+test('Antigravity hooks show in the CLI and the TUI loader, with secrets hidden', t => {
+  const fx = configFixture(t, 'antigravity'), token = `sk-ant-${'Zq81LmX0vTt5Rb7N'.repeat(2)}`
+  fx.write(GLOBAL_HOOKS, {
+    lint: { PostToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: `sh ~/lint.sh --token ${token}` }] }] },
+    start: { enabled: true, SessionStart: [{ command: 'sh start.sh' }] },
+    gate: { enabled: false, PreToolUse: [{ matcher: '*', hooks: [{ command: 'sh off-gate.sh' }] }] },
+    odd: { Stop: [null, 7, {}, { command: 7 }, { hooks: 'x' }], PreInvocation: 'x' }, list: [], text: 'x',
+  })
+  fx.write(PROJECT_HOOKS, stopHook('/Applications/GoneTestApp.app/project-stop.sh'))
+  fx.write('.gemini/config/config.json', { plugins: { on: { enabled: true }, off: { enabled: false } } })
+  const plugin = (dir, manifest, hooks = stopHook(`sh ${path.basename(dir)}-plugin.sh`), at = 'plugin.json') => { if (manifest) fx.write(`${dir}/${at}`, manifest); fx.write(`${dir}/hooks.json`, hooks) }
+  const all = '.gemini/config/plugins'
+  plugin(`${all}/on`, { name: 'other-name', disabled: true }) // the user's choice wins over the plugin's own
+  plugin(`${all}/off`, { name: 'on' })
+  plugin(`${all}/unset`, { name: 'unset' })
+  plugin(`${all}/ships-off`, { name: 'ships-off', disabled: true })
+  plugin(`${all}/hidden-off`, { disabled: true }, undefined, '.antigravity-plugin/plugin.json')
+  fx.write(`${all}/hidden-off/plugin.json`, {}) // the one in the subfolder counts
+  plugin(`${all}/not-a-plugin`, null)
+  plugin('projects/app/.agents/plugins/portable', { name: 'portable' }, { $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json', hooks: { UserPromptSubmit: [{ command: 'node', args: ['check.mjs', '--token', token] }] } })
+
+  const out = fx.run(), rows = out.hooks.rows.filter(h => h.agent === 'antigravity')
+  assert.deepEqual(rows.map(h => [h.file, h.what.split(' --token')[0], h.by]), [
+    [`~/${GLOBAL_HOOKS}`, 'PostToolUse: sh ~/lint.sh', null],
+    [`~/${GLOBAL_HOOKS}`, 'SessionStart: sh start.sh', null],
+    [`~/${PLUGIN_HOOKS}`, 'Stop: sh on-plugin.sh', null],
+    [`~/${all}/unset/hooks.json`, 'Stop: sh unset-plugin.sh', null],
+    [`~/${PROJECT_HOOKS}`, 'Stop: /Applications/GoneTestApp.app/project-stop.sh', 'GoneTestApp'],
+    ['~/projects/app/.agents/plugins/portable/hooks.json', 'UserPromptSubmit: node check.mjs', null],
+  ])
+  assert.deepEqual(out.phase1.hooks.filter(h => h.agent === 'antigravity').map(h => [h.scope, h.event, h.script]), [
+    ['global', 'PostToolUse', 'lint.sh'], ['global', 'SessionStart', 'start.sh'], ['global', 'Stop', 'on-plugin.sh'], ['global', 'Stop', 'unset-plugin.sh'],
+    ['repo', 'Stop', 'project-stop.sh'], ['repo', 'UserPromptSubmit', 'check.mjs'],
+  ])
+  assert.deepEqual(out.phase1.overview.antigravity.caps.hooks.items, []) // listed once, as hooks
+
+  // The same command in another tool's file reads the same.
+  fx.write('.codex/hooks.json', { hooks: { PostToolUse: [{ hooks: [{ command: `sh ~/lint.sh --token ${token}` }] }] } })
+  const json = mamemop(fx, 'hooks', '--json'), listed = JSON.parse(json), text = mamemop(fx, 'hooks', '--agent', 'ag'), status = mamemop(fx, 'status', '--json'), audit = mamemop(fx, 'audit', '--json')
+  const what = agent => listed.find(h => h.agent === agent && h.what.startsWith('PostToolUse')).what
+  assert.equal(what('antigravity'), what('codex'))
+  assert.match(what('antigravity'), /REDACTED/)
+  assert.deepEqual(listed.filter(h => h.agent === 'antigravity'), rows)
+  for (const h of rows) assert.ok(text.includes(h.what.split(' --token')[0]), h.what)
+  assert.match(status, /\b1 orphan hooks?\b/)
+  assert.match(audit, /GoneTestApp left 1 hook in antigravity/)
+  for (const said of [JSON.stringify(out), json, text, status, audit]) for (let i = 0; i + 8 <= 32; i++) assert.ok(!said.includes(token.slice(7 + i, 15 + i)))
+})
+
+for (const kind of ['malformed', 'unreadable', 'FIFO', 'link to a FIFO', 'link to a credential file', 'folder']) {
+  test(`Antigravity hooks: a ${kind} hooks.json is passed over in every place`, t => {
+    const fx = configFixture(t, 'antigravity-bad'), places = [GLOBAL_HOOKS, PROJECT_HOOKS, PLUGIN_HOOKS], secret = 'HOOK_SAFE_SENTINEL_4242'
+    fx.write('.gemini/config/plugins/on/plugin.json', { name: 'on' })
+    fx.write('.gemini/config/plugins/other/plugin.json', { name: 'other' })
+    fx.write('.gemini/config/plugins/other/hooks.json', stopHook('sh still-here.sh'))
+    fx.write('.gemini/config/plugins/off/plugin.json', { disabled: true })
+    fx.write('.gemini/config/plugins/off/hooks.json', '{')
+    if (kind === 'unreadable' && process.getuid?.() === 0) return t.skip('root can read mode 000')
+    for (const rel of places) {
+      const file = path.join(fx.home, rel), pipe = kind === 'FIFO' ? file : `${file}.pipe`
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      if (kind === 'malformed') fx.write(rel, `{"own":{"Stop":[{"command":"${secret}"`)
+      else if (kind === 'unreadable') fx.write(rel, stopHook(secret), 0o000)
+      else if (kind === 'folder') fs.mkdirSync(file)
+      else if (kind.includes('credential')) fs.symlinkSync(fx.write(path.join(path.dirname(file), 'auth.json'), stopHook(secret)), file)
+      else {
+        if (spawnSync('mkfifo', [pipe]).status !== 0) return t.skip('mkfifo unavailable')
+        if (pipe !== file) fs.symlinkSync(pipe, file)
+      }
+    }
+    const out = fx.run(), audit = JSON.parse(mamemop(fx, 'audit', '--json')), hooks = JSON.parse(mamemop(fx, 'hooks', '--json'))
+    assert.deepEqual(hooks.map(h => h.what), ['Stop: sh still-here.sh'])
+    assert.deepEqual(out.phase1.hooks.map(h => h.script), ['still-here.sh'])
+    // As for the other tools: a file that is there and does not parse is reported, and what is no file is not.
+    const told = ['malformed', 'unreadable'].includes(kind) ? places.map(rel => `~/${rel}`).sort() : []
+    assert.deepEqual((audit.rows || audit).filter(r => r.category === 'config').map(r => r.target).sort(), told)
+    assert.ok(!JSON.stringify([out, audit, hooks]).includes(secret))
+  })
+}
+
+test('Antigravity hooks: a project file that is a link to the global one is listed once', t => {
+  const fx = configFixture(t, 'antigravity-link')
+  fs.mkdirSync(path.join(fx.repo, '.agents'))
+  fs.symlinkSync(fx.write(GLOBAL_HOOKS, stopHook('sh one.sh')), path.join(fx.home, PROJECT_HOOKS))
+  const out = fx.run()
+  assert.deepEqual(out.hooks.rows.map(h => h.file), [`~/${GLOBAL_HOOKS}`])
+  assert.deepEqual(out.phase1.hooks.map(h => h.scope), ['global'])
+})

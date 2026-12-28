@@ -11,8 +11,9 @@ export const isMarkdown = file => /\.(?:md|markdown)$/i.test(file)
 export function findScript({ lines }, event, script) {
   let doc
   try { doc = JSON.parse(lines.join('\n')) } catch { return null }
-  const groups = (doc.hooks || doc)[event], found = new Set()
-  for (const g of Array.isArray(groups) ? groups : []) for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
+  // Antigravity puts the events of each hook below its name, and some events hold the commands directly.
+  const groups = [doc.hooks || doc, ...Object.values(doc)].flatMap(events => Array.isArray(events?.[event]) ? events[event] : []), found = new Set()
+  for (const g of groups) for (const h of Array.isArray(g?.hooks) ? g.hooks : [g]) {
     for (const [, a, b, c] of (typeof h?.command === 'string' ? h.command : '').matchAll(/"([^"]+)"|'([^']+)'|([^\s"']+)/g)) {
       const word = a ?? b ?? c
       if (/^(?:[/~]|\$)/.test(word) && word.endsWith('/' + script) && !word.includes(REDACTED)) found.add(word)

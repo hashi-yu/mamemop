@@ -301,10 +301,11 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     })
   }
   const goneApp = app => state.apps.find(a => a.app === app)?.state === 'missing'
+  const hooksPart = h => h.agent === 'antigravity' ? '' : '#hooks' // its hooks.json holds nothing else, and has no such key
   function hookRow(h, tab) {
     const F = T.FACT, gone = goneApp(h.by), moment = T.hookMoment(h.event, h.unused), script = h.event === 'script' ? h.file : scriptOf(h), file = script && script !== h.file && readable(script) ? script : h.file
     return row('hook:' + h.id, h.script, join(h.unused ? T.TAG.notUsed : moment || T.HOOK_KIND[h.event] || h.event, !here() && h.scope === 'repo' && projectName()), { ...(gone ? { mark: 'attention', note: T.TAG.leftover } : {}), state: h.unused ? 'off' : 'on', dim: !!h.unused, tool: agentName(h.agent), fix: 'hook:' + h.id, find: `${h.by || ''} ${h.file} ${h.event} ${moment}`,
-      read: readable(file) ? `file:${file}${file === h.file && h.event !== 'script' ? '#hooks' : ''}` : undefined,
+      read: readable(file) ? `file:${file}${file === h.file && h.event !== 'script' ? hooksPart(h) : ''}` : undefined,
       todo: () => gone && !fixFor('hook:' + h.id) ? T.FINDINGS.hook.todo() : null,
       view: () => [...ownBadges(tab, [{ tool: h.agent }]), ...(gone ? [leftoverAlert(h.by, [h])] : []),
         { facts: [...statusFact(h.unused ? 'off' : 'on'), ...(h.event === 'script' ? [[F.runs, moment]] : [[F.event, h.event]]), ...(script ? [[F.script, script]] : []), ...(h.by ? [[F.addedBy, h.by]] : []), ...scopeFact(h.scope === 'repo'), ...(script === h.file ? [] : [[F.writtenIn, h.file]])] }] })
@@ -809,7 +810,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   })
   /** The file a hook runs, from the redacted text of the settings that start it. null when they do not name one. */
   const scriptOf = h => once(`script ${h.id}`, () => {
-    const found = findScript(preview(`file:${h.file}#hooks`, Infinity), h.event, h.script)
+    const found = findScript(preview(`file:${h.file}${hooksPart(h)}`, Infinity), h.event, h.script)
     return found && tilde(found.replace(/^\$(?:\{HOME\}|HOME)(?=\/)/, '~').replace(/^\$(?:\{CLAUDE_PROJECT_DIR\}|CLAUDE_PROJECT_DIR)(?=\/)/, () => state.project.path))
   })
 

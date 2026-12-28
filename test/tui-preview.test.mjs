@@ -26,4 +26,8 @@ test('the script of a hook is looked up in redacted settings, and never guessed'
   assert.equal(findScript(hook('~/a/x.sh', '~/a/x.sh'), 'Stop', 'x.sh'), '~/a/x.sh')
   for (const [commands, event] of [[['~/a/x.sh', '~/b/x.sh'], 'Stop'], [['x.sh'], 'Stop'], [['~/a/x.sh'], 'SessionStart'], [['~/a/not-x.sh'], 'Stop']]) assert.equal(findScript(hook(...commands), event, 'x.sh'), null, commands.join())
   assert.equal(findScript({ lines: ['not json'] }, 'Stop', 'x.sh'), null)
+  const named = gate(write('hooks.json', JSON.stringify({ lint: { PostToolUse: [{ matcher: '*', hooks: [{ command: '~/a/x.sh' }] }] }, end: { enabled: true, Stop: [{ command: `~/b/y.sh --token ${secret('c')}` }] } })))
+  assert.equal(findScript(named, 'PostToolUse', 'x.sh'), '~/a/x.sh')
+  assert.equal(findScript(named, 'Stop', 'y.sh'), '~/b/y.sh')
+  assert.equal(findScript(named, 'Stop', 'x.sh'), null)
 }))

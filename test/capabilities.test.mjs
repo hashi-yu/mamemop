@@ -112,7 +112,7 @@ test('what is set up is found in folders, subfolders and settings files', t => {
   }).read()
   assert.deepEqual(['rules', 'agents', 'prompts', 'styles', 'themes'].map(cap => labels(o['claude-code'], cap)), [['a.md', 'web/b.md'], ['c.md'], ['d.md'], ['e.md'], ['f.json']])
   assert.deepEqual(['agents', 'hooks', 'prompts'].map(cap => labels(o.codex, cap)), [['a.toml', 'b'], ['Stop'], ['c.md']])
-  assert.deepEqual(['agents', 'plugins', 'rules', 'hooks', 'prompts'].map(cap => labels(o.antigravity, cap)), [['a', 'b.md'], ['p'], ['r.md'], ['lint'], ['w.md']])
+  assert.deepEqual(['agents', 'plugins', 'rules', 'hooks', 'prompts'].map(cap => labels(o.antigravity, cap)), [['a', 'b.md'], ['p'], ['r.md'], [], ['w.md']])
   assert.deepEqual(['instructions', 'prompts', 'plugins'].map(cap => labels(o.pi, cap)), [['SYSTEM.md'], ['p.md', './more'], ['npm:a']])
   assert.deepEqual(['agents', 'prompts', 'plugins'].map(cap => labels(o.opencode, cap)), [['team/a.md', 'b'], ['c'], ['y']])
   assert.deepEqual(o.opencode.caps.instructions.items.map(i => [i.path, i.shared]), [['~/.claude/CLAUDE.md', true]])

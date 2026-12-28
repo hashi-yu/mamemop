@@ -371,6 +371,8 @@ export const HOOK_MOMENT = {
   PostToolUseFailure: 'after an action fails',
   PostToolBatch: 'after a group of actions',
   PermissionRequest: 'when the AI asks permission',
+  PreInvocation: 'before the AI starts to think',
+  PostInvocation: 'after the AI has answered',
   Stop: 'when the AI finishes',
   StopFailure: 'when the AI stops on an error',
   SubagentStart: 'when a helper AI starts',

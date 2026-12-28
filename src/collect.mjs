@@ -11,6 +11,7 @@ import { isBlockedCredentialFile, redactInline } from './redact.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 import { claudeLayers, dirsBetween, hasRelativeSkillRule, skillPlaces, skillRoots, skillStates } from './skill-state.mjs'
 import { codexCommand, codexListSync } from './codex-app.mjs'
+import { antigravityHooks } from './antigravity.mjs'
 
 const HOME = os.homedir()
 const HOME_REAL = (() => { try { return fs.realpathSync(HOME) } catch { return HOME } })()
@@ -844,6 +845,7 @@ function hookRows(cwd = process.cwd()) {
     const file = path.join(codexDir, name)
     if (claimFile(file)) add('codex', file, name)
   }
+  for (const { file, event, command } of antigravityHooks({ home: HOME, root: projectRootOf(cwd) })) add('antigravity', file, `${event}: ${command}`)
   addDirEntries('pi', path.join(piAgentDir(HOME), 'extensions'))
   addDirEntries('opencode', home('.config/opencode/plugins'))
   for (const dir of projectPluginDirs(cwd)) addDirEntries(dir.agent, dir.path)

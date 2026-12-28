@@ -11,6 +11,7 @@ import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, re
 import { isBlockedCredentialFile } from './redact.mjs'
 import { readMcp, codexProjects, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
+import { antigravityHookFiles } from './antigravity.mjs'
 
 const HOME = os.homedir()
 const home = (...parts) => path.join(HOME, ...parts)
@@ -754,6 +755,7 @@ const jsonConfigFiles = (cwd = process.cwd()) => [
   path.join(claudeDir(), 'settings.local.json'),
   path.join(codexDir(), 'hooks.json'),
   ...projectCodexDirs(cwd).map(dir => path.join(dir.path, 'hooks.json')),
+  ...antigravityHookFiles({ home: HOME, root: projectRootOf(cwd) }).map(({ file }) => file),
   home('.agents/.skill-lock.json'),
   path.join(claudeDir(), 'plugins/installed_plugins.json'),
 ]

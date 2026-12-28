@@ -14,6 +14,7 @@ import { readMcp, fileReader, jsonReader, codexProjects, parseTomlSections, toml
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 import { claudeState, dirsBetween, skillPlaces, skillStates, within } from './skill-state.mjs'
 import { codexList } from './codex-app.mjs'
+import { antigravityHooks } from './antigravity.mjs'
 
 const execFileAsync = promisify(execFile)
 // Browsing must not touch a repository: no index refresh, no fsmonitor daemon.
@@ -241,6 +242,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     for (const g of listOf(groups)) for (const h of listOf(g.hooks)) addHook('codex', codexHooksFile, event, `${event}: ${textOf(h.command)}`)
   }
   for (const name of list(codex).filter(n => n.endsWith('.sh'))) addHook('codex', path.join(codex, name), 'script', name)
+  for (const { file, scope, event, command } of antigravityHooks({ home: HOME, root: project.root, json })) addHook('antigravity', file, event, `${event}: ${command}`, scope)
 
   withIds(hooks, h => `${h.agent}:${h.event}:${h.script}:${h.file}`)
   for (const h of hooks) h.unused = h.event === 'script' && !codexHooksText.includes(h.script) && !codexTomlText.includes(h.script)
