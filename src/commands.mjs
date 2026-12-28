@@ -101,7 +101,8 @@ const skills = {
     for (const [label, n] of count(rows, r => sourceLabel(r.source))) stat(label, n, bar(n / total))
     heading('USAGE', 'claude-code transcripts')
     if (usageKnown) {
-      stat('used', total - unused, `${bar((total - unused) / total)} ${Math.round((total - unused) / total * 100)}%`)
+      const used = total - unused
+      stat('used', used, total ? `${bar(used / total)} ${Math.round(used / total * 100)}%` : '')
       stat('not used', unused)
     } else usageUnknown()
     heading('ON AND OFF', 'what each agent does with the skills it has')
