@@ -155,6 +155,17 @@ for (const args of [['skills', '--json'], ['status', '--json'], ['json']]) {
   })
 }
 
+test('skills omits the usage bar when transcripts exist but no skills are installed', t => {
+  const { at, cli } = lab(t)
+  const project = at('.claude/projects/demo')
+  fs.mkdirSync(project, { recursive: true })
+  fs.writeFileSync(path.join(project, 'session.jsonl'), '{"type":"user","message":{"role":"user","content":"Hello"}}\n')
+  const { status, stdout, stderr } = cli('skills', '--no-color')
+  assert.equal(status, 0, stderr)
+  assert.doesNotMatch(stdout, /NaN/)
+  assert.match(stdout, /^ +used +0 *$/m)
+})
+
 // ---- clean, fix and backup --restore on a disposable HOME ----
 const CONFIG = 'model = "x"\n\n[projects."/no/such/one"]\ntrust_level = "trusted"\n\n[projects."/no/such/two"]\ntrust_level = "trusted"\n'
 function lab(t, timeout) {
