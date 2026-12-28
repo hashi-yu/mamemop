@@ -55,7 +55,7 @@ function lab(t, { codex = true } = {}) {
   const read = rel => { try { return fs.readFileSync(at(rel), 'utf8') } catch { return null } }
   const calls = () => (read('calls') ?? '').split('\n').filter(Boolean).length
   const tree = () => ['home', 'repo', 'wt'].filter(d => fs.existsSync(at(d))).flatMap(d => fs.readdirSync(at(d), { recursive: true }).sort().map(f => { const p = at(d, f), s = fs.lstatSync(p); return `${d}/${f} ${s.mode} ${s.isSymbolicLink() ? fs.readlinkSync(p) : s.isFile() ? fs.readFileSync(p, 'latin1') : ''}` }))
-  const plan = (action, folder = 'alpha', { who = 'both', scope = 'user', cwd = 'repo', ...more } = {}) => planSkill({ action, scope, who, folder }, { home, cwd: at(cwd), ...more })
+  const plan = (action, folder = 'alpha', { who = 'both', scope = 'user', cwd = 'repo', real, ...more } = {}) => planSkill({ action, scope, who, folder, real }, { home, cwd: at(cwd), ...more })
   const claude = (folder, cwd = 'repo') => claudeState(claudeLayers({ home, cwd: at(cwd), project: findProject(at(cwd)) }), folder).value
   const codexSays = (folder, dir = 'home/.agents/skills') => { const p = planSkill({ action: 'off', scope: dir.startsWith('repo') ? 'repo' : 'user', who: 'codex', folder }, { home, cwd: repo }); return p.ok ? 'on' : /already/.test(p.why) ? 'off' : p.why }
   /** Refused: names the file, gives the reason, and nothing is different. */
@@ -250,6 +250,30 @@ test('the scope is what was asked for: a skill of the other one is not taken ins
   assert.equal(l.refused('home/.claude/skills/alpha', /is there for all projects/, 'off', 'alpha', REPO).elsewhere, true)
   l.refused('home', /is your home folder/, 'off', 'alpha', { ...REPO, cwd: 'home' })
   execFileSync('git', ['-C', l.home, 'init', '-q']); fs.mkdirSync(l.at('home/sub')); l.refused('home', /is your home folder/, 'off', 'alpha', { ...REPO, cwd: 'home/sub' })
+})
+// Two skills with one name, as the TUI asks about them: `real` is the skill of the selected row.
+for (const action of ['delete', 'off']) for (const who of ['both', 'claude-code', 'codex']) test(`${action}, ${who}: of two skills with one name, only the selected one is ever meant`, t => {
+  const l = lab(t), dirs = who === 'codex' ? ['.agents/skills'] : who === 'both' ? ['.claude/skills', '.agents/skills'] : ['.claude/skills'], [dir] = dirs
+  for (const root of ['home', 'repo']) for (const d of dirs) l.skill(`${root}/${d}/twin`)
+  const at = root => ({ who, real: l.at(root, dir, 'twin') }), n = l.calls()
+  assert.equal(l.refused(`repo/${dir}/twin`, /belongs to this project, not to all projects/, action, 'twin', at('repo')).elsewhere, true)
+  assert.equal(l.refused(`home/${dir}/twin`, /is there for all projects, and not a skill of this one/, action, 'twin', { ...at('home'), ...REPO }).elsewhere, true)
+  for (const [root, scope] of [['repo', 'user'], ['home', 'repo']]) assert.equal(asksCodex({ action, scope, folder: 'twin', ...at(root) }, { home: l.home, cwd: l.repo }), false)
+  assert.equal(l.calls(), n, 'Codex is not asked about what is refused')
+  for (const [root, scope] of [['home', 'user'], ['repo', 'repo']]) {
+    const [mine, other] = [root, root === 'home' ? 'repo' : 'home'].map(r => dirs.map(d => l.at(r, d, 'twin')))
+    l.does(p => {
+      if (action === 'delete') return assert.deepEqual([mine, other].map(list => list.map(f => fs.existsSync(f))), [dirs.map(() => false), dirs.map(() => true)])
+      const json = p.changes.filter(c => c.via === 'json').map(c => path.relative(l.root, c.file)), rules = p.changes.filter(c => c.via === 'codex-skill').map(c => c.skill)
+      assert.deepEqual([json, rules], [who === 'codex' ? [] : [scope === 'user' ? USER : LOCAL], who === 'claude-code' ? [] : [l.at(root, '.agents/skills/twin/SKILL.md')]])
+    }, action, 'twin', { ...at(root), scope })
+  }
+})
+test('a selected skill of the other scope is refused for a tool that does not have it too, and a link into this scope is no reason to', t => {
+  const l = lab(t); l.skill('repo/.claude/skills/twin'); l.skill('home/.agents/skills/twin')
+  assert.equal(l.refused('repo/.claude/skills/twin', /belongs to this project/, 'delete', 'twin', { ...CX, real: l.at('repo/.claude/skills/twin') }).elsewhere, true)
+  l.link(l.at('home/.agents/skills/beta'), 'repo/.claude/skills/beta')
+  for (const scope of ['user', 'repo']) assert.equal(l.plan('off', 'beta', { ...CC, scope, real: l.at('home/.agents/skills/beta') }).ok, true)
 })
 test('a file that cannot be changed is refused in the preview already', t => {
   const l = lab(t)

@@ -2535,6 +2535,33 @@ def inodes(root):
             for d, dirs, files in os.walk(root) for p in (os.path.join(d, n) for n in dirs + files) for s in [os.lstat(p)]}
 
 
+TWIN, TWIN_HERE = 'skill:~/.claude/skills/twin', 'skill:~/projects/app/.claude/skills/twin'
+
+
+def twins(home):
+    """Two skills with one name: one for all projects, one of the project. Antigravity has the first one in the project too, so a page of the project lists both."""
+    for rel, what in (('.claude/skills', 'For all projects.'), ('projects/app/.claude/skills', 'Of the project.')):
+        write(os.path.join(home, rel, 'twin/SKILL.md'), f'---\nname: twin\ndescription: {what}\n---\n')
+    os.makedirs(os.path.join(home, 'projects/app/.gemini/skills'), exist_ok=True); os.symlink(os.path.join(home, '.claude/skills/twin'), os.path.join(home, 'projects/app/.gemini/skills/twin'))
+
+
+def one_of_twins(a, ok, row, do, blocked, key, untouched, changed):
+    """d or o is about the selected one of two skills with one name. When that is not in the scope of the page, it is refused. Ends on This Mac, with nothing changed."""
+    name, ways = key.decode(), (('All', 'cat:skills'), ('Claude Code', 'tab:claude-code', 'cap:claude-code/skills'))
+    for scope, good, bad, says in ((0, TWIN, TWIN_HERE, 'belongs to this project, not to all projects'), (1, TWIN_HERE, TWIN, 'is there for all projects, and not a skill of this one')):
+        where = ('This Mac', 'a project')[scope]
+        for tab, *way in ways:
+            row(bad, *way); do(key); snapshot(a, f'twin-{name}-{scope}-{tab}')
+            ok(f'{name}, {where}, {tab}: the skill of the same name in the other scope is refused, with the key that helps', blocked(says, 'then p to switch'), a.text())
+            do(b'y', ENTER); ok(f'{name}, {where}, {tab}: and no key does it anyway', untouched(), a.text())
+            if tab == 'All':
+                do(TAB); ok(f'{name}, {where}: nor for Claude Code alone', blocked(says, 'then p to switch'), a.text()); do(b'y'); ok(f'{name}, {where}: and nothing is different', untouched(), a.text())
+            row(good, *way); do(key); ok(f'{name}, {where}, {tab}: the one of this scope still works', 'y apply' in a.keys_shown() and a.says(changed[scope]) and not a.says('This cannot be done here'), a.text())
+            do(b'y'); ok(f'{name}, {where}, {tab}: y does it', a.st['page'] == 'change:result' and not untouched(), a.text())
+            do(b'u'); ok(f'{name}, {where}, {tab}: and u undoes it', untouched(), a.text()); do(ENTER)
+        row('cat:skills'); a.home().key(b'p'); a.ready()
+
+
 def skill_delete(cols, rows):
     """d deletes a skill: what the preview says, that only a y after it does it, that u gives back the very same folder, and when it is refused."""
     tag = f'skill delete {cols}x{rows}'; out, ok = checks(tag)
@@ -2549,7 +2576,7 @@ def skill_delete(cols, rows):
     os.makedirs(at('.gemini/config/skills'), exist_ok=True)
     if not os.path.lexists(at('.gemini/config/skills/auto-one')):
         os.symlink(folder, at('.gemini/config/skills/auto-one'))
-    write(at('.claude/commands/auto-one.md'), 'x\n')
+    write(at('.claude/commands/auto-one.md'), 'x\n'); twins(home)
     kept = lambda: glob.glob(os.path.join(backups, '*', 'data', 'tree-*', 'scripts/run.sh'))
     gone = lambda: (not os.path.lexists(shortcut), not os.path.lexists(folder))
     original, numbers, before, calls = contents(home), inodes(folder), fingerprint(home), codex_calls()
@@ -2632,6 +2659,7 @@ def skill_delete(cols, rows):
 
         # this project
         row(ONLY, 'cat:skills'); do(b'd'); ok('a skill of the project is not deleted for all of this Mac, and it says which key helps', blocked('belongs to this project', 'then p to switch'), a.text()); do(ESC)
+        one_of_twins(a, ok, row, do, blocked, b'd', lambda: same() and not os.path.exists(backups), ('~/.claude/skills/twin', '~/projects/app/.claude/skills/twin'))
         a.home().key(b'p'); a.open('cat:skills').goto(ONLY); do(b'd'); ok('in a project: its own folder', a.says('Scope This project: app') and a.says('~/projects/app/.claude/skills/app-skill') and 'y apply' in a.keys_shown(), a.text())
         do(b'y'); ok('in a project: it is gone', not os.path.exists(os.path.join(app, '.claude/skills/app-skill')), a.text()); do(b'u'); ok('in a project: and back', same(), a.text()); do(ENTER)
         code = a.finish(); ok('it ends well', code == 0, code); ok('0 banned words', not banned(a), banned(a)); out.update(a.verdicts(tag))
@@ -2658,6 +2686,7 @@ def skill_toggle(cols, rows):
     settings, config, backups, local, shared = at('.claude/settings.json'), at('.codex/config.toml'), at('.mamemop-backups'), at('projects/app/.claude/settings.local.json'), at('projects/app/.claude/settings.json')
     AUTO, ONLY = 'skill:~/.agents/skills/auto-one', 'skill:~/projects/app/.claude/skills/app-skill'
     write(at('projects/app/.agents/skills/app-skill/SKILL.md'), '---\nname: app-skill\ndescription: For Codex.\n---\n')
+    twins(home)
     claude = lambda f=settings, n='auto-one': json.loads(read(f)).get('skillOverrides', {}).get(n)
     codex = lambda md=at('.agents/skills/auto-one/SKILL.md'): f'path = {json.dumps(md)}\nenabled = false' not in read(config)
     original, before, calls = contents(home), fingerprint(home), codex_calls()
@@ -2735,6 +2764,7 @@ def skill_toggle(cols, rows):
         both(); do(b'r'); a.ready(); row(ONLY, 'cat:skills'); do(b'o'); ok('a skill of the project is not turned off for all of this Mac, and it says which key helps', blocked('belongs to this project', 'then p to switch'), a.text()); do(ESC)
 
         # this project
+        one_of_twins(a, ok, row, do, blocked, b'o', lambda: contents(home) == original and not os.path.exists(backups), ('~/.claude/settings.json', '~/projects/app/.claude/settings.local.json'))
         a.home().key(b'p'); repo = at('projects/app/.agents/skills/app-skill/SKILL.md'); a.open('cat:skills').goto('skill:~/projects/app/.agents'); do(b'o')
         ok('in a project: its own file for Claude Code, your settings for Codex, and that is said', all(a.says(x) for x in ('Scope This project: app', '~/projects/app/.claude/settings.local.json', 'skillOverrides.app-skill: not set → off', 'Codex keeps this in your own settings, not in the project: ~/.codex/config.toml')), a.text()); snapshot(a, 'toggle-project')
         do(b'y'); ok('in a project: both are off', claude(local, 'app-skill') == 'off' and not codex(repo) and 'Turned off app-skill' in a.pane(), a.text())
