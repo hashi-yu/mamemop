@@ -336,7 +336,7 @@ export const TAG = {
   synced: 'synced',
   on: 'on',
   off: 'off',
-  allProjects: 'all projects', onlyProject: 'this project only',
+  allProjects: 'all projects', onlyProject: 'this project only', alsoProject: 'this project and all others',
   offTag: name => `${name}: off`,
   notStated: 'on or off not stated',
   leftover: 'leftover',

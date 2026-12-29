@@ -204,7 +204,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   /**
    * One row of a list: { id, name, title, facts, mark, note, state, dim, size, tool, find, go, read, fix, view, todo }.
    * mark: 'secret' or 'attention' (note says what for). state: 'on' or 'off', for what can be either. title: its name where there is more room. size: [text, share of the biggest]. tool: what its heading says, for the search. find: more words the search may match.
-   * keep: its facts tell it from the next one, so its name gives way. apart: only what does that, for the search. go: { tab, sub, sel } or read: a file is where Enter leads. fix: what f would fix. toggle: the skill that o would turn on or off, and d delete.
+   * keep: its facts tell it from the next one, so its name gives way. apart: only what does that, for the search. go: { tab, sub, sel } or read: a file is where Enter leads. fix: what f would fix. toggle: the skill that o would turn on or off, and d delete. globalToo: a skill that is there for all projects as well.
    * view() gives the blocks beside it, todo() what can only be done by hand.
    */
   const row = (id, name, facts = '', more = {}) => ({ id, name: clean(name).trim() || T.LABEL.noName, facts: clean(facts), mark: null, note: '', state: null, dim: false, find: '', view: () => [], ...more })
@@ -245,10 +245,12 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   const placesOf = (k, who) => k.places.all.filter(p => p.scope === (here() ? 'repo' : 'user') && toolsOf(who).includes(p.agent))
   const togglable = (k, tab) => (tab === 'all' || WHO.includes(tab)) && !(here() && homeIsProject) && k.places.all.some(p => toolsOf(tab === 'all' ? 'both' : tab).includes(p.agent))
   const skillBadges = k => tools().flatMap(t => isOn(k, t) ? [{ tool: t }] : isOff(k, t) ? [{ tool: t, off: true }] : [])
+  /** Does this tool have a skill of this name for all projects too: the same folder, or a copy of it? */
+  const isGlobalToo = (k, tab) => cached(`global skills ${tab}`, () => new Set(state.skills.filter(s => s.scope !== 'repo' && s.linked[tab]).map(s => s.name))).has(k.name)
   function skillRow(k, tab, facts, more = {}) {
     const V = T.VALUE, F = T.FACT, id = 'skill:' + k.path, size = measuredItem('skill', k.path), own = here() ? false : k.scope === 'repo'
     const from = V.origin[k.source.kind]?.(k.source.ref), at = tab === 'all' ? tools() : [tab], state = at.some(t => isOn(k, t)) ? 'on' : at.some(t => isOff(k, t)) ? 'off' : null, unsure = !state && at.some(t => isUnsure(k, t))
-    return row(id, k.name, facts, { state, dim: state !== 'on', read: `file:${k.skillFile}`, find: k.description, toggle: togglable(k, tab) ? k.path : undefined, ...more, view: () => [
+    return row(id, k.name, facts, { state, dim: state !== 'on', read: `file:${k.skillFile}`, find: k.description, toggle: togglable(k, tab) ? k.path : undefined, globalToo: isGlobalToo(k, tab), ...more, view: () => [
       ...badges(skillBadges(k).sort((a, b) => (b.tool === tab) - (a.tool === tab))),
       ...(k.description ? [{ text: k.description, most: 4, description: true }] : []),
       { facts: [[F.status, state ? T.TAG[state] : unsure ? T.SETTING.unchecked : tab === 'all' ? T.TAG.notInAny : T.LABEL.notIn(agentName(tab))], [F.starts, k.mode !== 'user' ? V.auto : k.loaded.codex && isOn(k, 'codex') ? V.manualInCodex : V.manual], ...(k.uses ? [[F.used, V.times(k.uses, k.lastUsedAt)]] : []),
@@ -1038,7 +1040,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       const facts = r.facts.split(DOT), at = facts[0] === r.tool ? 1 : 0
       if (r.mark || r.state !== 'on' || facts[at] !== T.TAG.on) return r.facts
       const more = facts.slice(at + 1).map(f => f === T.MCP.differs ? T.MCP.setupsDiffer : f), own = cached(r.view, () => r.view().some(b => b.facts?.some(f => f[0] === T.FACT.scope)))
-      return join(...facts.slice(0, at), ...(more.length && !(own && more.length === 1 && more[0] === projectName()) ? more : [own ? T.TAG.onlyProject : T.TAG.allProjects]))
+      return join(...facts.slice(0, at), ...(more.length && !(own && more.length === 1 && more[0] === projectName()) ? more : [!own ? T.TAG.allProjects : r.globalToo ? T.TAG.alsoProject : T.TAG.onlyProject]))
     }
     function itemList(x, room) {
       const end = x + W.items - 2, nameX = x + 2 + SLOT, w = end - nameX, all = v.all.filter(r => !r.gap), list = v.rows.filter(r => !r.gap)

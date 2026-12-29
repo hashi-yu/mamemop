@@ -1887,6 +1887,21 @@ def linked_skills(cols, rows):
         ok('and the page says which file is not used, and why', a.says('Claude Code is not using ~/projects/app/.claude/settings.json: skillOverrides has a value for "auto-one" that is not on, off, name-only, user-invocable-only.'), a.pane())
         a.finish(); out.update(a.verdicts(tag + ', a file that is not used'))
 
+    # how far a skill reaches: as a link or as a copy, one that is there for all projects as well is not called "only" here
+    for root in (home, app):
+        write(os.path.join(root, '.claude/skills/copied/SKILL.md'), '---\nname: copied\ndescription: The same in both.\n---\n')
+    ALSO, ONLY = 'this project and all others', 'this project only'
+    with session() as a:
+        a.ready()
+        reach = lambda tool: (a.home().tab(tool).open(f'cap:{tool}/skills'), {l['id']: l['below'] for l in a.st['list']})[1]
+        on_mac = reach('claude-code'); snapshot(a, 'linked-reach-mac')
+        ok('on this Mac, a skill for all projects says so, and its copy in the project does not say "only"', a.st['density'] == 1 or (on_mac.get('skill:~/.claude/skills/copied'), on_mac.get('skill:~/projects/app/.claude/skills/copied')) in (('all projects', ALSO), ('all projects', None)), on_mac)
+        a.home().key(b'p'); here = reach('claude-code'); snapshot(a, 'linked-reach-project')
+        want = {'skill:~/.agents/skills/auto-one': ALSO, 'skill:~/projects/app/.claude/skills/copied': ALSO, 'skill:~/.agents/skills/demo': 'used 4×', 'skill:~/projects/app/.claude/skills/app-skill': ONLY}
+        ok('in the project, only what is nowhere else for this tool says "this project only"', a.st['density'] > 1 and here == want, here)
+        ok('and the words are whole', ALSO in a.text() and ONLY in a.text(), a.text())
+        a.finish(); out.update(a.verdicts(tag + ', how far a skill reaches'))
+
     # in a worktree, the local settings of the main checkout win
     main, tree = os.path.join(home, 'projects/shop'), os.path.join(home, 'projects/shop-tree')
     write(os.path.join(main, '.git/worktrees/shop-tree/commondir'), '../..\n'); write(os.path.join(tree, '.git'), f'gitdir: {main}/.git/worktrees/shop-tree\n')
