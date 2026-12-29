@@ -134,6 +134,57 @@ function totalsOf(rows, kinds) {
   return { total: rows.length, applicable: rows.length - blocked, blocked, byKind }
 }
 
+// The strings in a TOML text, with basic-string escapes decoded, so a hook named
+// "notif\u0079.sh" or split by a line-ending backslash still counts as a reference
+// to notify.sh. Only called on text isToml() accepted, so every string is closed
+// and every escape is a real one. (The raw text is checked too, so a name in a
+// comment or a bare key still keeps its script, as before.)
+function tomlStrings(text) {
+  const values = []
+  const decode = (body, multiline) => {
+    const out = multiline ? body.replace(/^\r?\n/, '') : body
+    let result = ''
+    for (let i = 0; i < out.length; i++) {
+      if (out[i] !== '\\') { result += out[i]; continue }
+      if (multiline) { // a line-ending backslash joins the next line, whitespace and all
+        let j = i + 1
+        while (out[j] === ' ' || out[j] === '\t') j++
+        if (out[j] === '\r') j++
+        if (out[j] === '\n') { i = j; while (i + 1 < out.length && /[ \t\r\n]/.test(out[i + 1])) i++; continue }
+      }
+      const esc = out[i + 1], hex = { x: 2, u: 4, U: 8 }[esc]
+      if (hex) { result += String.fromCodePoint(parseInt(out.slice(i + 2, i + 2 + hex), 16)); i += hex + 1; continue }
+      result += { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', e: '\x1b' }[esc] ?? esc
+      i++
+    }
+    return result
+  }
+  for (let i = 0; i < text.length;) {
+    const ch = text[i]
+    if (ch === '#') { const end = text.indexOf('\n', i); i = end < 0 ? text.length : end + 1; continue }
+    const quote = text.startsWith('"""', i) ? '"""' : text.startsWith("'''", i) ? "'''" : ch === '"' || ch === "'" ? ch : null
+    if (!quote) { i++; continue }
+    const basic = quote[0] === '"', multiline = quote.length === 3
+    let j = i + quote.length, body = null
+    while (j < text.length) {
+      if (basic && text[j] === '\\') { j += 2; continue }
+      if (text.startsWith(quote, j)) {
+        // A multiline string may end with one or two quotes of its own before the closing three.
+        let run = quote.length
+        if (multiline) while (text[j + run] === quote[0]) run++
+        body = text.slice(i + quote.length, j + run - quote.length)
+        j += run
+        break
+      }
+      j++
+    }
+    if (body === null) break // unreachable on valid TOML; never guess past an unclosed string
+    values.push(basic ? decode(body, multiline) : multiline ? body.replace(/^\r?\n/, '') : body)
+    i = j
+  }
+  return values
+}
+
 // ---- clean planning ----
 
 export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Applications', backupRoot = path.join(homeDir, '.mamemop-backups'), cwd = process.cwd() } = {}) {
@@ -207,7 +258,10 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
       settingsFile,
       path.join(homeDir, '.claude', 'settings.local.json'),
     ].filter(existsLstat).map(file => readJson(file))
-    const references = [config, ...sources.map(source => source?.text)]
+    // A config.toml that cannot be read as TOML may still name a hook in a way
+    // the raw text does not show, so it keeps every candidate, like malformed JSON.
+    const configReadable = config != null && isToml(config)
+    const references = [config, ...(configReadable ? tomlStrings(config) : []), ...sources.map(source => source?.text)]
     const pending = sources.map(source => source?.doc)
     while (pending.length) {
       const value = pending.pop()
@@ -223,7 +277,7 @@ export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Ap
       return installedApps.some(entry => entry.toLowerCase().replace(/\s+/g, '').includes(norm))
     }
     let names = []
-    if (config != null && sources.every(source => source?.plain)) try { names = fs.readdirSync(codexDir).sort() } catch {}
+    if (configReadable && sources.every(source => source?.plain)) try { names = fs.readdirSync(codexDir).sort() } catch {}
     for (const name of names) {
       if (!name.endsWith('.sh')) continue
       const p = path.join(codexDir, name)
