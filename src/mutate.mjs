@@ -7,6 +7,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { codexProjects, fileReader, jsonReader } from './mcp.mjs'
 import { isBlockedCredentialFile, redactInline, safeReadPreview } from './redact.mjs'
+import { sameSkillTree } from './skill-copies.mjs'
 import { applyChanges, inspectUndo, readRecords, refusalOf, isToml, stateOf, tomlSections, undoRecord, UNREADABLE_TOML } from './changes.mjs'
 
 export const CLEAN_KINDS = ['dead-project', 'broken-symlink', 'orphan-hook', 'disabled-plugin']
@@ -290,44 +291,6 @@ function makeSymlinkTarget(linkPath, realTarget, style) {
 }
 
 const skillReview = 'Skill directories differ or could not be verified — inspect manually'
-
-function sameSkillTree(left, right) {
-  const seen = new Set()
-  const directoryId = st => `${st.dev}:${st.ino}`
-  function sameLink(a, b) {
-    const target = fs.readlinkSync(a)
-    if (target.includes('\uFFFD') || target !== fs.readlinkSync(b)) return false
-    // Resolve through intermediate links too. Broken links and loops fail closed.
-    const x = fs.realpathSync.native(a), y = fs.realpathSync.native(b)
-    if (seen.has(directoryId(fs.statSync(x))) || seen.has(directoryId(fs.statSync(y)))) return false
-    if (path.isAbsolute(target)) return x === y
-    const rel = path.relative(fs.realpathSync.native(left), x)
-    return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel) &&
-      rel === path.relative(fs.realpathSync.native(right), y)
-  }
-  function compare(a, b, root = false) {
-    const x = fs.lstatSync(a), y = fs.lstatSync(b)
-    if (x.isDirectory() && y.isDirectory()) {
-      // Also reject two skill roots that alias the same directory through a parent link.
-      for (const st of [x, y]) {
-        const id = directoryId(st)
-        if (seen.has(id)) return false
-        seen.add(id)
-      }
-      const names = fs.readdirSync(a).sort(), other = fs.readdirSync(b).sort()
-      const same = names.length === other.length && names.every((name, i) =>
-        name === other[i] && !name.includes('\uFFFD') && compare(path.join(a, name), path.join(b, name)))
-      seen.delete(directoryId(x))
-      seen.delete(directoryId(y))
-      return same
-    }
-    if (root) return false
-    if (x.isSymbolicLink() && y.isSymbolicLink()) return sameLink(a, b)
-    return x.isFile() && y.isFile() && (x.mode & 0o111) === (y.mode & 0o111) &&
-      x.size === y.size && fs.readFileSync(a).equals(fs.readFileSync(b))
-  }
-  try { return compare(left, right, true) } catch { return false }
-}
 
 function blockChangedSkill({ a, r }) {
   const op = a._op
