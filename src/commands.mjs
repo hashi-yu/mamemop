@@ -10,7 +10,6 @@ import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMc
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
 import { recoverUnfinished, unfinished } from './changes.mjs'
 import { PARTS } from './mcp.mjs'
-import { runTui } from './tui.mjs'
 import { THEMES, BACKGROUNDS, themeCalled, colorDepth } from './tui-theme.mjs'
 import { GUIDE } from './tui-copy.mjs'
 import { dim, bold, red, green, yellow, cyan, pad, human, plural, num, clip, table, title, heading, bar, stat, grid, finding, footer, note, field, tree } from './render.mjs'
@@ -1106,7 +1105,7 @@ export const COMMANDS = {
       'The background comes from --background, then MAMEMOP_BACKGROUND (auto, dark or light). auto takes dark when the terminal does not answer.',
       'The icons come from --icons, then MAMEMOP_ICONS. Otherwise nerd in Ghostty, WezTerm, kitty and Orca outside tmux, screen and zellij, and plain elsewhere.',
     ],
-    run(args, opts) {
+    async run(args, opts) {
       if (opts.json) fail('tui has no JSON output (use mamemop json)')
       if (opts.theme !== undefined && themeCalled(opts.theme) === null) fail(`unknown theme "${opts.theme}" (use ${THEMES.join(' or ')})`)
       if (opts.icons !== undefined && !ICON_SETS.includes(opts.icons)) fail(`unknown icons "${opts.icons}" (use ${ICON_SETS.join(' or ')})`)
@@ -1118,6 +1117,7 @@ export const COMMANDS = {
         process.exitCode = 1
         return
       }
+      const { runTui } = await import('./tui.mjs')
       runTui({ theme: opts.theme, icons: opts.icons, background: opts.background })
     },
   },

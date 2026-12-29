@@ -104,7 +104,7 @@ ${bold('Usage')}
   console.log(`\n${bold('Options')}\n${options.map(flagLine).join('\n')}`)
 }
 
-function main(argv) {
+async function main(argv) {
   const { positionals, opts } = parse(argv)
   setColor(!!process.stdout.isTTY && !opts['no-color'] && !process.env.NO_COLOR)
   let [name, ...args] = positionals
@@ -125,12 +125,12 @@ function main(argv) {
   const want = cmd.args || []
   if (args.length < want.length) fail(`"${name}" needs <${want[args.length]}> (see mamemop ${name} --help)`)
   if (args.length > want.length) fail(`unexpected argument "${args[want.length]}" for "${name}"`)
-  cmd.run(args, opts)
+  await cmd.run(args, opts)
 }
 
 process.stdout.on('error', e => { if (e.code === 'EPIPE') process.exit(0); throw e })
 try {
-  main(process.argv.slice(2))
+  await main(process.argv.slice(2))
 } catch (e) {
   if (!(e instanceof CliError)) throw e
   process.stderr.write(`mamemop: ${e.message}\n`)

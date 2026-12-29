@@ -408,3 +408,73 @@ for (const [name, { settings, custom, codex, env = {} }, hints, cleaned] of [
     assert.deepEqual(JSON.parse(cli('clean', '--kind', 'disabled-plugin', '--json')).map(r => r.target), cleaned)
   })
 }
+
+// ---- lazy TUI loading and async main ----
+const TUI_URL = new URL('../src/tui.mjs', import.meta.url).href
+function lazyTuiFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-lazy-tui-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const home = path.join(root, 'home')
+  fs.mkdirSync(home)
+  const loader = path.join(root, 'block-tui.mjs')
+  fs.writeFileSync(loader, `const TUI_URL = ${JSON.stringify(TUI_URL)}
+export async function resolve(specifier, context, nextResolve) {
+  const result = await nextResolve(specifier, context)
+  if (result.url === TUI_URL) throw new Error('src/tui.mjs was loaded')
+  return result
+}
+`)
+  let n = 0
+  const env = () => {
+    const tmp = path.join(root, `tmp-${n++}`)
+    fs.mkdirSync(tmp)
+    return { HOME: home, TMPDIR: tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+  }
+  const spawn = (nodeArgs, args) => spawnSync(process.execPath, [...nodeArgs, CLI, ...args], { cwd: home, env: env(), encoding: 'utf8' })
+  return {
+    loader, home, root,
+    plain: (...args) => spawn([], args),
+    blocked: (...args) => spawn(['--no-warnings', '--experimental-loader', loader], args),
+    node: (nodeArgs, code) => spawnSync(process.execPath, [...nodeArgs, code], { cwd: home, env: env(), encoding: 'utf8' }),
+  }
+}
+
+test('non-TUI commands are identical and never load src/tui.mjs at startup', t => {
+  const f = lazyTuiFixture(t)
+  const control = f.node(['--no-warnings', '--experimental-loader', f.loader, '--input-type=module', '-e', `import(${JSON.stringify(TUI_URL)})`])
+  assert.notEqual(control.status, 0)
+  assert.match(control.stderr, /src\/tui\.mjs was loaded/)
+  for (const args of [
+    ['--version'], ['--help'], ['status', '--json'], ['bloat', '--json'], ['skills', '--json'], ['json'],
+    ['tui', '--help'], ['tui', '--json'], ['tui'],
+  ]) {
+    const blocked = f.blocked(...args), plain = f.plain(...args)
+    assert.deepEqual([blocked.status, blocked.stdout, blocked.stderr], [plain.status, plain.stdout, plain.stderr], args.join(' '))
+  }
+  for (const args of [['status', '--json'], ['bloat', '--json'], ['tui', '--help']]) {
+    const result = f.blocked(...args)
+    assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr}`)
+    assert.equal(result.stderr, '', args.join(' '))
+  }
+})
+
+test('async main keeps exit codes and error formatting for bad input and runtime errors', t => {
+  const f = lazyTuiFixture(t)
+  for (const [args, message] of [
+    [['nope'], /^mamemop: unknown command "nope" \(see mamemop --help\)\n$/],
+    [['status', '--bogus'], /^mamemop: unknown option --bogus for "status" \(see mamemop status --help\)\n$/],
+    [['skill'], /^mamemop: "skill" needs <name> \(see mamemop skill --help\)\n$/],
+    [['skill', 'no-such-skill'], /^mamemop: no skill named "no-such-skill"\n$/],
+    [['tui', '--json'], /^mamemop: tui has no JSON output \(use mamemop json\)\n$/],
+    [['tui', '--theme', 'nope'], /^mamemop: unknown theme "nope"/],
+    [['tui'], /^mamemop: tui needs an interactive terminal \(TTY\)\n$/],
+  ]) {
+    const { status, stdout, stderr } = f.plain(...args)
+    assert.equal(status, 1, args.join(' '))
+    assert.equal(stdout, '', args.join(' '))
+    assert.match(stderr, message, args.join(' '))
+  }
+  const ok = f.plain('--help')
+  assert.deepEqual([ok.status, ok.stderr], [0, ''])
+  assert.match(ok.stdout, /^mamemop/)
+})
