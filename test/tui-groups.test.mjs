@@ -120,9 +120,10 @@ function load(t, files, links = {}) {
   for (const [rel, text] of Object.entries({ 'app/.git/HEAD': 'ref: refs/heads/main\n', ...files })) { fs.mkdirSync(path.dirname(path.join(home, rel)), { recursive: true }); fs.writeFileSync(path.join(home, rel), typeof text === 'string' ? text : JSON.stringify(text).replaceAll('$HOME', home)) }
   for (const [at, to] of Object.entries(links)) { fs.mkdirSync(path.dirname(path.join(home, at)), { recursive: true }); fs.symlinkSync(path.join(home, to), path.join(home, at)) }
   const { CLAUDE_CONFIG_DIR, CODEX_HOME, PI_CODING_AGENT_DIR, ...env } = process.env
-  const out = execFileSync(process.execPath, ['--input-type=module', '-e', `const { loadPhase1 } = await import(${JSON.stringify(LOADER)}); const s = loadPhase1(); console.log(JSON.stringify({ skills: s.skills, hooks: s.hooks }))`], { cwd: app, env: { ...env, HOME: home, TMPDIR: home }, encoding: 'utf8' })
+  const spy = `import fs from 'node:fs'; const opened = []; for (const m of ['readFileSync', 'openSync']) { const f = fs[m]; fs[m] = (p, ...a) => { try { opened.push(fs.realpathSync(p)) } catch {} return f(p, ...a) } }`
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', `${spy}; const { loadPhase1 } = await import(${JSON.stringify(LOADER)}); const s = loadPhase1(); console.log(JSON.stringify({ skills: s.skills, hooks: s.hooks, opened }))`], { cwd: app, env: { ...env, HOME: home, TMPDIR: home }, encoding: 'utf8' })
   const got = JSON.parse(out)
-  return { ...got, by: Object.fromEntries(got.skills.map(k => [k.path, k])) }
+  return { ...got, opened: got.opened.map(p => path.relative(home, p)), by: Object.fromEntries(got.skills.map(k => [k.path, k])) }
 }
 const MD = '---\nname: x\ndescription: y\n---\n'
 
@@ -134,6 +135,26 @@ test('a lock file speaks for the folder it manages, not for others with the same
   assert.deepEqual(Object.fromEntries(Object.entries(by).map(([p, k]) => [p, k.cues.source])), { '~/.agents/skills/review': 'gh:acme/kit', '~/.claude/skills/review': null, '~/.claude/skills/gone': null, '~/.agents/skills/constructor': null, '~/app/.agents/skills/review': 'gh:other/kit', '~/app/.codex/skills/review': null })
   assert.deepEqual([by['~/.agents/skills/review'], by['~/.claude/skills/review'], by['~/app/.agents/skills/review']].map(k => k.source.kind), ['skills-cli', 'local', 'skills-cli'])
   assert.deepEqual(by['~/app/.agents/skills/review'].entries.map(e => [e.path, e.link, e.tools]), [['~/app/.claude/skills/review', true, ['claude-code', 'opencode']], ['~/app/.agents/skills/review', false, ['codex', 'pi', 'opencode', 'antigravity']]])
+})
+
+test('a lock file that leads to a credential file is never opened, however many links are in between', t => {
+  const record = { skills: { review: { source: 'PRIVATE/RECORD' } } }, skills = { '.agents/skills/review/SKILL.md': MD, 'app/.agents/skills/review/SKILL.md': MD }
+  for (const [files, links, secret] of [
+    [{ 'app/auth.json': record, '.agents/auth.json': record }, { 'app/skills-lock.json': 'app/auth.json', '.agents/.skill-lock.json': '.agents/auth.json' }, /auth\.json$/],
+    [{ 'store/plain.json': record }, { 'store/auth.json': 'store/plain.json', 'store/hop.json': 'store/auth.json', 'app/skills-lock.json': 'store/hop.json', '.agents/.skill-lock.json': 'store/hop.json' }, /plain\.json$/], // only the step in the middle has the name
+  ]) {
+    const { by, opened } = load(t, { ...skills, ...files }, links)
+    assert.deepEqual(['~/.agents/skills/review', '~/app/.agents/skills/review'].map(p => [by[p].cues.source, by[p].source.ref, by[p].source.kind]), Array(2).fill([null, null, 'local']))
+    assert.ok(opened.length && !opened.some(p => secret.test(p)), String(opened)); assert.ok(!JSON.stringify(by).includes('PRIVATE'))
+  }
+})
+
+test('the source of a skill is told without the login, the query and the fragment of its address', t => {
+  const source = 'https://alice:P4SSCAN@github.com/acme/kit.git?ref=QCANARY#FCANARY'
+  const { by, skills } = load(t, { '.agents/.skill-lock.json': { skills: { a: { source }, b: { source: source.replace('github.com', 'git.example.com') }, c: { source: `./here?ref=QCANARY#FCANARY` } } }, 'app/skills-lock.json': { skills: { d: { source } } },
+    '.agents/skills/a/SKILL.md': MD, '.agents/skills/b/SKILL.md': MD, '.agents/skills/c/SKILL.md': MD, 'app/.agents/skills/d/SKILL.md': MD })
+  assert.deepEqual(Object.values(by).map(k => [k.name, k.source.kind, k.source.ref]).sort(), [['a', 'skills-cli', 'gh:acme/kit'], ['b', 'skills-cli', 'git.example.com/acme/kit'], ['c', 'skills-cli', null], ['d', 'skills-cli', 'gh:acme/kit']])
+  assert.doesNotMatch(JSON.stringify(skills), /P4SSCAN|CANARY|alice/)
 })
 
 test('a linked skill is known by the folder it comes from, unless that is a skills folder, and by names of files alone', t => {

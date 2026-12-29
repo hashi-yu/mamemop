@@ -14,6 +14,8 @@ const MAX_FOCUS_BYTES = 8 * 1024 * 1024 // one part of a JSON file can only be c
 // ---- layer 1: files that are never opened ----
 const BLOCKED_FILE = /(?:^|\/)(?:\.?credentials(?:\.[^/]+)?|auth\.(?:json|lock|toml|ya?ml)(?:\.[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\.envrc|\.env(?:\.[^/]+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]*\.(?:pem|key|p8|p12|pfx|enc|jks|keystore|gpg|asc)|secrets?\.[^/]+)$|\/\.(?:ssh|gnupg)\//i
 const MCP_CREDENTIALS = /(?:^|\/)(?:mcp-auth|mcp_oauth_tokens)\.json$/i
+/** Whether a file or folder may hold a key, by its name alone. Wider than BLOCKED_FILE, for where nothing is lost by leaving a file closed: hidden ones that speak of logins, and others called after credentials or secrets, apart from text and code about them. */
+export const isCredentialName = name => /^\.(?:env|.*(?:credential|secret|token))|^\..*auth(?:\.[^.]+)?$/i.test(name) || /credential|secret/i.test(name) && !/\.(?:mdx?|[cm]?[jt]sx?|py|sh|rb|go|rs|html|css)$/i.test(name)
 const normalizeForMatch = input => {
   let text = String(input).replaceAll('\\', '/')
   if (text === '~') text = os.homedir()

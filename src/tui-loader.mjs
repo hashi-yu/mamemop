@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { AGENTS, claudeFacts, codexFacts, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter, usageCacheName, readText } from './collect.mjs'
 import { collectBloat, plaintextKeys } from './collect-extra.mjs'
-import { redactInline } from './redact.mjs'
+import { isBlockedCredentialFile, redactInline } from './redact.mjs'
 import { readOverview } from './capabilities.mjs'
 import { readMcp, fileReader, jsonReader, codexProjects, parseTomlSections, tomlBool } from './mcp.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
@@ -33,7 +33,8 @@ const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_St
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 // A settings file can hold anything under any key. What does not have the expected shape counts as not there.
 const entriesOf = v => isObject(v) ? Object.entries(v) : [], listOf = v => Array.isArray(v) ? v.filter(isObject) : [], textOf = v => typeof v === 'string' ? v : ''
-const readJson = file => { try { return JSON.parse(readText(file)) } catch { return null } }
+// A link can give a credential file any name, so where it leads is looked at before anything is opened.
+const readJson = file => { try { return isBlockedCredentialFile(file) ? null : JSON.parse(readText(file)) } catch { return null } }
 
 const claudeDir = () => claudeConfigDir(HOME)
 const codexDir = () => codexHome(HOME)
@@ -173,8 +174,8 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
         const fm = parseFrontmatter(text)
         const mode = fm['disable-model-invocation'] === 'true' ? 'user' : 'auto'
         let source = { kind: 'unknown', ref: null, record: null }
-        const lock = locked.get(`${scope} ${real}`)
-        if (lock) source = { kind: 'skills-cli', ref: textOf(lock.entry.source) || null, record: lock.record, installedAt: textOf(lock.entry.installedAt).slice(0, 10) }
+        const lock = locked.get(`${scope} ${real}`), from = lock ? sourceOf(lock.entry) : null // never the address as it was written: it can hold a login, a query or a fragment
+        if (lock) source = { kind: 'skills-cli', ref: from, record: lock.record, installedAt: textOf(lock.entry.installedAt).slice(0, 10) }
         else {
           const origin = detectSkillOrigin(real)
           if (origin) source = origin
@@ -189,7 +190,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
           skillFile: tilde(path.join(real, 'SKILL.md')),
           description: redactInline(fm.description || ''),
           source,
-          cues: cuesOf(real, lock ? sourceOf(lock.entry) : null),
+          cues: cuesOf(real, from),
           entries: [], // every place where it was found: { path, folder, scope, link, tools: the ones that look there }
           created: st ? new Date(st.birthtimeMs).toISOString().slice(0, 10) : '-',
           mode,

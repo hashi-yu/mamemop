@@ -940,6 +940,7 @@ def real_scenario(cols, rows):
                     long_skill = (n, bool(JP.search(text)))
         if long_skill:
             name, has_jp = long_skill
+            groups_ = lambda: {l['id']: l['group'] for l in a.st['list']}; listed_before = a.all_rows(groups_)
             a.type('/' + name).key(ENTER)
             ok('search inside a list finds it', a.st['sel'].endswith('/' + name) and a.st['page'] == 'all:skills?' and 'Esc clear' in a.keys_shown(), a.st)
             listed = a.text(); a.key(ENTER); first = a.text()
@@ -956,7 +957,10 @@ def real_scenario(cols, rows):
                     a.key(PGUP)
                 ok('and PageUp returns to its first line', a.text() == first)
             a.key(ESC); ok('Esc goes back to the search', a.text() == listed)
-            a.key(ESC); ok('and then clears it, with the same row selected', a.st['page'] == 'all:skills' and a.st['sel'].endswith('/' + name) and a.st['items'] == total, a.st)
+            a.key(ESC); ok('and then clears it, with the same row selected', a.st['page'] == 'all:skills' and a.st['sel'].endswith('/' + name), a.st)
+            landed, now_ = a.st['sel'], a.all_rows(groups_)  # it may have been folded away. Then its group is open now, and nothing else has changed
+            want = {} if landed in listed_before else {i: g for i, g in now_.items() if g and g == now_[landed] and i != g}
+            ok('with nothing more in the list than the group that was opened for it', now_ == {**listed_before, **want} and a.st['items'] == total + len(want), (total, a.st['items'], landed, want))
         else:
             out[f'{cols}x{rows}: SKIP long SKILL.md (none installed)'] = None
         a.key(LEFT); ok('Left then leads back to the first column', (a.st['page'], a.st['sel']) == ('all:', 'cat:skills'), a.st)
@@ -1943,7 +1947,7 @@ def build_groups(root):
     skill('.claude/skills/review', 'Another body.'); skill('.claude/skills/twin'); f('.claude/skills/twin/.DS_Store', 'x'); skill('.claude/skills/sealed')
     for at in ('.agents', '.claude'):
         f(f'{at}/skills/sealed/.env', f'PLAIN={c("env in " + at)}\n')
-    f('.agents/.skill-lock.json', json.dumps({'skills': {n: {'source': f'https://me:{c("lock " + n)}@github.com/acme/kit.git?key={c("lock query " + n)}', 'sourceType': 'github'} for n in kit}}))
+    f('.agents/.skill-lock.json', json.dumps({'skills': {n: {'source': f'https://me:{c("lock " + n)}@github.com/acme/kit.git?ref={c("lock query " + n)}#{c("lock fragment " + n)}', 'sourceType': 'github'} for n in kit}}))
     f('.claude/settings.json', json.dumps({'skillOverrides': {'arena': 'off'}, 'hooks': {
         'SessionStart': run('"${HOME-}/.claude/hooks/first.sh"'), 'Stop': run('${HOME:-}/.claude/hooks/last.sh', f'$HOME/.claude/hooks/count.sh --token {c("hook flag")}'), 'PreToolUse': run('sh ~/.claude/lone.sh')}}))
     f('.codex/hooks.json', json.dumps({'hooks': {'SessionStart': run('sh ./step.sh'), 'Stop': run('sh ./step.sh')}})); f('.codex/unused.sh', '#!/bin/sh\n'); f('.codex/config.toml', 'model = "gpt"\n'); f('.config/opencode/opencode.json', '{"model": "x"}')
@@ -1982,6 +1986,7 @@ def skill_groups(cols, rows):
         a.key(ENTER); ok('Enter closes it again', a.st['sel'] == KIT and a.st['items'] == n and folded(a, KIT) == 'closed', a.st)
         a.key(RIGHT); ok('Right opens it too', a.st['sel'] == KIT and a.st['items'] == n + 4, a.st)
         a.key(RIGHT); ok('and then goes to its first item', a.st['sel'] == kit[0], a.st['sel'])
+        ok('its source is told without the login, the query and the fragment', a.says('Source skills command (gh:acme/kit)') and not re.search(r'https?:|\?ref=|#', a.right()), a.right())
         ok('an item has its own keys', {'o', 'd'} <= {k['key'] for k in a.st['foot']}, a.keys_shown())
         for g in (DO, GARDEN, KIT, HERE, DESK):
             a.goto_first().goto(g)

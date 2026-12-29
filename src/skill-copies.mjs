@@ -2,7 +2,7 @@
 // sameSkillTree() guards a delete, so whatever it cannot make sure of counts as different. compareCopies() only informs, so there that is an answer of its own.
 import fs from 'node:fs'
 import path from 'node:path'
-import { isBlockedCredentialFile } from './redact.mjs'
+import { isBlockedCredentialFile, isCredentialName } from './redact.mjs'
 
 const directoryId = st => `${st.dev}:${st.ino}`
 
@@ -66,10 +66,12 @@ export function isComparable(root) {
     try {
       for (let entry; (entry = open.readSync());) {
         if (IGNORED.includes(entry.name)) continue
+        if (isCredentialName(entry.name)) return false
         const p = path.join(dir, entry.name), st = fs.lstatSync(p)
         if (st.isDirectory()) { to.push(directoryId(st)); if (!visit(p)) return false; continue }
         if (++files > MAX_FILES || isBlockedCredentialFile(p)) return false
         if (st.isSymbolicLink()) {
+          if (isCredentialName(path.basename(fs.realpathSync(p)))) return false
           const target = fs.statSync(p) // throws for a link that leads nowhere, or in a circle
           if (!path.isAbsolute(fs.readlinkSync(p)) && !inside(fs.realpathSync(p))) return false // the same words lead to another place from each copy
           if (target.isDirectory()) to.push(directoryId(target))

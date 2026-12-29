@@ -1,7 +1,7 @@
 // Which skills and hooks belong together, and which of them a folded list shows. Pure functions: no files, no terminal, no wording.
 // Only general signs count: where something was installed from, where it lies, what it is called. No app is known by name here.
 import path from 'node:path'
-import { redactInline, REDACTED } from './redact.mjs'
+import { isCredentialName, redactInline, REDACTED } from './redact.mjs'
 
 const PAIR = 2, FEW = 3 // how many it takes: a sign that says where things come from needs two, a weaker one three
 
@@ -34,7 +34,7 @@ export function sourceOf(entry) {
 
 // ---- skills ----
 /** Whether a file with this name says who put a skill there: hidden, .json, and not one that may hold a key. */
-export const isMarker = name => /^\.[^/]+\.json$/i.test(name) && !/^\.env|(?:^|[-_.])auth\.json$|credential|secret|token/i.test(name)
+export const isMarker = name => /^\.[^/]+\.json$/i.test(name) && !isCredentialName(name)
 const prefixOf = name => { const m = /^([^-:_]+)([-:_])/.exec(name); return m && [...m[1]].length >= 2 && !/^\d+$/.test(m[1]) ? { word: m[1], sign: m[2] } : null }
 
 /** Puts items together that share a key, once there are enough of them. keysOf gives the keys of one item, or none. The largest group picks first. */
