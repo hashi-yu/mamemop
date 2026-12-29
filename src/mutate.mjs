@@ -631,8 +631,8 @@ export function listBackups({ homeDir = os.homedir(), backupRoot = path.join(hom
     out.push({
       id: name,
       path: dir,
-      createdAt: manifest.createdAt || st.mtime.toISOString(),
-      label: manifest.label || name,
+      createdAt: typeof manifest.createdAt === 'string' && manifest.createdAt ? manifest.createdAt : st.mtime.toISOString(),
+      label: typeof manifest.label === 'string' && manifest.label ? manifest.label : name,
       kind: manifest.kind || 'unknown',
       itemCount: records.has(name) ? new Set(records.get(name).changes.map(c => c.via === 'path' ? c.path : c.file)).size : Array.isArray(manifest.items) ? manifest.items.length : 0,
       size: bytesOfTree(dir),
