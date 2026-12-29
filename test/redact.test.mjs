@@ -1989,7 +1989,11 @@ test('flags with dots in their names, values with spaces in quotes, and the brac
     ['["--auth.token", "MatchCanary"]', '["--auth.token", "<REDACTED>"]'],
     ['deploy --token a\\ Canary next', 'deploy --token <REDACTED> next'],
     ['API_KEY=a\\ Canary next', 'API_KEY=<REDACTED> next'],
-    ['curl -u "bob:a Canary" x', 'curl -u "<REDACTED>" x'],
+    ['curl -u "bob:a Canary" x', 'curl -u <REDACTED> x'],
+    ['curl -u bob:a\\ TailCanary', 'curl -u <REDACTED>'],
+    ['curl -u bob:"a TailCanary" x', 'curl -u <REDACTED> x'],
+    ['sh -c "curl --user=bob:a\\ TailCanary" x', 'sh -c "curl --user=<REDACTED>" x'],
+    ['curl -u bob https://example.com', 'curl -u bob https://example.com'],
     ['Bash(deploy --token FlagCanary)', 'Bash(deploy --token <REDACTED>)'],
     ['Bash(deploy --token "Flag Canary")', 'Bash(deploy --token <REDACTED>)'],
     ['((deploy --token FlagCanary))', '((deploy --token <REDACTED>))'],
@@ -2011,12 +2015,22 @@ test('redactRule: what a hook reacts to holds no part of a secret, however it is
     ['Bash(deploy -p "never closed RuleCanary)', 'Bash(<REDACTED>)'],
     ...['Bash', 'Edit|Write', '^(Edit|Write)$', 'mcp__memory__.*', 'startup|resume', 'Bash(git *)', 'Edit(src/**)', 'Bash(npm run build:*)', 'Bash(git commit -m "it\'s fine" *)', 'Bash(echo "a \\$b" *)'].map(same => [same, same]),
   ]) assert.equal(redactRule(rule), says)
-  const values = ['Canary', '"abc Canary"', "'abc Canary'", 'a\\ Canary', '"a\\" Canary"', '"a"\'b Canary\'', '"abc Canary', '`a Canary`']
-  const flags = ['-p ', '-p  ', '-p', '-p=', '"-p" ', '-P ', '-H ', '-u bob:', '--token ', '--token=', '--auth.token ', '--auth.token=', '"--auth.token" ', 'API_KEY=', '--api-key\t']
-  const around = [x => x, x => `Bash(${x})`, x => `Bash(deploy ${x} *)`, x => `Bash(cd a && deploy ${x}; ls)`, x => `Bash((cd a; deploy ${x}))`, x => `Bash(sh -c "deploy ${x.replace(/["\\]/g, '\\$&')}")`, x => `Bash(x ${x})|Edit`]
-  for (const wrap of around) for (const flag of flags) for (const value of values) {
-    const rule = wrap(flag + value)
-    assert.doesNotMatch(redactInline(`before the AI uses Bash, only for ${redactRule(rule)}`), /anary/, rule)
+  for (const [arg, says] of [
+    ['"-pQuotedCanary"', '-p<REDACTED>'], ["'-pQuotedCanary'", '-p<REDACTED>'], ['-p"QuotedCanary"', '-p<REDACTED>'], ['"-uuser:UserCanary"', '-u<REDACTED>'], ['"-p" "QuotedCanary"', '"-p" <REDACTED>'],
+    ['"--token=QuotedCanary"', '--token=<REDACTED>'], ['"--token" "QuotedCanary"', '"--token" <REDACTED>'], ['"--auth.token" "QuotedCanary"', '"--auth.token" <REDACTED>'], ['"API_KEY=QuotedCanary"', 'API_KEY=<REDACTED>'],
+    ['-p \\\n QuotedCanary', '-p \\\n <REDACTED>'], ['ARGS="-p QuotedCanary"', 'ARGS=-p<REDACTED>'],
+  ]) for (const [before, after] of [['', ''], ['deploy ', ''], ['deploy ', ' *']]) assert.equal(redactRule(`Bash(${before}${arg}${after})`), `Bash(${before}${says}${after})`)
+
+  // Every way to quote a flag, its value, or both, in every place where a command can stand.
+  const whole = [x => `"${x}"`, x => `'${x}'`, x => `$'${x}'`, x => [...x].map(c => '\\' + c).join('')]
+  const quotes = [x => x, ...whole, x => `${x[0]}"${x.slice(1)}"`, x => `${x.slice(0, 2)}'${x.slice(2)}'`, x => `"${x.slice(0, 3)}"${x.slice(3)}`, x => `${x.slice(0, -3)}""${x.slice(-3)}`]
+  const args = ['-pCanary', '-P=Canary', '-ubob:Canary', '--user=bob:Canary', '--token=Canary', '--auth.token=Canary', 'API_KEY=Canary'].flatMap(x => [...quotes.map(q => q(x)), ...whole.map(q => q(x.replace('Can', 'a Can')))])
+  for (const [flag, value] of [['-p', ''], ['-H', 'X: '], ['--token', ''], ['--auth.token', ''], ['-u', 'bob:'], ['--user', 'bob:']]) for (const q of quotes) args.push(...quotes.map(v => `${q(flag)} ${v(value.trim() + 'Canary')}`), ...whole.map(v => `${q(flag)}  ${v(value + 'a Canary')}`))
+  const escaped = x => x.replace(/["\\$`]/g, '\\$&')
+  const around = [x => x, x => `Bash(${x})`, x => `Bash(deploy ${x} *)`, x => `Bash((cd a; deploy ${x}))`, x => `Bash(x=$(deploy ${x}))`, x => `Bash(sh -c "deploy ${escaped(x)}" *)`, x => `Bash(sh -c 'deploy ${x.replaceAll("'", `'\\''`)}')`, x => `Bash(sh -c "sh -c \\"deploy ${escaped(escaped(x))}\\"")`, x => `Bash(ARGS="${escaped(x)}" run)`, x => `Bash(x ${x})|Edit`, x => `Bash(deploy ${x} "never closed)`, x => `Bash(say 'a\\' ${x})`]
+  for (const wrap of around) for (const arg of args) {
+    const rule = wrap(arg), shown = redactInline(`before the AI uses Bash, only for ${redactRule(rule)}`)
+    assert.doesNotMatch(shown.replace(/["'\\$]/g, ''), /anary/, rule)
   }
   const long = part => part.repeat(20000 / part.length), started = performance.now()
   for (const part of ['"', "'", '\\', '"\\', '(', '--token )', '-u "a:', "-p 'a ", '--a.']) redactRule(`Bash(${long(part)})`)
