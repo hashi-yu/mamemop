@@ -14,7 +14,7 @@ import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
 import { findScript, isMarkdown } from './tui-preview.mjs'
 import { surfaces, nextTheme, saveTheme, startTheme, themeTitle, THEMES, iconSet, isUtf8, startBackground, modeOf, symbol, meter, SLOT, halfRuns, beanImage, DELETE_IMAGES } from './tui-theme.mjs'
 import { createDecoder } from './tui-input.mjs'
-import { foldRows, gather, groupFacts, groupHooks, groupSkills, sideOf, startsOpen } from './tui-groups.mjs'
+import { bulkRequest, foldRows, gather, groupFacts, groupHooks, groupSkills, sideOf, startsOpen, togglerOf } from './tui-groups.mjs'
 import { pairKey } from './skill-copies.mjs'
 import { claudeConfigDir, codexHome } from './config-roots.mjs'
 import * as T from './tui-copy.mjs'
@@ -209,7 +209,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
    * mark: 'secret' or 'attention' (note says what for). state: 'on' or 'off', for what can be either. title: its name where there is more room. size: [text, share of the biggest]. tool: what its heading says, for the search. find: more words the search may match.
    * keep: its facts tell it from the next one, so its name gives way. apart: only what does that, for the search. go: { tab, sub, sel } or read: a file is where Enter leads. fix: what f would fix. toggle: the skill that o would turn on or off, and d delete. globalToo: a skill that is there for all projects as well.
    * view() gives the blocks beside it, todo() what can only be done by hand.
-   * group: what it belongs to, see gather() in tui-groups.mjs. fold: only on the row that stands for a group, the group itself.
+   * group: what it belongs to, see gather() in tui-groups.mjs. fold: only on the row that stands for a group, the group itself. bulk: { id, name, paths } of a group that o would turn on or off as one.
    */
   const row = (id, name, facts = '', more = {}) => ({ id, name: clean(name).trim() || T.LABEL.noName, facts: clean(facts), mark: null, note: '', state: null, dim: false, find: '', view: () => [], ...more })
   const H = head => ({ head: clean(head) }), GAP = { gap: true }, SAY = say => ({ say })
@@ -302,7 +302,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const spots = [...new Set(places)], states = rows.map(r => [r.state, r]), bytes = kind === 'skill' ? rows.map(r => measuredItem('skill', r.id.slice('skill:'.length))).filter(m => m && (tab === 'all' || tab in m.tools)).reduce((n, m) => n + m.bytes, 0) : 0
     const status = (on, off, other) => [on && G.on(on), off && G.off(off), other && G.neither(other)].filter(Boolean).join(', ')
     const strong = strongest(rows)
-    return row(g.id, pathEnd(g.label, widths().items - 7 - sw(facts) - 2), facts, { title: clean(g.label), mark: strong, dim: !on, fold: g, view: () => [
+    return row(g.id, pathEnd(g.label, widths().items - 7 - sw(facts) - 2), facts, { title: clean(g.label), mark: strong, dim: !on, fold: g, bulk: !not && rows.some(r => r.toggle) ? { id: g.id, name: clean(g.label), paths: rows.map(r => r.id.slice('skill:'.length)) } : undefined, view: () => [
       ...badges(agents.filter(a => a.on).map(a => ({ tool: a.tool }))),
       { facts: [[F.groupedBy, G.by[g.sort](g.label)], [F.items, G.count(total, kind)], ...(not ? [] : [[F.status, status(on, off, other)]]), ...(agents.length > 1 ? agents.filter(a => WHO.includes(a.tool) && a.on + a.off).map(a => [agentName(a.tool), status(a.on, a.off, 0)]) : []),
         ...(event.length ? [[F.event, [...new Set(event)].map(e => G.times(e, count(event, x => x === e))).join(', ')]] : []),
@@ -311,10 +311,11 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       ...names(G.heading, states.map(([s, r]) => ({ name: r.name, val: s ? T.TAG[s] : '' }))),
     ] })
   }
+  const skillById = () => cached(`skills by id ${scope}`, () => new Map(scoped().skills.map(k => ['skill:' + k.path, k])))
   const parentOf = p => p.slice(0, Math.max(1, p.lastIndexOf('/')))
   /** Rows of skills with those of a group together. not: they are the ones this tool does not have. */
   function gatherSkills(rows, tab, not = false) {
-    const byId = cached(`skills by id ${scope}`, () => new Map(scoped().skills.map(k => ['skill:' + k.path, k])))
+    const byId = skillById()
     return gather(rows, r => { const g = groupOfSkill().get(r.id); return g && not ? { ...g, id: g.id + ':not' } : g }, (g, list) => {
       const all = list.map(r => byId.get(r.id)), at = tab === 'all' ? tools() : [tab]
       return groupRow(g, list, tab, { kind: 'skill', not, places: all.map(k => parentOf(k.path)), agents: at.map(tool => ({ tool, on: count(all, k => isOn(k, tool)), off: count(all, k => isOff(k, tool)) })) })
@@ -757,22 +758,31 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     finish(true, edited ? T.RESULT.undoneOnly : T.RESULT.undone, [`${T.PREVIEW_CHANGE.undoes}: ${last.title}.`, back.discarded ? T.RESULT.copyDeleted : T.RESULT.copyKept(last.path)], { undoing: true })
   }
 
-  // ── o: a skill on or off, d: delete it ── { toggle: { path, name, who, gone: true for d }, request, plan: what skill-plan.mjs says, null while Codex is asked }
+  // ── o: a skill or a group on or off, d: delete a skill ── { toggle: { path, name, who, gone: true for d } or { bulk, name, who }, request, plan: what skill-plan.mjs says, null while it is made }
   const where = () => ({ home: os.homedir(), cwd: state.cwd })
   let stopPlanning = () => {}
+  const whoNow = () => tab === 'all' ? 'both' : tab
   /** What o would ask for: on when it is off in all of these tools, else off. */
-  function toggleOf(path, who = tab === 'all' ? 'both' : tab, gone = false) {
+  function toggleOf(path, who = whoNow(), gone = false) {
     const k = scoped().skills.find(k => k.path === path), places = placesOf(k, who), agents = [...new Set(places.map(p => p.agent))]
     const names = agents.map(a => places.filter(p => p.agent === a).map(p => p.folder)), shared = [k.name, ...names.flat()].find(n => names.length && names.every(l => l.includes(n)))
     return { action: gone ? 'delete' : agents.some(t => isOn(k, t)) || !agents.length && toolsOf(who).some(t => isOn(k, t)) ? 'off' : 'on', scope: here() ? 'repo' : 'user', who, folder: shared ?? names.flat()[0] ?? k.name, real: fromTilde(k.path) }
   }
-  function previewToggle(toggle, note = '') {
-    const request = toggleOf(toggle.path, toggle.who, toggle.gone), c = change = { phase: 'preview', toggle, request, plan: null, note, scroll: 0, seen: false }
-    stopPlanning(); stopPlanning = () => {}
-    if (!asksCodex(request, where())) { c.plan = planSkill(request, where()); return }
-    stopPlanning = planLater(request, where(), plan => { if (change === c) { Object.assign(c, { plan, seen: false }); render() } })
+  /** The same for a group: always about all of it, whatever is folded. null when o is not for it. */
+  function bulkOf({ id, paths }, who = whoNow()) {
+    const all = paths.flatMap(p => skillById().get('skill:' + p) ?? [])
+    return bulkRequest(id, { who, scope: here() ? 'repo' : 'user', items: all.map(k => ({ name: k.name, real: fromTilde(k.path), here: placesOf(k, 'both').map(p => p.agent), on: tools().filter(t => isOn(k, t)) })) })
   }
-  const startToggle = (path, gone = false) => previewToggle({ path, gone, name: clean(scoped().skills.find(k => k.path === path).name), who: tab === 'all' ? 'both' : tab })
+  const requestOf = r => r.bulk ? bulkOf(r.bulk) : r.toggle ? toggleOf(r.toggle) : null
+  function previewToggle(toggle, note = '') {
+    const { bulk } = toggle, request = bulk ? bulkOf(bulk, toggle.who) : toggleOf(toggle.path, toggle.who, toggle.gone), c = change = { phase: 'preview', toggle, request, plan: null, note, scroll: 0, seen: false }
+    stopPlanning(); stopPlanning = () => {}
+    if (!bulk && !asksCodex(request, where())) { c.plan = planSkill(request, where()); return }
+    const make = bulk ? togglerOf(bulk.id).later : planLater
+    stopPlanning = make(request, where(), plan => { if (change === c) { Object.assign(c, { plan, seen: false }); render() } }) // an answer for a preview that is gone is none
+  }
+  const startToggle = (path, gone = false) => previewToggle({ path, gone, name: clean(scoped().skills.find(k => k.path === path).name), who: whoNow() })
+  const startBulk = bulk => previewToggle({ bulk, name: bulk.name, who: whoNow() })
   /** y was pressed. Codex is asked once more for the change itself, so that is said on the screen first. */
   function confirmToggle() {
     const c = change
@@ -781,12 +791,12 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     setImmediate(() => { if (change === c && !leaving) { applyToggle(); render() } })
   }
   function applyToggle() {
-    const c = change, { toggle, request } = c
+    const c = change, { toggle, request } = c, make = toggle.bulk ? togglerOf(toggle.bulk.id).now : planSkill
     let now = null
-    const run = applyChanges(() => (now = planSkill(request, { ...where(), known: c.plan.codex })).ok ? now : null, { expect: c.plan.seen })
+    const run = applyChanges(() => (now = make(request, { ...where(), known: c.plan.codex })).ok ? now : null, { expect: c.plan.seen })
     if (run.moved) { change = { phase: 'preview', toggle, request, plan: now, note: T.PREVIEW_CHANGE.moved, scroll: 0, seen: false }; return }
     if (!run.ok) { reload(); return finish(false, T.RESULT.failed, [sentence(run.why), run.kept && T.PREVIEW_CHANGE.copyIn(tilde(run.kept))], { toggle }) }
-    const last = { id: run.id, path: tilde(run.dir), from: { ...place(), id: current()?.id }, to: place(), title: T.TOGGLE.done(request.action, toggle.name) }
+    const last = { id: run.id, path: tilde(run.dir), from: { ...place(), id: current()?.id }, to: place(), title: toggle.bulk ? T.BULK.done(request.action, now.items.filter(i => i.state === 'change').length, toggle.name) : T.TOGGLE.done(request.action, toggle.name) }
     undo.push(last)
     reload(last.from.id)
     if (toggle.gone) return finish(true, `${last.title} (${T.TOGGLE.who[request.who]})`, [T.TOGGLE.deletedChats, T.RESULT.undoHint, T.TOGGLE.copyKept(last.path), now.notes.some(n => n.kind === 'private') && T.RESULT.privateKept], { undo: last, toggle })
@@ -795,6 +805,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   function toggleLines(c, { say, facts, warn, gap }) {
     const P = T.PREVIEW_CHANGE, W = T.TOGGLE, { request, plan } = c
     const about = [[W.target, [W.who[request.who]]], [T.FACT.scope, [scopeName()]]]
+    if (c.toggle.bulk) return bulkLines(c, { say, facts, warn, gap, about })
     say(W.title(request.action, c.toggle.name), 'body', true)
     if (!plan || c.applying) { facts(about); gap(); say(plan ? W.applying : W.checking); return }
     if (!plan.ok) {
@@ -813,6 +824,30 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const far = plan.notes.find(n => n.kind === 'user-file')
     if (far) { gap(); say(W.userFile(far.file), 'good', true) }
     warn(plan.notes.flatMap(n => n.kind === 'private' ? [P.privateFile(n.file)] : W.note[n.kind] ? [W.note[n.kind](n)] : []))
+  }
+  /** The same for a group: how many change and where, then everything that does not, and at the end every skill that does. */
+  function bulkLines(c, { say, facts, warn, gap, about }) {
+    const P = T.PREVIEW_CHANGE, W = T.TOGGLE, B = T.BULK, { request: { action }, plan, toggle: { name } } = c, items = plan?.items || [], turned = items.filter(i => i.state === 'change')
+    say(turned.length ? B.title(action, turned.length, items.length, name) : B.asks(action, name), 'body', true)
+    if (!plan || c.applying) { facts(about); gap(); say(!plan ? B.checking : plan.codex ? W.applying : B.checking); return }
+    const why = new Map(), left = [], already = count(items, i => i.state === 'already'), nowhere = items.filter(i => i.state === 'skipped' && !i.why)
+    for (const i of items) if (i.why) why.set(i.why, [...(why.get(i.why) || []), i.name])
+    if (already) left.push(B.already(action, already))
+    if (nowhere.length) left.push(B.notHere(nowhere.map(i => i.name)))
+    for (const [text, names] of why) left.push(B.stays(names, sentence(text)))
+    if (!plan.ok) {
+      gap(); say(W.cannot, 'body', true); say(sentence(plan.why))
+      facts([...about, ...(plan.file ? [[W.inFile, [tilde(plan.file)]]] : [])])
+      if (left.length) { gap(); left.forEach(text => say(text)) }
+      gap(); say(plan.elsewhere ? W.pickScope : W.pickTab, 'muted')
+      return
+    }
+    const fileOf = agent => tilde(plan.changes.find(x => (x.via === 'json') === (agent === 'claude-code')).file)
+    facts([...about, ...WHO.slice(1).map(a => [a, count(turned, i => i.agents.includes(a))]).filter(([, n]) => n).map(([a, n]) => [agentName(a), [B.file(fileOf(a), n)]]), [P.savedTo, [B.copy('~/.mamemop-backups')]]])
+    const far = plan.notes.find(n => n.kind === 'user-file'), others = action === 'off' ? tools().filter(t => turned.some(i => { const k = skillById().get('skill:' + tilde(i.real)); return k && !i.agents.includes(t) && isOn(k, t) })) : []
+    if (far) { gap(); say(W.userFile(far.file), 'good', true) }
+    warn([...left, ...(others.length ? [B.staysOn(others.map(agentName))] : []), ...plan.notes.flatMap(n => n.kind === 'private' ? [P.privateFile(n.file)] : B.note[n.kind] ? [B.note[n.kind](n)] : [])])
+    facts([[B.skills, [turned.map(i => i.name).join(', ')]]])
   }
   /** Once, right after the first screen: a mamemop that was stopped in the middle of a change left a record of it. */
   function putBackUnfinished() {
@@ -940,7 +975,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   const current = () => { const { row: r } = view(), k = kindNow(); return find || k.list ? r : k.item }
   const fixable = r => !!(r?.fix && canStart() && fixFor(r.fix))
   const canFix = () => { const r = current(); return (focus === 1 || !kindNow().list) && fixable(r) }
-  const canToggle = () => focus === 1 && canStart() && !!current()?.toggle
+  const canToggle = () => focus === 1 && canStart() && !!(current() && requestOf(current()))
 
   // ---- rendering ----
   let theme = startTheme(wanted)
@@ -967,7 +1002,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (refreshing) return say(S.waiting(pending() || T.LABEL.checkingFolders))
     if (said === 'theme') return say(S.theme(themeTitle(theme), THEMES.indexOf(theme) + 1, THEMES.length))
     if (phase === 'help') return say(S.help)
-    if (phase === 'preview' && change.toggle) return !change.plan || change.applying ? say(S.waiting(T.LABEL.checkingCodex)) : change.plan.ok ? say(S.preview) : say(S.cannot, null, 'attention')
+    if (phase === 'preview' && change.toggle) return !change.plan || change.applying ? say(S.waiting(change.toggle.bulk && !change.plan?.codex ? T.LABEL.checkingSkills : T.LABEL.checkingCodex)) : change.plan.ok ? say(S.preview) : say(S.cannot, null, 'attention')
     if (phase === 'preview') return change.undo ? say(S.undoPreview) : say(S.preview)
     if (phase === 'result') return !change.ok ? say(S.failed, null, 'attention') : say(change.undo ? S.fixed : S.undone)
     if (reader) return say(preview(reader.id).redactedCount ? S.hiddenFile : S.file)
@@ -1094,7 +1129,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         ...(find ? [['Esc', 'clear']] : focus ? [['←', drill ? 'back' : 'column']] : k.list ? [['→', 'column']] : k.item.read ? [['Enter', 'read']] : []),
         ...(!focus || v.items.length > 1 ? [['↑↓', 'move']] : []),
         ...(focus && r?.fold ? [['Enter', isOpen(r.fold) ? 'fold' : 'unfold']] : focus && r?.go ? [['Enter', 'open']] : focus && r?.read ? [['Enter', 'read']] : []),
-        ...(canFix() ? [['f', 'fix']] : []), ...(canToggle() ? [['o', toggleOf(current().toggle).action === 'on' ? 'turnOn' : 'turnOff'], ['d', 'delete']] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
+        ...(canFix() ? [['f', 'fix']] : []), ...(canToggle() ? [['o', requestOf(current()).action === 'on' ? 'turnOn' : 'turnOff'], ...(current().toggle ? [['d', 'delete']] : [])] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
         ...(tools().length ? [['Tab', 'agent']] : []), ['/', tab === 'all' && (find ? find.all : !focus) ? 'searchAll' : 'search'], ['?', 'keys'], ['q', 'quit'],
       ])
     }
@@ -1512,8 +1547,8 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (k === 'p') switchScope()
     else if (k === '/') startSearch()
     else if (k === 'f') { if (canFix()) previewFix(proposal(current().fix)) }
-    else if (k === 'o') { if (canToggle()) startToggle(current().toggle) }
-    else if (k === 'd') { if (canToggle()) startToggle(current().toggle, true) }
+    else if (k === 'o') { const r = current(); if (canToggle()) r.bulk ? startBulk(r.bulk) : startToggle(r.toggle) }
+    else if (k === 'd') { if (canToggle() && current().toggle) startToggle(current().toggle, true) }
     else if (k === 'u' && canStart() && undo.length) startUndo(undo.at(-1))
   }
 

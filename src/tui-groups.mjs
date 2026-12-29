@@ -1,6 +1,7 @@
 // Which skills and hooks belong together, and which of them a folded list shows. Pure functions: no files, no terminal, no wording.
-// Only general signs count: where something was installed from, where it lies, what it is called. No app is known by name here.
+// At the end: which groups o can turn on or off as one, and who plans that. Only general signs count: where something was installed from, where it lies, what it is called. No app is known by name here.
 import path from 'node:path'
+import { planLater, planSkills } from './skill-plan.mjs'
 import { isCredentialName, redactInline, REDACTED } from './redact.mjs'
 
 const PAIR = 2, FEW = 3 // how many it takes: a sign that says where things come from needs two, a weaker one three
@@ -122,3 +123,24 @@ export function groupFacts(states) {
 }
 /** Where a group goes that has rows in several parts of a list: with what is on, as soon as one of them is. Else with what could not be checked, and last with what is off. */
 export const sideOf = states => states.includes('on') ? 'on' : states.every(s => s === 'off') ? 'off' : 'unsure'
+
+// ---- turning a whole group on or off ----
+/**
+ * The kinds of groups that o works on, by the second part of their id. agents: the tools whose rules for on and off are known. later(request, where, done): makes the plan
+ * without standing still, and gives back what stops it. now(request, where): the same plan at once, for the moment it is carried out.
+ * A plan is { ok, label, changes, notes, items, seen, codex }, as planSkills() gives it. The preview, the change and its undo go by that alone, so another kind only needs a line here.
+ */
+export const TOGGLERS = {
+  skills: { agents: ['claude-code', 'codex'], later: planLater, now: planSkills },
+}
+export const togglerOf = id => TOGGLERS[id.split(':')[1]] ?? null
+/**
+ * What o asks for on a group: { action, scope, who, items: [{ name, real }] }, or null where it does nothing. who: one of the tools, or 'both' for all of them.
+ * items: [{ name, real, here, on }], here: the tools that have it in this scope, on: those where it is on. As for a single one: off as soon as one is on, else on.
+ */
+export function bulkRequest(id, { who, scope, items }) {
+  const agents = togglerOf(id)?.agents ?? [], asked = who === 'both' ? agents : agents.filter(a => a === who)
+  if (!asked.length || !items.length || id.endsWith(':not')) return null
+  const counts = items.some(i => i.here.some(a => asked.includes(a))) ? (i, a) => i.here.includes(a) : () => true // when all of it is in the other scope, the plan says so
+  return { action: items.some(i => i.on.some(a => asked.includes(a) && counts(i, a))) ? 'off' : 'on', scope, who, items: items.map(({ name, real }) => ({ name, real })) }
+}

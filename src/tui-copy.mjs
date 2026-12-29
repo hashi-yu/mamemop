@@ -89,7 +89,7 @@ export const LABEL = {
   empty: 'Nothing here',
   crashed: 'mamemop crashed (terminal restored):',
   checkingFolders: 'Checking folders…',
-  checkingCodex: 'Checking Codex…',
+  checkingCodex: 'Checking Codex…', checkingSkills: 'Checking skills…',
   search: 'Search', searchAll: 'Search all', searchIn: name => `Search ${name}`,
   noMatch: q => `Nothing matches "${q}"`,
   typeToSearch: 'Type a word, a tool or a file name.',
@@ -206,6 +206,29 @@ export const TOGGLE = {
   },
   userFile: file => `Codex keeps this in your own settings, not in the project: ${file}`,
 }
+// The same for all skills of a group at once.
+const some = (list, most = 8) => list.length > most ? `${list.slice(0, most).join(', ')} and ${list.length - most} more` : list.join(', ')
+export const BULK = {
+  asks: (action, group) => `Turn ${action} the skills in ${group}`,
+  title: (action, n, all, group) => `Turn ${action} ${n < all ? `${n} of ` : ''}${plural(all, 'skill')} in ${group}`,
+  done: (action, n, group) => `Turned ${action} ${plural(n, 'skill')} in ${group}`,
+  checking: 'Checking every skill. Nothing has changed yet.',
+  file: (path, n) => `${path}, ${plural(n, 'skill')}`,
+  copy: path => `${path}, one for all of them`,
+  skills: 'Skills',
+  already: (action, n) => n === 1 ? `1 is ${action} already, so nothing changes there.` : `${n} are ${action} already, so nothing changes there.`,
+  notHere: names => `${names.length} cannot be switched here: ${names.join(', ')}.`,
+  stays: (names, why) => `${names.length === 1 ? '1 stays as it is' : `${names.length} stay as they are`}: ${names.join(', ')}. ${why}`,
+  staysOn: tools => `Stays on in ${tools.join(', ')}.`,
+  note: {
+    ...TOGGLE.note,
+    'value-lost': d => `These are neither just on nor off now: ${some(d.values)}. Turning them on again later does not bring that back. Only undo does.`,
+    'same-name': d => `Claude Code goes by the name, so this counts for these too: ${some(d.paths)}.`,
+    command: d => `It counts for commands with the same name too: ${some(d.paths)}.`,
+    linked: d => `Some of these skills are links. Codex goes by where they lead, so this counts wherever they are used: ${some(d.paths)}.`,
+    'comment-lost': d => `Codex will remove ${plural(d.n, 'comment')} at these rules from ${d.file}. Undo brings ${d.n === 1 ? 'it' : 'them'} back.`,
+  },
+}
 export const RESULT = {
   undoHint: 'Press u to undo this, now or any time until you quit. After that, the command "mamemop backup" can still do it.',
   undone: 'Undone. Everything is back as it was.',
@@ -244,7 +267,7 @@ export const KEYS = [
   ['p', 'Only this project, or all of this Mac'],
   ['/', 'Search the list you are in, or everything from the first column'],
   ['f', 'Preview a fix. Nothing changes until you confirm'],
-  ['o d', 'Turn a skill on or off, or delete it, after a preview'],
+  ['o d', 'Turn a skill or group on or off, or delete a skill, after a preview'],
   ['u', 'Undo the last change'],
   ['t', 'Next theme, saved for next time'],
   ['r', 'Refresh, and ask Codex what it loads'],
