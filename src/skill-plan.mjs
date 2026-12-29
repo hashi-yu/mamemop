@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { findProject } from './collect.mjs'
 import { claudeConfigDir, codexHome } from './config-roots.mjs'
-import { backupRootOf, codexRules, entryOf, identityOf, refusalOf, UNREADABLE_TOML, withoutRule } from './changes.mjs'
+import { backupRootOf, codexRules, entryOf, identityOf, isToml, refusalOf, UNREADABLE_TOML, withoutRule } from './changes.mjs'
 import { codexCommand, editCodexSkills } from './codex-app.mjs'
 import { tomlBool, tomlGet } from './mcp.mjs'
 import { isBlockedCredentialFile, safeReadPreview } from './redact.mjs'
@@ -16,6 +16,8 @@ import { claudeLayers, claudeState, claudeStateIf, dirsBetween, hasRelativeSkill
 
 /**
  * @typedef {{ action: 'on'|'off'|'delete', scope: 'user'|'repo', who: 'both'|'claude-code'|'codex', folder: string, real?: string }} Request   folder: the name on disk, letter by letter. real: where the skill that was chosen really is, when others can have its name
+ * @typedef {{ action: 'on'|'off', scope: 'user'|'repo', who: 'both'|'claude-code'|'codex', items: { name: string, real: string }[] }} BulkRequest   name: how it is called on the screen
+ * @typedef {{ name: string, real: string, state: 'change'|'already'|'skipped', why: string|null, agents: string[] }} BulkItem   agents: where it changes. why: null when it is skipped because it is in none of these tools
  * @typedef {{ ok: true, label: string, changes: object[], notes: { kind: string }[], seen: any, codex: object|null }} Plan   changes: for applyChanges. codex: pass it on as `known`
  * @typedef {{ ok: false, why: string, file: string|null, elsewhere?: boolean, turnOff?: boolean, breaks?: string[] }} Refused   elsewhere: the skill is there, but in the other scope. turnOff: turning it off is the way. breaks: places that need what was to be deleted
  */
@@ -28,20 +30,24 @@ const isThere = p => { try { fs.lstatSync(p); return true } catch { return false
 const listOf = dir => { try { return fs.readdirSync(dir) } catch { return [] } }
 const unique = list => [...new Set(list)]
 class Refusal extends Error { constructor(file, why, more) { super(why); this.answer = { ok: false, why, file, ...more } } }
+class FileRefusal extends Refusal {} // about a whole file, whichever skill is asked for
 
 function contextOf({ action, scope, folder, who, real }, { home = os.homedir(), cwd = process.cwd(), known = null }) {
   const at = path.resolve(cwd), project = findProject(at), where = { home, cwd: at, project }, places = skillPlaces(where)
   const show = p => p === home ? '~' : p.startsWith(home + path.sep) ? '~' + p.slice(home.length) : p
-  const refuse = (file, why, more) => { throw new Refusal(file, `${show(file)} ${why}`, more) }
+  const refuse = (file, why, more) => { throw new Refusal(file, `${show(file)} ${why}`, more) }, refuseFile = (file, why) => { throw new FileRefusal(file, `${show(file)} ${why}`) }
+  const memo = new Map(), once = (key, make) => { if (!memo.has(key)) memo.set(key, make()); return memo.get(key) } // what is the same for every skill of one plan
   // Where the chosen skill is, for these tools if they have it: a place in the other scope when it has none in this one, and then a skill of the same name here is not the one that was meant.
   const own = real ? places.filter(p => p.real === realOf(real)) : [], theirs = own.filter(p => who === 'both' || p.agent === who), chosen = theirs.length ? theirs : own
   const astray = chosen.some(p => p.scope === scope) ? null : chosen[0] ?? null
-  return { action, scope, folder, known, astray, home, cwd: at, project, where, places, show, refuse, of: agent => places.filter(p => p.agent === agent && p.scope === scope && p.folder === folder) }
+  return named({ action, scope, known, astray, home, cwd: at, project, where, places, show, refuse, refuseFile, once }, folder)
 }
+/** The same for the skills with this folder name. */
+const named = (c, folder) => ({ ...c, folder, of: agent => c.places.filter(p => p.agent === agent && p.scope === c.scope && p.folder === folder) })
 
 /** The undo copy of a file holds every private value that is in it. */
 function privateNote(c, file) {
-  const seen = isThere(file) && safeReadPreview(file, { maxLines: Infinity })
+  const seen = c.once(`private ${file}`, () => isThere(file) && safeReadPreview(file, { maxLines: Infinity }))
   return seen && (!seen.ok || seen.blocked || seen.truncated || seen.redactedCount) ? [{ kind: 'private', file: c.show(file) }] : []
 }
 
@@ -55,16 +61,16 @@ function sharedAs({ project, cwd }, file) {
 
 // ---- Claude Code: a word for the folder name, in the settings of the user or in the project's own that are not shared ----
 function planClaude(c) {
-  const { action, scope, folder, refuse, show } = c, layers = claudeLayers(c.where)
+  const { action, scope, folder, refuse, refuseFile, show } = c, layers = c.once('layers', () => claudeLayers(c.where))
   const file = scope === 'user' ? path.join(claudeConfigDir(c.home), 'settings.json') : path.join(c.project.root, '.claude/settings.local.json')
   if (folder === '__proto__') refuse(file, 'cannot hold this folder name: Claude Code passes over it')
   if (scope === 'repo') {
-    const shared = sharedAs(c, file)
-    if (shared) refuse(file, `is the same file as ${show(shared)}, which everyone in this project shares. Please make it a file of its own first`)
+    const shared = c.once('shared', () => sharedAs(c, file))
+    if (shared) refuseFile(file, `is the same file as ${show(shared)}, which everyone in this project shares. Please make it a file of its own first`)
   }
   const layer = layers.find(l => scope === 'user' ? l.kind === 'user' : l.kind !== 'user' && l.file === file)
-  if (!layer) refuse(file, `does not count here: in a subfolder of a worktree, Claude Code does not read it. Start mamemop in ${show(c.project.root)} instead`)
-  if (layer.status === 'ignored') refuse(file, `is not used by Claude Code: ${layer.why}. Please correct that first`)
+  if (!layer) refuseFile(file, `does not count here: in a subfolder of a worktree, Claude Code does not read it. Start mamemop in ${show(c.project.root)} instead`)
+  if (layer.status === 'ignored') refuseFile(file, `is not used by Claude Code: ${layer.why}. Please correct that first`)
 
   const before = Object.hasOwn(layer.overrides, folder) ? layer.overrides[folder] : undefined, isOff = s => s.value === 'off'
   const now = claudeState(scope === 'user' ? [layer] : layers, folder), stronger = s => refuse(s.by, `is stronger, and has this skill ${isOff(s) ? 'off' : 'on'}. This change would have no effect here`)
@@ -79,7 +85,7 @@ function planClaude(c) {
   const works = after.findIndex(value => isOff(claudeStateIf(layers, layer, folder, value)) === (action === 'off'))
   if (works < 0) stronger(claudeStateIf(layers, layer, folder, after.at(-1)))
   const change = { via: 'json', file, path: ['skillOverrides', folder], before, after: after[works] }, why = refusalOf(change)
-  if (why) throw new Refusal(file, why)
+  if (why) throw new FileRefusal(file, why)
   return { changes: [change], notes: [...claudeNotes(c, change), ...privateNote(c, file)] }
 }
 function claudeNotes(c, { file, before }) {
@@ -94,7 +100,7 @@ function claudeNotes(c, { file, before }) {
   if (scope === 'repo') {
     if (realOf(project.root) !== project.mainReal) notes.push({ kind: 'this-worktree' })
     else if (hasWorktrees(project)) notes.push({ kind: 'all-worktrees' })
-    if (project.inRepo && !isThere(file) && spawnSync('git', ['-C', project.root, 'check-ignore', '-q', '--', file], { stdio: 'ignore', timeout: 2000 }).status === 1) notes.push({ kind: 'untracked', file: c.show(file) })
+    if (project.inRepo && !isThere(file) && c.once('untracked', () => spawnSync('git', ['-C', project.root, 'check-ignore', '-q', '--', file], { stdio: 'ignore', timeout: 2000 }).status === 1)) notes.push({ kind: 'untracked', file: c.show(file) })
   }
   return notes
 }
@@ -117,6 +123,13 @@ function askCodex(text, skills, enabled, { cwd, known }) {
   const said = editCodexSkills(text, skills.map(skill => ({ skill, enabled })), { cwd })
   return said.ok ? { key, ok: true, was: skills.map(skill => said.before.get(skill)), comments: lostComments(text, said.text) } : { key, ok: false, why: said.why }
 }
+/** The same for many skills in one question: each has a state before and after, and one that Codex does not turn is no reason against the others. */
+function askCodexEach(text, skills, enabled, { cwd, known }) {
+  const key = crypto.createHash('sha1').update(JSON.stringify(['each', text, skills, enabled, cwd])).digest('hex')
+  if (known?.key === key) return known
+  const said = editCodexSkills(text, skills.map(skill => ({ skill, enabled })), { cwd, each: true })
+  return said.ok ? { key, ok: true, was: skills.map(skill => said.before.get(skill) ?? null), now: skills.map(skill => said.after.get(skill) ?? null), comments: lostComments(text, said.text) } : { key, ok: false, why: said.why }
+}
 function codexConfig({ home, refuse }) {
   const file = path.join(codexHome(home), 'config.toml')
   let text = ''
@@ -126,30 +139,39 @@ function codexConfig({ home, refuse }) {
   }
   return { file, text }
 }
-function planCodex(c) {
-  const { action, scope, refuse } = c, { file, text } = codexConfig(c), enabled = action === 'on'
+/** The settings of Codex, once it is sure that they can be changed at all. */
+function codexToChange(c) {
+  const { refuse } = c, { file, text } = codexConfig(c)
   if (!codexCommand()) refuse(file, 'can only be changed by Codex itself, and the codex command was not found')
   if (hasRelativeSkillRule(text)) refuse(file, 'has a skill rule with a relative path, so it is not known which skill that is about. Please write the whole path first')
   // The same look at the file that comes before the change, without asking Codex once more.
   const why = refusalOf({ via: 'path', path: realOf(file), after: { kind: 'absent' } })
   if (why) throw new Refusal(file, why)
-
+  return { file, text }
+}
+const BY_NAME = '. That is usually a rule with a name or with ~. Please change it by hand first'
+function planCodex(c) {
+  const { action, refuse } = c, { file, text } = codexToChange(c), enabled = action === 'on'
   let skills = unique(c.of('codex').map(p => realOf(path.join(p.real, 'SKILL.md')))), said = askCodex(text, skills, enabled, c)
   if (said.ok && said.was.includes(enabled)) { // some are as they should be already, and must not get a rule
     skills = skills.filter((_, i) => said.was[i] !== enabled)
     if (!skills.length) return null
     said = askCodex(text, skills, enabled, c)
   }
-  if (!said.ok) refuse(file, `could not be changed by Codex: ${said.why}${/^another rule/.test(said.why) ? '. That is usually a rule with a name or with ~. Please change it by hand first' : ''}`)
-  const notes = [], root = realOf(c.project.root) + path.sep, outside = skills.filter(p => !p.startsWith(root))
+  if (!said.ok) refuse(file, `could not be changed by Codex: ${said.why}${/^another rule/.test(said.why) ? BY_NAME : ''}`)
+  return { changes: codexChanges(c, file, skills), notes: codexNotes(c, file, skills, said.comments), said }
+}
+const codexChanges = (c, file, skills) => skills.map(skill => ({ via: 'codex-skill', file, skill, before: c.action !== 'on', after: c.action === 'on', cwd: c.cwd }))
+function codexNotes(c, file, skills, comments) {
+  const { scope } = c, notes = [], root = realOf(c.project.root) + path.sep, outside = skills.filter(p => !p.startsWith(root))
   if (scope === 'repo') notes.push({ kind: 'user-file', file: c.show(file) })
   if (scope === 'repo' && outside.length) notes.push({ kind: 'linked', paths: outside.map(c.show) })
   if (scope === 'repo' && (hasWorktrees(c.project) || realOf(c.project.root) !== c.project.mainReal)) notes.push({ kind: 'one-folder' })
-  if (said.comments) notes.push({ kind: 'comment-lost', file: c.show(file), n: said.comments })
+  if (comments) notes.push({ kind: 'comment-lost', file: c.show(file), n: comments })
   const profiles = listOf(path.dirname(file)).filter(n => n.endsWith('.config.toml')).map(n => path.join(path.dirname(file), n)).filter(f => { try { return !isBlockedCredentialFile(f) && isFile(f) && /skills/.test(fs.readFileSync(f, 'utf8')) } catch { return false } })
   if (profiles.length) notes.push({ kind: 'profile', files: profiles.map(c.show) })
   notes.push(...privateNote(c, file))
-  return { changes: skills.map(skill => ({ via: 'codex-skill', file, skill, before: !enabled, after: enabled, cwd: c.cwd })), notes, said }
+  return notes
 }
 
 // ---- deleting: the folder or the link goes into the undo copy, and with it the settings that were only about it ----
@@ -279,14 +301,20 @@ export function asksCodex(request, where = {}) {
   try { return rulesFor(c).blocks.length > 0 } catch (err) { if (err instanceof Refusal) return false; throw err }
 }
 
+/** The tools that a request is about, of those that are set up here. */
+function agentsFor(c, who) {
+  const { action, scope, project, home, refuse } = c
+  if (scope === 'repo' && realOf(project.root) === realOf(home)) refuse(project.root, 'is your home folder, so there is no project here with settings of its own')
+  const asked = who === 'both' ? Object.keys(NAMES) : [who], codexIsHere = hasCodex(home)
+  if (who === 'codex' && !codexIsHere && action !== 'delete') throw new Refusal(null, 'Codex is not set up on this Mac')
+  return asked.filter(agent => agent !== 'codex' || codexIsHere || action === 'delete')
+}
+
 /** The plan for one skill folder, or why there is none. Only reads. @returns {Plan | Refused} */
 export function planSkill(request, where = {}) {
   const c = contextOf(request, where), { action, scope, folder, refuse } = c
   try {
-    if (scope === 'repo' && realOf(c.project.root) === realOf(c.home)) refuse(c.project.root, 'is your home folder, so there is no project here with settings of its own')
-    const asked = request.who === 'both' ? Object.keys(NAMES) : [request.who], codexIsHere = hasCodex(c.home)
-    if (request.who === 'codex' && !codexIsHere && action !== 'delete') throw new Refusal(null, 'Codex is not set up on this Mac')
-    const agents = asked.filter(agent => agent !== 'codex' || codexIsHere || action === 'delete'), found = agents.filter(agent => c.of(agent).length)
+    const agents = agentsFor(c, request.who), found = agents.filter(agent => c.of(agent).length)
     const inOtherScope = p => refuse(p.entry, scope === 'user' ? 'belongs to this project, not to all projects' : 'is there for all projects, and not a skill of this one', { elsewhere: true })
     if (found.length && c.astray) inOtherScope(c.astray)
     if (!found.length) {
@@ -311,12 +339,87 @@ export function planSkill(request, where = {}) {
   } catch (err) { if (err instanceof Refusal) return err.answer; throw err }
 }
 
+// ---- many skills in one plan ----
+/** One note of each kind for each file, with what all of them name. */
+function mergeNotes(notes) {
+  const out = new Map()
+  for (const note of notes) {
+    const key = `${note.kind} ${note.file ?? ''}`, at = out.get(key) ?? {}
+    out.set(key, Object.fromEntries(Object.entries(note).map(([k, v]) => [k, Array.isArray(v) ? unique([...(at[k] ?? []), ...v]) : v])))
+  }
+  return [...out.values()]
+}
+/**
+ * The plan for many skills at once, as one change that is undone as one. A skill is known by where it really is, so one of the same name somewhere else is never taken for it.
+ * A skill that one of the tools cannot turn is left out for all of them, with the reason. What is wrong with a whole settings file stops everything. Only reads, and asks Codex at most once.
+ * @param {BulkRequest} request @returns {Plan & { items: BulkItem[] } | Refused & { items?: BulkItem[] }}
+ */
+export function planSkills(request, where = {}) {
+  const c = contextOf({ ...request, folder: null, real: null }, where), { action, scope, show } = c, enabled = action === 'on'
+  try {
+    const agents = agentsFor(c, request.who), reals = new Map(request.items.map(({ name, real }) => [realOf(real), name]))
+    const items = [...reals].map(([real, name]) => {
+      const all = c.places.filter(p => p.real === real && agents.includes(p.agent)), mine = all.filter(p => p.scope === scope), of = agent => mine.filter(p => p.agent === agent)
+      const names = unique(of('claude-code').map(p => p.folder)), mds = unique(of('codex').map(mdOf))
+      return { name, real, names, mds, away: !mine.length && all.length > 0, why: null, parts: [] }
+    })
+    const isHere = it => it.names.length + it.mds.length > 0, elsewhere = scope === 'user' ? 'this project, not to all projects' : 'all projects, not only to this one'
+    if (!items.some(isHere) && items.some(it => it.away)) throw new Refusal(null, `These skills belong to ${elsewhere}`, { elsewhere: true })
+    for (const it of items) if (it.away) it.why = `It belongs to ${elsewhere}`
+
+    for (const it of items) try {
+      for (const folder of it.names) {
+        const part = planClaude(named(c, folder))
+        if (part) it.parts.push({ agent: 'claude-code', folder, ...part })
+      }
+    } catch (err) { if (!(err instanceof Refusal) || err instanceof FileRefusal) throw err; it.why = err.message }
+
+    const asked = items.filter(it => !it.why && it.mds.length), all = unique(asked.flatMap(it => it.mds))
+    let said = null, config = null
+    if (all.length) {
+      const { file, text } = codexToChange(c)
+      if (!isToml(text)) c.refuse(file, UNREADABLE_TOML)
+      config = file; said = askCodexEach(text, all, enabled, c)
+      if (!said.ok) c.refuse(file, `could not be changed by Codex: ${said.why}`)
+      for (const it of asked) for (const md of it.mds) {
+        const i = all.indexOf(md)
+        if (said.was[i] === null) it.why = 'Codex does not list this skill'
+        else if (said.now[i] !== enabled) it.why = `${show(file)} has another rule that decides about this skill${BY_NAME}`
+        else if (said.was[i] !== enabled) it.parts.push({ agent: 'codex', md })
+      }
+    }
+    // One setting can be about several skills. When one of them stays as it is, so do the others.
+    const holds = it => [...it.names.map(n => `name ${n}`), ...it.mds]
+    for (let stuck = items.filter(it => it.why); stuck.length;) {
+      const held = new Set(stuck.flatMap(holds))
+      stuck = items.filter(it => !it.why && holds(it).some(h => held.has(h)))
+      for (const it of stuck) it.why = 'It shares a setting with a skill that stays as it is'
+    }
+
+    const turned = items.filter(it => !it.why && it.parts.length), told = items.map(it => {
+      const state = turned.includes(it) ? 'change' : it.why || !isHere(it) ? 'skipped' : 'already'
+      return { name: it.name, real: it.real, state, why: it.why, agents: state === 'change' ? agents.filter(a => it.parts.some(p => p.agent === a)) : [] }
+    })
+    if (!turned.length) throw new Refusal(null, told.every(it => it.state === 'already') ? `These skills are ${action} already` : `None of these skills can be turned ${action} here`, { items: told })
+    const parts = turned.flatMap(it => it.parts.map(p => ({ ...p, name: it.name }))), claude = [...new Map(parts.filter(p => p.folder !== undefined).map(p => [p.folder, p])).values()], mds = unique(parts.flatMap(p => p.md ?? []))
+    // Names that are in use for something else too. All names of a skill change here, so its own are none of them.
+    const own = p => p.scope === scope && turned.some(it => it.real === p.real), twins = c.places.filter(p => p.agent === 'claude-code' && !own(p) && claude.some(x => x.folder === p.folder))
+    const notes = mergeNotes([
+      ...claude.flatMap(p => p.notes.filter(n => !['same-name', 'other-name'].includes(n.kind)).map(n => n.kind === 'value-lost' ? { kind: n.kind, values: [`${p.name} ("${n.value}")`] } : n)),
+      ...(twins.length ? [{ kind: 'same-name', paths: twins.map(p => show(p.entry)) }] : []),
+      ...(mds.length ? codexNotes(c, config, mds, said.comments) : []),
+    ])
+    const changes = [...claude.flatMap(p => p.changes), ...(mds.length ? codexChanges(c, config, mds) : [])]
+    return { ok: true, label: `skills-${action}`, changes, notes, items: told, seen: JSON.parse(JSON.stringify([changes, notes, told])), codex: said }
+  } catch (err) { if (err instanceof Refusal) return err.answer; throw err }
+}
+
 // ---- without standing still ----
 const HERE = fileURLToPath(import.meta.url)
-/** The same in a process of its own, because Codex can take seconds: done(plan) is called once, unless the function that this gives back was called before. */
+/** The same, for one skill or for many, in a process of its own, because Codex can take seconds: done(plan) is called once, unless the function that this gives back was called before. */
 export function planLater(request, { home, cwd }, done) {
   let out = '', over = false
-  const child = spawn(process.execPath, [HERE, 'plan', JSON.stringify({ request, where: { home, cwd } })], { stdio: ['ignore', 'pipe', 'ignore'] })
+  const child = spawn(process.execPath, [HERE, 'plan'], { stdio: ['pipe', 'pipe', 'ignore'] })
   const end = () => {
     if (over) return
     over = true
@@ -327,9 +430,11 @@ export function planLater(request, { home, cwd }, done) {
   child.stdout.setEncoding('utf8').on('data', text => { out += text })
   child.on('error', end)
   child.on('close', end)
+  child.stdin.on('error', () => {}) // it can be stopped before it has read everything
+  child.stdin.end(JSON.stringify({ request, where: { home, cwd } })) // many skills do not fit into an argument
   return () => { over = true; child.kill('SIGTERM') }
 }
 if (process.argv[2] === 'plan' && process.argv[1] && realOf(process.argv[1]) === realOf(HERE)) {
-  const { request, where } = JSON.parse(process.argv[3])
-  process.stdout.write(JSON.stringify(planSkill(request, where)))
+  const { request, where } = JSON.parse(fs.readFileSync(0, 'utf8'))
+  process.stdout.write(JSON.stringify((request.items ? planSkills : planSkill)(request, where)))
 }

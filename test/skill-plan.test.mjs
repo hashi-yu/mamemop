@@ -7,9 +7,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { applyChanges, undoRecord } from '../src/changes.mjs'
+import { applyChanges, inspectUndo, recoverUnfinished, undoRecord } from '../src/changes.mjs'
 import { findProject } from '../src/collect.mjs'
-import { asksCodex, planLater, planSkill } from '../src/skill-plan.mjs'
+import { asksCodex, planLater, planSkill, planSkills } from '../src/skill-plan.mjs'
 import { claudeLayers, claudeState, claudeStateIf } from '../src/skill-state.mjs'
 
 const REAL = { HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR }
@@ -318,7 +318,7 @@ test('local-is-shared: one that became such a link after the preview is refused 
 
 test('fifo: a named pipe in place of settings never makes a plan wait', t => {
   // In a process of its own, because a plan that waits would stop this one too.
-  const ask = (l, who) => JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../src/skill-plan.mjs', import.meta.url)), 'plan', JSON.stringify({ request: { action: 'off', scope: 'user', who, folder: 'alpha' }, where: { home: l.home, cwd: l.repo } })], { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' }))
+  const ask = (l, who) => JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../src/skill-plan.mjs', import.meta.url)), 'plan'], { input: JSON.stringify({ request: { action: 'off', scope: 'user', who, folder: 'alpha' }, where: { home: l.home, cwd: l.repo } }), encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' }))
   const pipe = (l, rel) => { fs.rmSync(l.at(rel), { force: true }); fs.mkdirSync(path.dirname(l.at(rel)), { recursive: true }); execFileSync('mkfifo', [l.at(rel)]) }
   for (const codex of [false, true]) {
     const l = lab(t, { codex })
@@ -577,4 +577,139 @@ test('4: off, then deleted: the delete is undone first, and then both are gone',
   const off = applyChanges(l.plan('off', ...args), o), del = applyChanges(DEL(l, ...args), o); assert.ok(off.ok && del.ok, del.why)
   const now = l.tree(), no = undoRecord(off.id, o); assert.deepEqual([no.ok, l.tree()], [false, now]); assert.match(no.why, /undone first/)
   assert.ok(undoRecord(del.id, o).ok); assert.equal(l.codexSays('rskill', 'repo/.agents/skills'), 'off'); assert.ok(undoRecord(off.id, o).ok); assert.deepEqual(l.tree(), start)
+})
+
+// ---- many skills as one change ----
+/** plan: for these folders, each { name, real } as a list has them. at: where each of them is, below the lab. */
+function many(l, { cwd = 'repo' } = {}) {
+  const items = (...rels) => rels.map(rel => ({ name: path.basename(rel), real: l.at(rel) })), where = { home: l.home, cwd: l.at(cwd) }
+  const plan = (action, list, { who = 'both', scope = 'user', ...more } = {}) => planSkills({ action, scope, who, items: list }, { ...where, ...more })
+  const apply = (p, request) => applyChanges(() => planSkills(request, { ...where, known: p.codex }), { expect: p.seen, homeDir: l.home })
+  const undo = r => undoRecord(r.id, { homeDir: l.home })
+  return { items, where, plan, apply, undo, states: p => Object.fromEntries((p.items ?? []).map(i => [i.name, i.state])), off: () => Object.keys(JSON.parse(l.read(USER) ?? '{}').skillOverrides ?? {}), rules: () => (l.read(CONFIG) ?? '').split('[[skills.config]]').length - 1 }
+}
+const HUB = n => `home/.agents/skills/${n}`
+
+test('group: all on goes off and all off goes on, as one change with one undo', t => {
+  const l = lab(t), m = many(l), list = m.items(HUB('alpha'), HUB('beta')), before = l.tree(), p = m.plan('off', list)
+  assert.equal(p.ok, true, p.why); assert.deepEqual(l.tree(), before)
+  assert.deepEqual([m.states(p), p.label, p.changes.map(c => c.via), p.items.map(i => i.agents)], [{ alpha: 'change', beta: 'change' }, 'skills-off', ['json', 'json', 'codex-skill', 'codex-skill'], [['claude-code', 'codex'], ['claude-code', 'codex']]])
+  const r = m.apply(p, { action: 'off', scope: 'user', who: 'both', items: list }); assert.ok(r.ok, r.why)
+  for (const n of ['alpha', 'beta']) assert.deepEqual([l.claude(n), l.codexSays(n)], ['off', 'off'])
+  const again = m.plan('off', list); assert.deepEqual([again.ok, again.why, again.file, m.states(again)], [false, 'These skills are off already', null, { alpha: 'already', beta: 'already' }])
+  const mid = l.tree(), on = m.plan('on', list), q = applyChanges(on, { homeDir: l.home }); assert.ok(q.ok, q.why)
+  for (const n of ['alpha', 'beta']) assert.deepEqual([l.claude(n), l.codexSays(n)], ['on', 'on'])
+  assert.ok(m.undo(q).ok); assert.deepEqual(l.tree().filter(x => !x.includes('.mamemop')), mid.filter(x => !x.includes('.mamemop')))
+  assert.ok(m.undo(r).ok); assert.deepEqual(l.tree(), before)
+})
+test('group: only what is not as wanted yet is written, so one undo brings the mixed states back', t => {
+  const l = lab(t), m = many(l); l.write(USER, over({ alpha: 'off' })); l.rule(`path = "${l.md('beta')}"`)
+  l.skill(HUB('gamma')); l.write(USER, over({ alpha: 'off', solo: 'off' })); const before = l.tree(), n = l.calls()
+  const p = m.plan('off', m.items(HUB('alpha'), HUB('beta'), HUB('gamma'), 'home/.claude/skills/solo', 'home/nowhere'))
+  assert.equal(l.calls(), n + 1, 'also when some are off already')
+  assert.deepEqual(m.states(p), { alpha: 'change', beta: 'change', gamma: 'change', solo: 'already', nowhere: 'skipped' })
+  assert.deepEqual(p.items.map(i => i.agents), [['codex'], ['claude-code'], ['codex'], [], []]); assert.equal(p.items.at(-1).why, null)
+  assert.deepEqual(p.changes.map(c => c.path?.[1] ?? path.basename(path.dirname(c.skill))), ['beta', 'alpha', 'gamma'])
+  const r = applyChanges(p, { homeDir: l.home }); assert.ok(r.ok, r.why); assert.equal(m.rules(), 3)
+  assert.ok(m.undo(r).ok); assert.deepEqual(l.tree(), before)
+})
+test('group: a skill that one tool cannot turn is left out for both, and the others change', t => {
+  const l = lab(t), m = many(l); l.skill(HUB('gamma')); l.write(SHARED, over({ alpha: 'on' })); l.rule('name = "beta"')
+  const before = l.tree(), p = m.plan('on', m.items(HUB('beta'), HUB('gamma')))
+  assert.deepEqual([p.ok, p.why, m.states(p)], [false, 'None of these skills can be turned on here', { beta: 'skipped', gamma: 'already' }]); assert.match(p.items[0].why, /config\.toml has another rule .* by hand first/)
+  const q = m.plan('off', m.items(HUB('alpha'), HUB('beta'), HUB('gamma')))
+  assert.deepEqual(m.states(q), { alpha: 'skipped', beta: 'change', gamma: 'change' }); assert.match(q.items[0].why, /^~?.*settings\.json is stronger, and has this skill on/)
+  assert.ok(!JSON.stringify(q.changes).includes('alpha')); assert.deepEqual(q.items[1].agents, ['claude-code'])
+  const r = applyChanges(q, { homeDir: l.home }); assert.ok(r.ok, r.why); assert.equal(l.codexSays('alpha'), 'on'); assert.ok(m.undo(r).ok); assert.deepEqual(l.tree(), before)
+})
+test('group: a rule by name stops only the skill it is about', t => {
+  const l = lab(t), m = many(l), n0 = l.calls(); l.write(USER, over({ alpha: 'off', beta: 'off' })); l.rule('name = "beta"'); l.rule(`path = "${l.md('alpha')}"`)
+  const p = m.plan('on', m.items(HUB('alpha'), HUB('beta'))); assert.equal(l.calls(), n0 + 1)
+  assert.deepEqual(m.states(p), { alpha: 'change', beta: 'skipped' }); assert.deepEqual(p.items[0].agents, ['claude-code', 'codex'])
+  const r = applyChanges(p, { homeDir: l.home }); assert.ok(r.ok, r.why); assert.deepEqual([l.claude('alpha'), l.codexSays('alpha'), l.claude('beta')], ['on', 'on', 'off'])
+})
+test('group: nothing that o works on, and a file that cannot be changed, stop it with one reason', t => {
+  const l = lab(t), m = many(l); l.skill('home/.pi/agent/skills/pionly')
+  const none = m.plan('off', m.items('home/.pi/agent/skills/pionly')); assert.deepEqual([none.ok, none.file, none.elsewhere, none.items[0].state, none.items[0].why], [false, null, undefined, 'skipped', null])
+  const before = l.read(CONFIG), list = m.items(HUB('alpha'), HUB('beta')), n = l.calls()
+  l.write(USER, '{ broken'); let p = m.plan('off', list); assert.deepEqual([p.ok, p.file, p.items], [false, l.at(USER), undefined]); assert.match(p.why, /not valid JSON/); assert.equal(l.calls(), n)
+  assert.equal(m.plan('off', list, CX).ok, true, 'the other tool alone still works'); fs.rmSync(l.at(USER))
+  fs.writeFileSync(l.at(CONFIG), `${before}[broken`); p = m.plan('off', list); assert.deepEqual([p.ok, p.file, l.calls()], [false, l.at(CONFIG), n + 1]); assert.match(p.why, /config\.toml /)
+  fs.rmSync(l.at(CONFIG)); fs.mkdirSync(l.at(CONFIG)); p = m.plan('off', list); assert.deepEqual([p.ok, p.file], [false, l.at(CONFIG)]); assert.equal(m.plan('off', list, CC).ok, true)
+  fs.rmdirSync(l.at(CONFIG)); l.write(CONFIG, before); l.write('hang', ''); const start = performance.now(); p = m.plan('off', list); assert.match(p.why, /no answer within 3 seconds/); assert.ok(performance.now() - start < 3500)
+})
+test('group: settings of the other scope and skills of the same name there are neither read as a reason nor touched', t => {
+  const l = lab(t), m = many(l); l.skill('repo/.claude/skills/alpha'); l.skill('repo/.agents/skills/alpha'); l.write(LOCAL, '{ broken'); l.write(SHARED, '[]')
+  const theirs = () => l.tree().filter(x => x.startsWith('repo/')), before = theirs(), p = m.plan('off', m.items(HUB('alpha'), HUB('beta')))
+  assert.equal(p.ok, true, p.why); assert.ok(p.changes.every(c => c.file.startsWith(l.home) && !c.skill?.startsWith(l.repo)))
+  assert.deepEqual(p.notes.find(n => n.kind === 'same-name').paths, [l.at('repo/.claude/skills/alpha')])
+  assert.ok(applyChanges(p, { homeDir: l.home }).ok); assert.deepEqual(theirs(), before)
+  const away = m.plan('off', m.items('repo/.agents/skills/rskill', 'repo/.claude/skills/rskill')); assert.deepEqual([away.ok, away.elsewhere], [false, true])
+  const mixed = m.plan('on', m.items(HUB('alpha'), 'repo/.agents/skills/rskill')); assert.deepEqual(m.states(mixed), { alpha: 'change', rskill: 'skipped' }); assert.match(mixed.items[1].why, /belongs to this project/)
+})
+test('group: in a project everything goes where that project keeps it', t => {
+  const l = lab(t), m = many(l), before = l.tree(), p = m.plan('off', m.items('repo/.agents/skills/rskill', 'repo/.claude/skills/rskill'), REPO)
+  assert.deepEqual(p.changes.map(c => c.file), [l.at(LOCAL), l.at(CONFIG)]); assert.deepEqual(p.items.map(i => i.agents), [['codex'], ['claude-code']]); assert.deepEqual(p.notes.map(n => n.kind).sort(), ['untracked', 'user-file'])
+  const r = applyChanges(p, { homeDir: l.home }); assert.ok(r.ok, r.why); assert.ok(m.undo(r).ok); assert.deepEqual(l.tree(), before)
+})
+test('group: what two skills share is written once, and stays when one of them has to stay', t => {
+  const l = lab(t), m = many(l); for (const n of ['one', 'two']) { fs.mkdirSync(l.at(HUB(n)), { recursive: true }); fs.symlinkSync(l.md('alpha'), l.at(HUB(n), 'SKILL.md')) }
+  const list = m.items(HUB('alpha'), HUB('one'), HUB('two'), HUB('alpha')), p = m.plan('off', list, CX)
+  assert.deepEqual([p.items.length, p.changes.length, p.changes[0].skill], [3, 1, l.md('alpha')])
+  assert.ok(applyChanges(p, { homeDir: l.home }).ok)
+  const k = lab(t), n = many(k); k.link(`../../.agents/skills/alpha`, 'home/.claude/skills/again'); k.write(SHARED, over({ again: 'on' }))
+  fs.mkdirSync(k.at(HUB('one'))); fs.symlinkSync(k.md('alpha'), k.at(HUB('one'), 'SKILL.md'))
+  const q = n.plan('off', n.items(HUB('alpha'), HUB('one'), HUB('beta'))); assert.deepEqual(n.states(q), { alpha: 'skipped', one: 'skipped', beta: 'change' }); assert.match(q.items[1].why, /shares a setting/)
+})
+test('group: every name that Claude Code has for a skill goes with it, and what gets lost is said once for all', t => {
+  const l = lab(t), m = many(l); l.link('../../.agents/skills/alpha', 'home/.claude/skills/again'); l.write(USER, over({ alpha: 'name-only', beta: 'user-invocable-only' })); l.write('home/.claude/commands/alpha.md', ''); l.write('home/.claude/commands/beta.md', '')
+  const p = m.plan('off', m.items(HUB('alpha'), HUB('beta')), CC); assert.deepEqual(p.changes.map(c => c.path[1]).sort(), ['again', 'alpha', 'beta'])
+  assert.deepEqual(p.notes, [{ kind: 'value-lost', values: ['alpha ("name-only")', 'beta ("user-invocable-only")'] }, { kind: 'command', paths: ['~/.claude/commands/alpha.md', '~/.claude/commands/beta.md'] }])
+})
+
+const SIXTY = Array.from({ length: 60 }, (_, i) => `kit-${String(i).padStart(2, '0')}`)
+function sixty(t) {
+  const l = lab(t), m = many(l); for (const n of SIXTY) { l.skill(HUB(n)); l.link(`../../.agents/skills/${n}`, `home/.claude/skills/${n}`) }
+  l.write(USER, over({ 'kit-03': 'off' })); l.rule(`path = "${l.md('kit-05')}"`)
+  return { l, m, request: { action: 'off', scope: 'user', who: 'both', items: m.items(...SIXTY.map(HUB)) } }
+}
+test('60 skills: Codex is started once for the plan and once for the change, and not for the undo', async t => {
+  const { l, m, request } = sixty(t), before = l.tree(), n = l.calls(), p = await new Promise(done => planLater(request, m.where, done))
+  assert.equal(p.ok, true, p.why); assert.equal(l.calls(), n + 1); assert.equal(p.changes.length, 118); assert.deepEqual(l.tree(), before)
+  const r = m.apply(p, request); assert.ok(r.ok, r.why); assert.equal(l.calls(), n + 2); assert.equal(m.off().length, 60); assert.equal(m.rules(), 60)
+  assert.ok(m.undo(r).ok); assert.equal(l.calls(), n + 2); assert.deepEqual(l.tree(), before); assert.deepEqual(fs.readdirSync(l.at('tmp')), [])
+})
+test('60 skills: when the second file cannot be written, both are as they were to the last byte', t => {
+  const { l, m, request } = sixty(t), before = l.tree(), p = m.plan('off', request.items), real = fs.renameSync; let failed = 0
+  fs.renameSync = (from, to) => { if (to === l.at(CONFIG)) { failed++; assert.equal(m.off().length, 60, 'the first file is written by then'); throw Object.assign(new Error('EIO'), { code: 'EIO' }) } return real(from, to) }
+  let r; try { r = m.apply(p, request) } finally { fs.renameSync = real }
+  assert.deepEqual([r.ok, r.kept, failed], [false, null, 1]); assert.deepEqual(l.tree(), before)
+})
+test('60 skills: an edit made since stays, and Codex is not started once for each of them', t => {
+  const { l, m, request } = sixty(t), p = m.plan('off', request.items), r = m.apply(p, request); assert.ok(r.ok, r.why)
+  l.write(USER, JSON.stringify({ ...JSON.parse(l.read(USER)), theirs: 1 }, null, 2)); fs.writeFileSync(l.at(CONFIG), `later = 1\n${l.read(CONFIG)}`)
+  const n = l.calls(), look = inspectUndo(r.id, { homeDir: l.home }), one = l.calls() - n; assert.deepEqual(look.rows.map(x => x.state), ['spot', 'spot']); assert.ok(one <= 2, `${one} starts`)
+  assert.ok(m.undo(r).ok); assert.ok(l.calls() - n <= 6, `${l.calls() - n} starts`)
+  assert.deepEqual(JSON.parse(l.read(USER)), { skillOverrides: { 'kit-03': 'off' }, theirs: 1 }); assert.match(l.read(CONFIG), /^later = 1\n/); assert.equal(m.rules(), 1); assert.ok(l.read(CONFIG).includes(l.md('kit-05')))
+})
+test('60 skills: one that was turned back by hand is no obstacle, and one set to something else is', t => {
+  const { l, m, request } = sixty(t), p = m.plan('off', request.items), r = m.apply(p, request); assert.ok(r.ok, r.why)
+  const now = JSON.parse(l.read(USER)), rule = `\n[[skills.config]]\npath = ${JSON.stringify(l.md('kit-10'))}\nenabled = false\n`, text = l.read(CONFIG); assert.ok(text.includes(rule))
+  fs.writeFileSync(l.at(CONFIG), text.replace(rule, '')); delete now.skillOverrides['kit-10']; l.write(USER, now)
+  assert.deepEqual(inspectUndo(r.id, { homeDir: l.home }).rows.map(x => x.state), ['spot', 'spot'])
+  l.write(USER, { skillOverrides: { ...now.skillOverrides, 'kit-11': 'name-only' } }); const before = l.tree(), no = m.undo(r); assert.equal(no.ok, false); assert.match(no.why, /edited after this change, in the same place/); assert.deepEqual(l.tree(), before)
+  l.write(USER, now); assert.ok(m.undo(r).ok); assert.deepEqual([m.off(), m.rules()], [['kit-03'], 1])
+})
+test('60 skills: a change that was stopped halfway is put back as a whole', t => {
+  const { l, m, request } = sixty(t), before = l.tree(), was = l.read(CONFIG)
+  for (const half of [true, false]) {
+    const p = m.plan('off', request.items), r = m.apply(p, request), file = path.join(r.dir, 'manifest.json'); assert.ok(r.ok, r.why)
+    if (half) fs.writeFileSync(l.at(CONFIG), was) // stopped between the two files
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"state": "done"', '"state": "applying"').replace(/"pid": \d+/, '"pid": 99999999'))
+    assert.deepEqual(recoverUnfinished({ homeDir: l.home }).map(x => [x.ok, x.label]), [[true, 'skills-off']]); assert.deepEqual(l.tree(), before)
+  }
+})
+test('group: what turned up since the preview stops it, and the new plan is given back', t => {
+  const l = lab(t), m = many(l), request = { action: 'off', scope: 'user', who: 'both', items: m.items(HUB('alpha'), HUB('beta')) }, p = m.plan('off', request.items)
+  l.write(USER, over({ beta: 'off' })); const before = l.tree(), r = m.apply(p, request); assert.deepEqual([r.ok, r.moved, r.plan.ok, m.states(r.plan)], [false, true, true, { alpha: 'change', beta: 'change' }]); assert.deepEqual(l.tree(), before)
 })
