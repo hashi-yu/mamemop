@@ -18,8 +18,10 @@ mamemop lives in your terminal and keeps track of what you installed across Clau
 
 The name is *mame* (豆, a bean, and *まめ*, taking steady care of small things) + *mop*.
 
+**100% local.** mamemop itself makes no network calls and has no telemetry. It reads the files on your Mac, and changes one only after you confirm.
+
 <p align="center">
-  <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/tui.svg" alt="mamemop tui in three columns: kinds of things, what is worth a look, and the details of an exposed key, with the bean below" width="100%">
+  <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/tui.svg" alt="mamemop tui in three columns: kinds of things, what is worth a look, and the details of an exposed key, with the bean at the bottom left" width="100%">
 </p>
 
 ## Quick Start
@@ -41,7 +43,7 @@ Needs macOS, Node.js 20+, and a 24-bit color terminal (Ghostty, WezTerm, kitty, 
   <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/bean-worried.svg" alt="Oops!" width="54">
 </p>
 
-A little pixel bean sits below the details and watches your setup with you. Active skills sprout, off skills stay asleep, exposed keys get an "Oops!", clutter gets a "Psst!", and private values stay covered ("Shh.").
+A little pixel bean sits below the list of kinds and watches your setup with you. Active skills sprout, off skills stay asleep, exposed keys get an "Oops!", clutter gets a "Psst!", and private values stay covered ("Shh.").
 
 - Shows the real on/off state Claude Code and Codex actually load, including which file turned a skill off.
 - Folds skills and hooks that belong together into one row, and points out copies of the same skill that differ.
@@ -51,7 +53,7 @@ A little pixel bean sits below the details and watches your setup with you. Acti
 - Runs on plain Node.js with zero dependencies.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/skills.svg" alt="mamemop Skills screen: active and sleeping skills across Claude Code and Codex, with details and the bean below" width="100%">
+  <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/skills.svg" alt="mamemop Skills screen: active and sleeping skills across Claude Code and Codex, with details and the bean at the bottom left" width="100%">
   <br>
   <sub>See which skills are awake, and toggle or delete them with a preview.</sub>
 </p>

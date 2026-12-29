@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1084 662" width="1084" height="662" role="img" aria-labelledby="t d">
 <title id="t">mamemop tui: Worth a look, with a key in plain text selected</title>
-<desc id="d">The three columns of mamemop at 110 by 30. Above are tabs for All and for each of five AI tools. On the left are the kinds of things: This Mac, Worth a look, Skills, MCP Servers and more, each with its count. In the middle is what is worth a look, with a key in plain text selected. On the right are the file the key is in, why it matters and what you can do. Below that the bean mascot with its mop says Oops! Example data.</desc>
+<desc id="d">The three columns of mamemop at 110 by 30. Above are tabs for All and for each of five AI tools. On the left are the kinds of things: This Mac, Worth a look, Skills, MCP Servers and more, each with its count. In the middle is what is worth a look, with a key in plain text selected. On the right are the file the key is in, why it matters and what you can do. At the bottom left the bean mascot with its mop says Oops! Example data.</desc>
 <style>text{font:16px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;white-space:pre}.b{font-weight:700}</style>
 <rect x=".5" y=".5" width="1083" height="661" rx="12" fill="#151515" stroke="#454545"/>
 <circle cx="26" cy="24" r="5.5" fill="#454545"/>
@@ -25,8 +25,9 @@
 <rect x="254" y="148" width="336" height="360" fill="#303030" shape-rendering="crispEdges"/>
 <rect x="14" y="148" width="240" height="460" fill="#202020" shape-rendering="crispEdges"/>
 <rect x="590" y="168" width="480" height="340" fill="#454545" shape-rendering="crispEdges"/>
-<rect x="254" y="508" width="816" height="100" fill="#303030" shape-rendering="crispEdges"/>
-<g id="bean" transform="translate(618.8 528) scale(3.75)" shape-rendering="crispEdges">
+<rect x="254" y="508" width="336" height="100" fill="#303030" shape-rendering="crispEdges"/>
+<rect x="590" y="508" width="480" height="100" fill="#454545" shape-rendering="crispEdges"/>
+<g id="bean" transform="translate(33.2 528) scale(3.75)" shape-rendering="crispEdges">
 <path fill="#d7875f" d="M11 0h1v1h-1zM11 1h1v1h-1zM11 2h1v1h-1zM12 3h1v1h-1zM12 4h1v1h-1zM12 5h1v1h-1zM13 6h1v1h-1zM13 7h1v1h-1z"/>
 <path fill="#5fffff" d="M1 4h1v1h-1zM1 5h1v1h-1z"/>
 <path fill="#87d75f" d="M3 4h5v1h-5zM2 5h1v1h-1zM4 5h5v1h-5zM1 6h1v1h-1zM4 6h3v1h-3zM8 6h2v1h-2zM1 7h1v1h-1zM4 7h3v1h-3zM9 7h1v1h-1zM0 8h5v1h-5zM6 8h8v1h-8zM0 9h10v1h-10zM0 10h10v1h-10zM0 11h10v1h-10zM0 12h10v1h-10zM1 13h8v1h-8zM2 14h2v1h-2zM6 14h2v1h-2z"/>
@@ -98,10 +99,10 @@
 <text x="618.8" y="343" fill="#ececec" textLength="76.8">manager.</text>
 <text x="618.8" y="363" fill="#ececec" textLength="384">Then replace it here with an environment</text>
 <text x="618.8" y="383" fill="#ececec" textLength="86.4">variable.</text>
-<text x="714.8" y="543" fill="#ffa899" class="b" textLength="9.6">!</text>
-<text x="743.6" y="543" fill="#9ae072" class="b" textLength="48">Oops!</text>
-<text x="743.6" y="563" fill="#c2c2c2" textLength="288">This key is sitting out in the</text>
-<text x="743.6" y="583" fill="#c2c2c2" textLength="48">open.</text>
+<text x="33.2" y="483" fill="#ffa899" class="b" textLength="9.6">!</text>
+<text x="62" y="483" fill="#9ae072" class="b" textLength="48">Oops!</text>
+<text x="33.2" y="503" fill="#c2c2c2" textLength="182.4">This key is sitting</text>
+<text x="33.2" y="523" fill="#c2c2c2" textLength="153.6">out in the open.</text>
 <text x="33.2" y="643" fill="#ececec" class="b" textLength="9.6">←</text>
 <text x="52.4" y="643" fill="#c2c2c2" textLength="57.6">column</text>
 <text x="138.8" y="643" fill="#ececec" class="b" textLength="19.2">↑↓</text>
@@ -112,12 +113,8 @@
 <text x="398" y="643" fill="#c2c2c2" textLength="48">agent</text>
 <text x="474.8" y="643" fill="#ececec" class="b" textLength="9.6">/</text>
 <text x="494" y="643" fill="#c2c2c2" textLength="57.6">search</text>
-<text x="580.4" y="643" fill="#ececec" class="b" textLength="9.6">p</text>
-<text x="599.6" y="643" fill="#c2c2c2" textLength="67.2">project</text>
-<text x="695.6" y="643" fill="#ececec" class="b" textLength="9.6">t</text>
-<text x="714.8" y="643" fill="#c2c2c2" textLength="48">theme</text>
-<text x="791.6" y="643" fill="#ececec" class="b" textLength="9.6">?</text>
-<text x="810.8" y="643" fill="#c2c2c2" textLength="38.4">keys</text>
-<text x="878" y="643" fill="#ececec" class="b" textLength="9.6">q</text>
-<text x="897.2" y="643" fill="#c2c2c2" textLength="38.4">quit</text>
+<text x="906.8" y="643" fill="#ececec" class="b" textLength="9.6">?</text>
+<text x="926" y="643" fill="#c2c2c2" textLength="38.4">keys</text>
+<text x="993.2" y="643" fill="#ececec" class="b" textLength="9.6">q</text>
+<text x="1012.4" y="643" fill="#c2c2c2" textLength="38.4">quit</text>
 </svg>
