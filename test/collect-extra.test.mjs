@@ -1856,3 +1856,13 @@ test('the TUI loader has the times of a skill, and null for what a file system d
     assert.equal(skill(JSON.parse(r.stdout)).addedMs, null, bad)
   }
 })
+
+test('the TUI loader redacts dotted flags, quoted values with spaces, and keeps the bracket of a rule', t => {
+  const fx = configFixture(t, 'rules'), hook = (name, rule) => ({ type: 'command', command: `${name}.sh`, if: rule })
+  fx.write('.claude/settings.json', { hooks: { PreToolUse: [{ matcher: 'deploy --auth.token MatchCanary', hooks: [hook('probe', 'Bash(deploy -p "abc RuleCanary")'), hook('single', "Bash(deploy --token 'abc RuleCanary')"), hook('flag', 'Bash(deploy --token FlagCanary)')] }] } })
+  const { phase1 } = fx.run()
+  assert.deepEqual(phase1.hooks.map(h => [h.script, h.matcher, h.only]), [
+    ['probe.sh', 'deploy --auth.token <REDACTED>', 'Bash(deploy -p <REDACTED>)'], ['single.sh', 'deploy --auth.token <REDACTED>', 'Bash(deploy --token <REDACTED>)'], ['flag.sh', 'deploy --auth.token <REDACTED>', 'Bash(deploy --token <REDACTED>)'],
+  ])
+  assert.doesNotMatch(JSON.stringify(phase1), /Canary/)
+})

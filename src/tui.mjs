@@ -1218,7 +1218,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       const title = r.title || r.name, col = Math.max(VALUE, ...view.flatMap(b => b.facts || []).map(f => sw(clean(f[0])) + 2)) // one column for the values of an item, further right when one of its labels is long
       info.title = title
       const line = (...parts) => parts // [cells from the left, words, colour, bold, { icon } or { badge } or { share }]
-      const cutAt = (all, n, w) => all.length <= n ? all : [...all.slice(0, n - 1), cut(all[n - 1] + ELL.repeat(w), w)]
+      const cutAt = (all, n, w) => all.length <= n ? all : [...all.slice(0, n - 1), sw(all[n - 1] + ELL) <= w ? all[n - 1] + ELL : cut(all[n - 1] + ELL, w)]
       function build(most, each) { // most: lines of a description. each: lines of one value
         const out = [], names = cutAt(wrap(clean(title), w), 2, w).map(l => line([0, l, 'body', true]))
         const [first, ...rest] = view[0]?.badges ? view : [null, ...view]

@@ -7,7 +7,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { safeReadPreview, redactArgs, redactInline, isBlockedCredentialFile, stripAnsiControls, REDACTED } from '../src/redact.mjs'
+import { safeReadPreview, redactArgs, redactInline, redactRule, isBlockedCredentialFile, stripAnsiControls, REDACTED } from '../src/redact.mjs'
 import { FINDINGS } from '../src/tui-copy.mjs'
 
 const modeOf = p => fs.lstatSync(p).mode & 0o777
@@ -1979,4 +1979,46 @@ test('redactArgs recognizes dotted secret flags with separate and attached value
     assert.deepEqual(redactArgs([flag, 'first secret', flag + '=second secret', '-v']), [flag, REDACTED, flag + '=' + REDACTED, '-v'])
     assert.deepEqual(redactArgs(['first secret'], 'node ' + flag), [REDACTED])
   }
+})
+
+test('flags with dots in their names, values with spaces in quotes, and the bracket around a command', () => {
+  for (const [text, says] of [
+    ['deploy --auth.token MatchCanary', 'deploy --auth.token <REDACTED>'],
+    ['deploy --auth.token=MatchCanary next', 'deploy --auth.token=<REDACTED> next'],
+    ['deploy --auth.token "Match Canary" next', 'deploy --auth.token <REDACTED> next'],
+    ['["--auth.token", "MatchCanary"]', '["--auth.token", "<REDACTED>"]'],
+    ['deploy --token a\\ Canary next', 'deploy --token <REDACTED> next'],
+    ['API_KEY=a\\ Canary next', 'API_KEY=<REDACTED> next'],
+    ['curl -u "bob:a Canary" x', 'curl -u "<REDACTED>" x'],
+    ['Bash(deploy --token FlagCanary)', 'Bash(deploy --token <REDACTED>)'],
+    ['Bash(deploy --token "Flag Canary")', 'Bash(deploy --token <REDACTED>)'],
+    ['((deploy --token FlagCanary))', '((deploy --token <REDACTED>))'],
+    ['deploy --token Flag)Canary)', 'deploy --token <REDACTED>'], // nothing was opened, so the brackets are part of the value
+    ['Use --token. Then stop.', 'Use --token. Then stop.'],
+    ['deploy --log.level debug', 'deploy --log.level debug'],
+  ]) { assert.equal(redactInline(text), says); assert.equal(redactInline(says), says) }
+})
+
+test('redactRule: what a hook reacts to holds no part of a secret, however it is quoted', () => {
+  for (const [rule, says] of [
+    ['Bash(deploy -p "abc RuleCanary")', 'Bash(deploy -p <REDACTED>)'],
+    ["Bash(deploy -p 'abc RuleCanary' *)", 'Bash(deploy -p <REDACTED> *)'],
+    ['Bash(deploy --token "a RuleCanary")', 'Bash(deploy --token <REDACTED>)'],
+    ['Bash(deploy --token FlagCanary)', 'Bash(deploy --token <REDACTED>)'],
+    ['deploy --auth.token MatchCanary', 'deploy --auth.token <REDACTED>'],
+    ['deploy -p "abc RuleCanary"', 'deploy -p <REDACTED>'],
+    ['Bash(sh -c "deploy -p \\"abc RuleCanary\\" x" *)', 'Bash(sh -c "deploy -p <REDACTED> x" *)'],
+    ['Bash(deploy -p "never closed RuleCanary)', 'Bash(<REDACTED>)'],
+    ...['Bash', 'Edit|Write', '^(Edit|Write)$', 'mcp__memory__.*', 'startup|resume', 'Bash(git *)', 'Edit(src/**)', 'Bash(npm run build:*)', 'Bash(git commit -m "it\'s fine" *)', 'Bash(echo "a \\$b" *)'].map(same => [same, same]),
+  ]) assert.equal(redactRule(rule), says)
+  const values = ['Canary', '"abc Canary"', "'abc Canary'", 'a\\ Canary', '"a\\" Canary"', '"a"\'b Canary\'', '"abc Canary', '`a Canary`']
+  const flags = ['-p ', '-p  ', '-p', '-p=', '"-p" ', '-P ', '-H ', '-u bob:', '--token ', '--token=', '--auth.token ', '--auth.token=', '"--auth.token" ', 'API_KEY=', '--api-key\t']
+  const around = [x => x, x => `Bash(${x})`, x => `Bash(deploy ${x} *)`, x => `Bash(cd a && deploy ${x}; ls)`, x => `Bash((cd a; deploy ${x}))`, x => `Bash(sh -c "deploy ${x.replace(/["\\]/g, '\\$&')}")`, x => `Bash(x ${x})|Edit`]
+  for (const wrap of around) for (const flag of flags) for (const value of values) {
+    const rule = wrap(flag + value)
+    assert.doesNotMatch(redactInline(`before the AI uses Bash, only for ${redactRule(rule)}`), /anary/, rule)
+  }
+  const long = part => part.repeat(20000 / part.length), started = performance.now()
+  for (const part of ['"', "'", '\\', '"\\', '(', '--token )', '-u "a:', "-p 'a ", '--a.']) redactRule(`Bash(${long(part)})`)
+  assert.ok(performance.now() - started < 5000, 'long rules must not hang the screen')
 })

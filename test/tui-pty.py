@@ -3174,6 +3174,20 @@ def inspector(cols, rows):
             ok(t_ + 'q exits 0', code == 0); ok(t_ + '0 banned words', not banned(a), banned(a))
             out.update(a.verdicts(f'{tag}, {name}'))
     ok('0 changes under HOME', fingerprint(home) == before)
+
+    # rules of hooks that hide a secret behind a dotted flag, in quotes with a space, or right before a bracket
+    rules = os.path.join(TMP, f'rules-home-{cols}-{rows}'); hook = lambda name, rule: {'type': 'command', 'command': f'{name}.sh', 'if': rule}
+    write(os.path.join(rules, '.claude/settings.json'), json.dumps({'hooks': {'PreToolUse': [{'matcher': 'deploy --auth.token MatchCanary', 'hooks': [hook('probe', 'Bash(deploy -p "abc RuleCanary")')]}, {'matcher': 'Bash', 'hooks': [hook('flag', 'Bash(deploy --token FlagCanary)')]}]}}))
+    with App(cols, rows, home=rules, tmpdir=tmp, secrets={}, cwd=rules, ambiguous=1) as a:
+        a.ready().open('cat:hooks')
+        for name, says in (('probe', ('a tool matching deploy --auth.token <REDACTED>', 'only for Bash(deploy -p <REDACTED>)' if cols >= 160 else 'only for… Event')), ('flag', ('before the AI uses Bash, only for Bash(deploy --token <REDACTED>)',))):
+            a.goto_first().goto(f'hook:claude-code:PreToolUse:{name}.sh'); snapshot(a, 'inspector-rule-' + name); ok(f'{name}: the rule is there without its secret, up to its last bracket', all(a.says(x) for x in says), a.pane())
+        ok('no part of the secrets in the rules was ever drawn', b'anary' not in bytes(a.raw))
+        a.home()
+        for q in ('matchcanary', 'rulecanary', 'flagcanary'):
+            a.type('/' + q); ok(f'/{q} finds nothing', a.st['items'] == 0, a.text()); a.key(ESC)
+        a.type('/auth.token'); ok('what is not secret in a matcher can still be found', a.st['items'] == 1, a.text()); a.key(ESC)
+        a.finish()
     return out, {}, {}
 
 

@@ -114,14 +114,15 @@ const CONTAINER = '(?:env|environment|headers|auth|oauth|oauthAccount|credential
 const CONTAINER_NAME = new RegExp(`^(?:[A-Za-z0-9_-]*[_-])?${CONTAINER}$|[a-z](?:Env|Headers)$`, 'i')
 
 const QUOTED = `"(?:[^"\\\\]|\\\\.)*(?:"|$)|'(?:[^'\\\\]|\\\\.)*(?:'|$)|\`[^\`]*(?:\`|$)`
-const VALUE = `(?:${QUOTED}|[^\\s"'\`]+)+` // a shell word may glue quoted and bare parts together
+const VALUE = `(?:${QUOTED}|\\\\[ \\t]|[^\\s"'\`\\\\]+|\\\\)+` // a shell word may glue quoted and bare parts together, and hold a space after a backslash
 // name = value, name: value, "name": value, x["name"] = value, name: Type = value. Names are bounded to stay linear.
 const ASSIGNMENT_HEAD = new RegExp(`(?<![\\w.-])(["']?)([A-Za-z_][\\w.-]{0,120})\\1(\\]?\\s*(?::\\s*[A-Za-z_][\\w<>\\[\\]|. ]{0,60}?=(?![=>])|:=|={1,3}|:)\\s*)`, 'g')
-const FLAG = /(?<![\w-])(["']?)--?([A-Za-z][\w-]{0,80})\1(=|\s+)/g
+// A flag can have dots inside its name, such as --auth.token, but a dot at its end is the end of a sentence.
+const FLAG = /(?<![\w-])(["']?)--?([A-Za-z](?:[\w-]|\.(?=\w)){0,80})\1(=|\s+)/g
 const FLAG_VALUE = new RegExp(VALUE, 'y')
 const FLAG_LITERAL = new RegExp(QUOTED, 'g')
-const FLAG_ITEM = /(["'])--?([A-Za-z][\w-]{0,80})\1(\s*,\s*)(["'])(?:\\.|(?!\4)[^\\])*(?:\4|$)/g // ["--token", "value"]
-const LONE_FLAG = /(["'])--?([A-Za-z][\w-]{0,80})\1\s*,?\s*$/ // its value is the next item, on the next line
+const FLAG_ITEM = /(["'])--?([A-Za-z](?:[\w-]|\.(?=\w)){0,80})\1(\s*,\s*)(["'])(?:\\.|(?!\4)[^\\])*(?:\4|$)/g // ["--token", "value"]
+const LONE_FLAG = /(["'])--?([A-Za-z](?:[\w-]|\.(?=\w)){0,80})\1\s*,?\s*$/ // its value is the next item, on the next line
 const INLINE_TABLE = new RegExp(`(?<![\\w-])(["']?(?:[A-Za-z0-9_-]{0,60}[_-])?${CONTAINER}["']?\\s*[:=]\\s*\\{)[^}]*`, 'gi')
 const FALLBACK = new RegExp(`(\\?\\?|\\|\\|)(\\s*)(?:${QUOTED})`, 'g') // process.env.API_KEY ?? "value"
 const REFERENCE = /^["']?(?:\$\{?[A-Za-z_]\w*\}?|process\.env\.\w+|os\.environ|true|false|null|undefined|[01])["']?[;,)}\]]*$/
@@ -174,9 +175,17 @@ function firstFlagBoundary(text, from, end) {
   return end
 }
 
+// Where a value ends when the bracket after it closes one that was opened before its flag, as in Bash(run --token VALUE). depth: how many are open there.
+function beforeClosing(text, from, end, depth) {
+  let extra = 0
+  for (let i = from; i < end; i++) { if (text[i] === ')') extra++; else if (text[i] === '(' && extra <= 0) extra-- }
+  for (extra = Math.min(extra, depth); extra > 0 && end - 1 > from && text[end - 1] === ')'; extra--) end--
+  return end
+}
+
 function redactFlags(out, hide) {
   // Consume a value only for a secret flag. A switch like --verbose may precede --token.
-  let start = 0, flags = ''
+  let start = 0, flags = '', depth = 0, counted = 0
   const literals = out.matchAll(FLAG_LITERAL)
   let literal = literals.next().value
   for (const match of out.matchAll(FLAG)) {
@@ -194,6 +203,8 @@ function redactFlags(out, hide) {
       if (close >= from && out[close] === out[literal.index] && /[\s,\]]/.test(out[close + 1] ?? ' ')) end = Math.min(end, close)
     }
     end = Math.min(end, firstFlagBoundary(out, from, end))
+    for (; counted < from; counted++) { if (out[counted] === '(') depth++; else if (out[counted] === ')' && depth) depth-- }
+    end = beforeClosing(out, from, end, depth)
     const value = out.slice(from, end)
     if (value === REDACTED) continue
     flags += out.slice(start, from) + hide(REDACTED)
@@ -239,7 +250,7 @@ function startsSecretAssignment(text, at) {
   const head = text.slice(i, i + 150)
   const named = /^([A-Za-z_][\w.-]{0,120})\s*(?::=|={1,3}|:)/.exec(head)
   if (named && isSecretName(named[1])) return true
-  return /^--?[A-Za-z][\w-]{0,80}\s*(?:=|\s)/.test(head)
+  return /^--?[A-Za-z](?:[\w-]|\.(?=\w)){0,80}\s*(?:=|\s)/.test(head)
 }
 
 function isSeparatorBoundary(text, pos, enclosing, brackets) {
@@ -257,6 +268,7 @@ function assignmentValueEnd(text, start, enclosing, brackets) {
   let pos = start
   while (pos < text.length) {
     const ch = text[pos]
+    if (ch === '\\' && /[ \t]/.test(text[pos + 1] ?? '')) { pos += 2; continue }
     if (/\s/.test(ch)) break
     if (ch === '"' || ch === "'" || ch === '`') {
       if (enclosing === ch && pos > start) break
@@ -345,6 +357,7 @@ function scrub(text, { names = true } = {}) {
     .replace(/(\bAuthorization["']?\s*[:=]\s*["']?)([^\r\n"']+)/gi, (m, head, value) => done(value) ? m : hide(head, REDACTED))
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, (m, scheme) => hide(scheme, ' ', REDACTED))
     .replace(/((?:^|\s)(?:-H|--header)(?:\s+|=)["'][^:"']+:\s*)([^"']*)/g, (m, head, value) => done(value) ? m : hide(head, REDACTED))
+    .replace(/((?:^|\s)(?:-u|--user)(?:\s+|=)(["']))[^\s"':]+:(?:(?!\2)[^\\]|\\[\s\S])*/g, (m, head) => done(m) ? m : hide(head, REDACTED)) // in quotes a password can hold spaces
     .replace(/((?:^|\s)(?:-u|--user)(?:\s+|=)["']?)([^\s"':]+:[^\s"']+)/g, (m, head) => hide(head, REDACTED))
   if (names) {
     out = out
@@ -389,6 +402,30 @@ function scrubArg(arg, previous) {
 const scrubArgs = (args, command) => args.map((arg, i) => scrubArg(arg, i ? args[i - 1] : command.trim().split(/\s+/).at(-1)))
 /** The arguments of a program, each redacted as a whole. A flag at the end of `command` takes the first one. */
 export const redactArgs = (args, command = '') => scrubArgs(args.map(String), command).map(r => r.text)
+
+const WORD_QUOTE = /(["'`])((?:(?!\1)[^\\]|\\[\s\S]?)*)(\1|$)/g
+const WORD = /(?:"(?:[^"\\]|\\[\s\S]?)*(?:"|$)|'(?:[^'\\]|\\[\s\S]?)*(?:'|$)|`(?:[^`\\]|\\[\s\S]?)*(?:`|$)|\\[\s\S]?|[^\s"'`\\])+/g
+const CLOSED = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|`(?:[^`\\]|\\[\s\S])*`|\\[\s\S]/g
+/** The words of a command line, each redacted as one argument. A quoted word can be a command line itself. With a quote that is never closed nobody knows where a value ends, so nothing of it is shown. */
+function redactWords(text) {
+  if (/["'`]/.test(text) && /(?:^|\s)["']?-|[=:]/.test(text) && /["'`]/.test(text.replace(CLOSED, ''))) return REDACTED
+  let previous = ''
+  return text.replace(WORD, word => {
+    const inner = word.replace(WORD_QUOTE, (m, q, inside, end) => {
+      if (!/\s/.test(inside)) return m
+      const escaped = /\\[\\"'`]/.test(inside), plain = escaped ? inside.replace(/\\([\\"'`])/g, '$1') : inside, safe = redactWords(plain)
+      return safe === plain ? m : q + (escaped ? safe.replace(/[\\"'`]/g, c => c === q || c === '\\' ? '\\' + c : c) : safe) + end
+    })
+    const { text: safe } = scrubArg(inner, previous)
+    previous = word.replace(/^(["'])(.*)\1$/s, '$2')
+    return safe
+  })
+}
+/** What a hook reacts to: the name of a tool, a pattern, or a rule such as Bash(git *), which holds a command line. */
+export function redactRule(rule) {
+  const text = stripAnsiControls(rule), [, tool, inside] = /^([^\s()]+)\(([\s\S]*)\)$/.exec(text) || []
+  return redactInline(tool ? `${tool}(${redactWords(inside)})` : redactWords(text))
+}
 
 // ---- layer 2: structure ----
 function redactJson(value, secret) {

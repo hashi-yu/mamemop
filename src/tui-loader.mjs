@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { AGENTS, claudeFacts, codexFacts, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter, usageCacheName, readText } from './collect.mjs'
 import { collectBloat, plaintextKeys } from './collect-extra.mjs'
-import { isBlockedCredentialFile, redactArgs, redactInline } from './redact.mjs'
+import { isBlockedCredentialFile, redactInline, redactRule } from './redact.mjs'
 import { readOverview } from './capabilities.mjs'
 import { readMcp, fileReader, jsonReader, codexProjects, parseTomlSections, tomlBool } from './mcp.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
@@ -76,11 +76,6 @@ const NO_MATCHER = {
 }
 const heedsMatcher = (agent, event) => agent === 'antigravity' ? event === 'PreToolUse' || event === 'PostToolUse' : !NO_MATCHER[agent]?.has(event)
 const IF_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest', 'PermissionDenied', 'PreSkillShellCommand']) // where Claude Code looks at the "if" of a hook
-/** What a hook reacts to, without its secrets. A rule such as Bash(git *) holds the arguments of a command, so those are looked at one by one too. */
-function redactRule(text) {
-  const [, tool, inside] = /^([\w-]+)\(([\s\S]*)\)$/.exec(text) || []
-  return tool ? `${tool}(${redactArgs(redactInline(inside).split(' ')).join(' ')})` : redactInline(text)
-}
 const THROWAWAY = new Set(['test', 'tests', 'playground', 'toy'])
 
 function parseFrontmatter(text) {
