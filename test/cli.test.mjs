@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { planClean } from '../src/mutate.mjs'
+import { listBackups, planClean } from '../src/mutate.mjs'
 
 const CLI = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
 const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -311,6 +311,25 @@ test('backup --restore that is not possible changes nothing, says why and where 
   assert.match(preview.stdout, /NOT POSSIBLE/); assert.doesNotMatch(preview.stdout, /to execute/)
   assert.deepEqual([apply.status, apply.stdout, l.tree()], [1, '', before])
   assert.match(apply.stderr, /nothing was changed: .*was edited after this change, in the same place\. The backup is kept in ~\/\.mamemop-backups\//)
+})
+
+test('backup listings use directory metadata for malformed manifest fields', t => {
+  const l = lab(t)
+  for (const [id, createdAt, label] of [['c1', 1700000000, { a: 1 }], ['c2', {}, 42]]) {
+    const dir = l.at('.mamemop-backups', id)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ kind: 'rollback', createdAt, label, items: [] }))
+  }
+  const backups = listBackups({ homeDir: l.home })
+  assert.equal(backups.length, 2)
+  for (const row of backups) {
+    assert.equal(row.createdAt, fs.statSync(row.path).mtime.toISOString())
+    assert.equal(row.label, row.id)
+  }
+  const { status, stdout, stderr } = l.cli('backup')
+  assert.equal(status, 0, stderr)
+  assert.doesNotMatch(stdout + stderr, /TypeError|\[object Object\]/)
+  assert.deepEqual(l.json('backup').backups, backups)
 })
 
 test('a backup of the first format is still read: back when untouched, refused after an edit', t => {
