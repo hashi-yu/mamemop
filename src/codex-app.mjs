@@ -93,20 +93,22 @@ function withLineEnds(before, after) {
  * What the text of a config.toml becomes when Codex itself turns skills on or off in it: edits is [{ skill: path of a SKILL.md, enabled }].
  * Nothing but a temporary copy is written. { ok: true, text, before, after }, the last two with every skill that Codex lists: Map of real SKILL.md path to
  * on or off. Or { ok: false, why }: Codex gave no usable answer, the edit has no effect, or it would change anything else too.
+ * each: a skill that Codex does not list, or that stays as it was, is no reason to refuse the others. Compare before and after for each of them. Those that are as
+ * wanted already are left alone, so that they get no rule.
  */
-export function editCodexSkills(text, edits, { cwd = process.cwd() } = {}) {
+export function editCodexSkills(text, edits, { cwd = process.cwd(), each = false } = {}) {
   const refused = why => ({ ok: false, why }), codex = codexCommand()
   if (!codex) return refused(NOT_FOUND.reason)
   const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '', body = text.slice(bom.length), plain = body.replace(/\r\n/g, '\n'), [cmd, args] = command(codex, cwd)
-  const { stdout } = spawnSync(cmd, [...args, 'edit'], { input: JSON.stringify({ text: plain, edits }), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: LIMIT_MS + GRACE_MS, maxBuffer: 1 << 26 })
+  const { stdout } = spawnSync(cmd, [...args, 'edit'], { input: JSON.stringify({ text: plain, edits, each }), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: LIMIT_MS + GRACE_MS, maxBuffer: 1 << 26 })
   let answer
   try { answer = JSON.parse(stdout) } catch { return refused('Codex could not be asked') }
   if (!answer.ok) return refused(answer.why)
   const states = list => new Map(list.map(s => [realOf(s.path), s.enabled])), before = states(answer.before), after = states(answer.after), wanted = new Map(edits.map(e => [realOf(e.skill), e.enabled]))
   if (!edits.length) return { ok: true, text, before, after }
-  for (const skill of wanted.keys()) if (!before.has(skill)) return refused('Codex does not list this skill')
+  if (!each) for (const skill of wanted.keys()) if (!before.has(skill)) return refused('Codex does not list this skill')
   if (losesLines(plain, answer.text)) return refused('Codex would drop other lines from this file')
-  for (const [skill, enabled] of wanted) if (after.get(skill) !== enabled) return refused('another rule in this file decides about this skill, so the change would not take effect')
+  if (!each) for (const [skill, enabled] of wanted) if (after.get(skill) !== enabled) return refused('another rule in this file decides about this skill, so the change would not take effect')
   if (before.size !== after.size || [...before].some(([skill, on]) => !wanted.has(skill) && after.get(skill) !== on)) return refused('Codex would change other skills too')
   return { ok: true, text: bom + withLineEnds(body, answer.text), before, after }
 }

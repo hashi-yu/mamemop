@@ -1,6 +1,7 @@
 // Started by codex-app.mjs as `node codex-app-child.mjs <codex> <cwd> <parent pid> <limit ms> [edit]`. Copies the Codex settings to a private folder,
 // asks `codex app-server` there for its skills, removes everything, and prints one JSON line.
 // With `edit`, the text of config.toml and the skills to turn on or off come from stdin, and the answer has the new text and the skills before and after.
+// With `each` in it, only those that Codex lists and that are not as wanted already are turned.
 // It also ends, and cleans up, when the limit is over, when it gets a signal, and when its parent is gone.
 import fs from 'node:fs'
 import os from 'node:os'
@@ -26,6 +27,7 @@ function finish(result) {
   if (codex.exitCode !== null || codex.signalCode !== null) return removeCopy()
   codex.once('exit', removeCopy)
 }
+const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
 const fail = why => finish({ ok: false, why })
 
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => fail('it was stopped'))
@@ -61,7 +63,7 @@ function ask() {
   codex.stdin.on('error', () => {})
   const send = message => codex.stdin.write(JSON.stringify(message) + '\n')
   const list = id => send({ id, method: 'skills/list', params: { cwds: [cwd], forceReload: true } })
-  const edits = job?.edits ?? [], last = edits.length + 3 // 2 lists, 3 and on edit, and the last one lists again
+  let edits = job?.edits ?? [], last = edits.length + 3 // 2 lists, 3 and on edit, and the last one lists again
   let before = null
   readline.createInterface({ input: codex.stdout }).on('line', line => {
     let message
@@ -73,6 +75,10 @@ function ask() {
     if (!Number.isInteger(message?.id) || message.id < 1 || message.id > last) return
     if (message.id < 3 || message.id === last) {
       const found = read(message)
+      if (job?.each && found.ok && message.id === 2) {
+        const now = new Map(found.skills.map(s => [realOf(s.path), s.enabled]))
+        edits = edits.filter(e => now.get(realOf(e.skill)) === !e.enabled); last = edits.length + 3
+      }
       if (!job || !found.ok) return finish(found)
       if (message.id === last || !edits.length) return finish({ ok: true, text: fs.readFileSync(path.join(dir, 'config.toml'), 'utf8'), before: before ?? found.skills, after: found.skills })
       before = found.skills

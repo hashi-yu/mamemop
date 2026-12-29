@@ -299,7 +299,7 @@ function putRuleBack(text, block, old) {
 
 // ---- the places a change can be in ----
 // read: what is there now. write: the text with something else there; `old` is the whole text from before the change, for whoever needs to know where it was.
-// was / becomes: what the change went from and to. `asked` remembers what Codex said, because every question starts it.
+// writeAll: the same for several changes at once. was / becomes: what the change went from and to. `asked` remembers what Codex said, because every question starts it.
 const VIA = {
   json: {
     was: c => c.before, becomes: c => c.after,
@@ -331,8 +331,22 @@ const VIA = {
       if (!asked.has(text)) askCodex(text, [], c, asked)
       try { return asked.get(text).get(fs.realpathSync(c.skill)) } catch { return undefined }
     },
-    write: (text, c, value, old, asked) => askCodex(text, [{ skill: c.skill, enabled: value }], c, asked),
+    writeAll: (text, run, valueOf, asked) => askCodex(text, run.map(c => ({ skill: c.skill, enabled: valueOf(c) })), run[0], asked),
   },
+}
+/** Changes to one file in the runs that are written in one go. Codex is started for every write, so skills that follow each other share one. */
+function runsOf(changes) {
+  const runs = []
+  for (const c of changes) {
+    const last = runs.at(-1), joins = VIA[c.via].writeAll && last?.[0].via === c.via && last[0].cwd === c.cwd && !last.some(o => o.skill === c.skill)
+    joins ? last.push(c) : runs.push([c])
+  }
+  return runs
+}
+/** The text with valueOf(change) at the place of every change of a run. */
+function writeAll(text, run, valueOf, old, asked) {
+  const [c] = run, via = VIA[c.via]
+  return via.writeAll ? via.writeAll(text, run, valueOf, asked) : via.write(text, c, valueOf(c), old)
 }
 function askCodex(text, edits, c, asked) {
   const answer = editCodexSkills(text, edits, { cwd: c.cwd })
@@ -511,11 +525,11 @@ function prepare(unit, asked, root) {
   if (unit.path) return preparePath(unit)
   const at = openConfig(unit.file), old = textOf(at.bytes, unit.file)
   if (inToml(unit)) mustReadToml(unit.file, old)
-  const text = inFile(unit.file, () => unit.changes.reduce((text, c) => {
-    const via = VIA[c.via], next = via.write(text, c, via.becomes(c), undefined, asked)
+  const text = inFile(unit.file, () => runsOf(unit.changes).reduce((text, run) => {
+    const via = VIA[run[0].via], next = writeAll(text, run, via.becomes, undefined, asked)
     if (inToml(unit) && !isToml(next)) refuse(unit.file, 'could not be changed without breaking it')
-    if (!same(via.read(text, c, asked), via.was(c))) refuse(unit.file, 'was changed since the preview. Please look again')
-    if (!same(via.read(next, c, asked), via.becomes(c))) refuse(unit.file, 'could not be changed so that it takes effect')
+    for (const c of run) if (!same(via.read(text, c, asked), via.was(c))) refuse(unit.file, 'was changed since the preview. Please look again')
+    for (const c of run) if (!same(via.read(next, c, asked), via.becomes(c))) refuse(unit.file, 'could not be changed so that it takes effect')
     return next
   }, old ?? ''))
   return { ...unit, at, to: Buffer.from(text) }
@@ -807,13 +821,13 @@ function judge(record, unit, asked) {
     if (bytes === null) refuse(unit.file, 'was deleted after this change')
     if (sameBytes(bytes, now)) return found(at.mode === first.new.mode ? 'exact' : 'spot', old)
     if (inToml(unit)) mustReadToml(unit.file, textOf(bytes, unit.file))
-    const before = textOf(old, unit.file), text = inFile(unit.file, () => [...unit.changes].reverse().reduce((text, c) => {
-      const via = VIA[c.via], value = via.read(text, c, asked)
-      if (same(value, via.was(c))) return text
-      if (!same(value, via.becomes(c))) refuse(unit.file, 'was edited after this change, in the same place')
-      const next = via.write(text, c, via.was(c), before, asked)
+    const before = textOf(old, unit.file), text = inFile(unit.file, () => runsOf([...unit.changes].reverse()).reduce((text, run) => {
+      const via = VIA[run[0].via], todo = run.filter(c => !same(via.read(text, c, asked), via.was(c))) // the others are as they were already
+      if (!todo.length) return text
+      if (!todo.every(c => same(via.read(text, c, asked), via.becomes(c)))) refuse(unit.file, 'was edited after this change, in the same place')
+      const next = writeAll(text, todo, via.was, before, asked)
       if (inToml(unit) && !isToml(next)) refuse(unit.file, 'was edited after this change, and putting it back would leave a file that cannot be read')
-      return same(via.read(next, c, asked), via.was(c)) ? next : refuse(unit.file, 'was edited after this change, so that it cannot be put back')
+      return todo.every(c => same(via.read(next, c, asked), via.was(c))) ? next : refuse(unit.file, 'was edited after this change, so that it cannot be put back')
     }, textOf(bytes, unit.file)))
     const to = Buffer.from(text)
     return sameBytes(to, bytes) ? found('already') : found('spot', old === null && /^\uFEFF?\s*(\{\s*\})?\s*$/.test(text) ? null : to)

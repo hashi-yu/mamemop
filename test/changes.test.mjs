@@ -553,6 +553,39 @@ unit('recovery leaves alone what somebody edited meanwhile, says so every time, 
   assert.deepEqual([l.recover().map(f => f.ok), l.recover(), l.read('.claude/settings.json'), fs.existsSync(l.at('.claude/skills/alpha'))], [[true], [], SETTINGS, false])
 })
 
+// A stand-in for `codex app-server`: every skill below HOME, off when a rule has its path. It writes one line for every start, and leaves `stuck` alone.
+const CODEX = String.raw`
+const fs = require('fs'), path = require('path'), home = process.argv[2], file = process.env.CODEX_HOME + '/config.toml', dir = home + '/.agents/skills'
+fs.appendFileSync(home + '/starts', 'x')
+const rule = p => '\n[[skills.config]]\npath = ' + JSON.stringify(p) + '\nenabled = false\n', text = () => fs.readFileSync(file, 'utf8')
+require('readline').createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line), say = result => console.log(JSON.stringify({ id: m.id, result }))
+  if (m.method === 'initialize') say({})
+  if (m.method === 'skills/config/write') { const { path: p, enabled } = m.params; if (!p.includes('stuck')) fs.writeFileSync(file, text().replace(rule(p), '') + (enabled ? '' : rule(p))); say({}) }
+  if (m.method === 'skills/list') say({ data: [{ cwd: m.params.cwds[0], errors: [], skills: fs.readdirSync(dir).map(n => path.join(dir, n, 'SKILL.md')).map(p => ({ path: p, scope: 'user', enabled: !text().includes(rule(p)) })) }] })
+})
+`
+unit('skills of Codex that follow each other share one start of it, and each of them is still checked', t => {
+  const l = lab(t), was = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME }, names = ['alpha', 'beta', 'gamma', 'delta']
+  t.after(() => { for (const [k, v] of Object.entries(was)) v === undefined ? delete process.env[k] : process.env[k] = v })
+  for (const n of [...names, 'stuck']) l.write(`.agents/skills/${n}/SKILL.md`, 'Body.\n')
+  l.write('codex.cjs', CODEX); l.write('bin/codex', `#!/bin/sh\nexec "${process.execPath}" "${l.at('codex.cjs')}" "${l.home}"\n`, 0o755)
+  Object.assign(process.env, { PATH: `${l.at('bin')}:/usr/bin:/bin`, CODEX_HOME: l.at('.codex') })
+  const turn = (n, before = true) => ({ via: 'codex-skill', file: l.config, skill: l.at('.agents/skills', n, 'SKILL.md'), before, after: !before, cwd: l.home })
+  const starts = fn => { l.write('starts', ''); fn(); return l.read('starts').length }, rules = () => l.read('.codex/config.toml').split('[[skills.config]]').length - 1
+  let r; assert.equal(starts(() => { r = works(l.apply([off(l), ...names.map(n => turn(n))])) }), 1); assert.equal(rules(), 4)
+  const manifest = JSON.parse(fs.readFileSync(path.join(r.dir, 'manifest.json'), 'utf8')); assert.deepEqual([manifest.version, manifest.changes.length], [2, 5])
+  assert.equal(starts(() => works(l.undo(r))), 0); assert.deepEqual([l.read('.codex/config.toml'), l.read('.claude/settings.json')], [CONFIG, SETTINGS])
+
+  r = works(l.apply(names.map(n => turn(n)))); edit(l.config, s => `later = 1\n${s}`)
+  assert.equal(starts(() => assert.deepEqual(l.states(r), ['spot'])), 2, 'what is there, and what it becomes'); works(l.undo(r)); assert.equal(l.read('.codex/config.toml'), `later = 1\n${CONFIG}`)
+
+  l.write('.codex/config.toml', CONFIG); const before = [l.read('.codex/config.toml'), l.read('.claude/settings.json')], same = () => assert.deepEqual([[l.read('.codex/config.toml'), l.read('.claude/settings.json')], l.records()], [before, []])
+  refused(l.apply([off(l), turn('alpha'), turn('beta', false), turn('gamma')]), /was changed since the preview/); same()
+  refused(l.apply([off(l), turn('alpha'), turn('stuck'), turn('gamma')]), /would not take effect/); same()
+  refused(l.apply([off(l), turn('alpha'), turn('nobody')]), /does not list this skill/); same()
+})
+
 unit('copies of Codex settings are removed only when nobody uses them any more', t => {
   const l = lab(t), tmp = l.at('tmp')
   for (const n of [`mamemop-codex-99999999-a`, `mamemop-codex-${process.ppid}-b`, 'mamemop-codex-c', 'mamemop-changes-99999999']) l.write(`tmp/${n}/config.toml`, 'x')
