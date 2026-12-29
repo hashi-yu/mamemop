@@ -284,6 +284,44 @@ for (const rel of ['.codex/hooks.json', path.join('.claude', 'settings.json'), l
   })
 }
 
+test('clean respects escaped hook references in config.toml and restores genuine orphans', t => {
+  const l = lab(t), orphan = l.at('.codex/old.sh')
+  const active = ['notify.sh', 'second.sh', 'third.sh'].map(name => l.at('.codex', name))
+  for (const script of active) fs.writeFileSync(script, 'echo hello')
+  fs.writeFileSync(orphan, 'echo old')
+  // \u and \x escapes, and a name split by a multiline line-ending backslash:
+  // none of the three names appears as plain text in the file.
+  fs.writeFileSync(l.config, [
+    'notify = ["sh", "~/.codex/notif\\u0079.sh", "~/.codex/secon\\x64.sh", """sh ~/.codex/thi\\',
+    '  rd.sh"""]',
+    '',
+  ].join('\n'))
+  const args = ['clean', '--kind', 'orphan-hook']
+  const { rows } = planClean({ homeDir: l.home, kinds: ['orphan-hook'] })
+  assert.deepEqual(rows.map(row => row.target), ['~/.codex/old.sh'])
+  assert.deepEqual(l.json(...args).map(row => row.target), ['~/.codex/old.sh'])
+  const { backupId } = l.json(...args, '--apply')
+  for (const script of active) assert.ok(fs.existsSync(script), script)
+  assert.ok(!fs.existsSync(orphan))
+  l.json('backup', '--restore', backupId, '--apply')
+  assert.equal(fs.readFileSync(orphan, 'utf8'), 'echo old')
+})
+
+test('clean keeps every hook script when config.toml is malformed', t => {
+  const l = lab(t), script = l.at('.codex/notify.sh'), orphan = l.at('.codex/old.sh')
+  fs.writeFileSync(script, 'echo hello')
+  fs.writeFileSync(orphan, 'echo old')
+  // The reference is escaped and the file does not parse: nothing may be
+  // classified as an orphan, not even the genuinely unreferenced script.
+  fs.writeFileSync(l.config, 'notify = ["sh", "~/.codex/notif\\u0079.sh"\n[broken\n')
+  const args = ['clean', '--kind', 'orphan-hook']
+  assert.deepEqual(planClean({ homeDir: l.home, kinds: ['orphan-hook'] }).rows, [])
+  assert.deepEqual(l.json(...args), [])
+  assert.deepEqual(l.json(...args, '--apply').results, [])
+  assert.equal(fs.readFileSync(script, 'utf8'), 'echo hello')
+  assert.equal(fs.readFileSync(orphan, 'utf8'), 'echo old')
+})
+
 test('backup --restore undoes the change and keeps what was edited since; the preview writes nothing, and the used backup goes', t => {
   const l = lab(t), { backupId: id } = l.json(...clean)
   assert.equal(l.read(), 'model = "x"\n\n')
