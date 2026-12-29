@@ -1867,9 +1867,10 @@ def mock_upgrades(cols, rows):
         ok('a folder Git cannot read is never called safe', 'could not check' in a.goto_first().goto('wt:~/projects/broken').pane(), a.pane())
         a.home(); ok('the finding counts projects, not folders, and leaves out empty ones', a.find('find:changes').rows()['find:changes'][:2] == ('Work only on this Mac', 'Git, 6 projects') and a.says('Work in 6 projects exists only here'), a.text())
         a.home().open('cat:skills')
-        for n, want in (('.agents/skills/demo', 'Source skills command ('), ('.agents/skills/auto-one', 'Source added directly'), ('tools/pack/skills/from-package', 'Source package (@acme/pack@1.2.0)'), ('tools/checkout/skills/from-git', 'Source Git (https://github.com/acme/checkout.git)'), ('projects/app/.claude/skills/app-skill', 'Scope This project (app)'), ('.agents/skills/manual-0', 'Used 5 times, last 2 days ago'), ('.agents/skills/manual-1', 'Starts only when you ask (Codex loads it in every chat)')):
+        for n, want in (('.agents/skills/demo', 'Source skills command ('), ('tools/pack/skills/from-package', 'Source package (@acme/pack@1.2.0)'), ('tools/checkout/skills/from-git', 'Source Git (https://github.com/acme/checkout.git)'), ('projects/app/.claude/skills/app-skill', 'Scope This project (app)'), ('.agents/skills/manual-0', 'Used 5 times, last 2 days ago'), ('.agents/skills/manual-1', 'Starts only when you ask (Codex loads it in every chat)')):
             a.goto_first().goto('skill:~/' + n); ok(f'{n} says "{want}"', a.says(want), a.pane())
         a.goto_first().goto('skill:~/tools/loose/nowhere'); ok('where nobody knows the source, nothing is said about it', 'Source' not in a.pane(), a.pane())
+        a.goto_first().goto('skill:~/.agents/skills/auto-one'); ok('nor of one that was added by hand', 'Source' not in a.pane() and 'added directly' not in a.pane(), a.pane())
         a.home().open('cat:apps').goto('app:Orca'); ok('an app with a folder shows it', a.says('Folder ~/.orca') and not a.st['list'][0]['mark'], a.pane())
         a.goto('app:Acme Helper'); ok('an app that is gone says so, and what it left', a.says('Acme Helper is not installed anymore') and a.says('bye.sh Claude Code hook') and a.rows()['app:Acme Helper'][1:] == ('not installed leftover', 'attention'), a.pane())
         a.key(ENTER); ok('and Enter leads to it', a.st['page'] == 'all:hooks' and ':bye.sh:' in a.st['sel'], a.st); a.home()
@@ -1967,7 +1968,7 @@ def linked_skills(cols, rows):
         a.ready()
         reach = lambda tool: (a.home().tab(tool).open(f'cap:{tool}/skills'), {l['id']: l['below'] for l in a.st['list']})[1]
         on_mac = reach('claude-code'); snapshot(a, 'linked-reach-mac')
-        ok('on this Mac, a skill for all projects says so, and its copy in the project does not say "only"', a.st['density'] == 1 or (on_mac.get('skill:~/.claude/skills/copied'), on_mac.get('skill:~/projects/app/.claude/skills/copied')) in (('all projects', ALSO), ('all projects', None)), on_mac)
+        ok('on this Mac, a skill for all projects does not say so, and its copy in the project does not say "only"', a.st['density'] == 1 or (on_mac.get('skill:~/.claude/skills/copied'), on_mac.get('skill:~/projects/app/.claude/skills/copied')) in (('', ALSO), ('', None)), on_mac)
         a.home().key(b'p'); here = reach('claude-code'); snapshot(a, 'linked-reach-project')
         want = {'skill:~/.agents/skills/auto-one': ALSO, 'skill:~/projects/app/.claude/skills/copied': ALSO, 'skill:~/.agents/skills/demo': 'used 4×', 'skill:~/projects/app/.claude/skills/app-skill': ONLY}
         ok('in the project, only what is nowhere else for this tool says "this project only"', a.st['density'] > 1 and here == want, here)
@@ -2209,8 +2210,8 @@ def list_design(cols, rows):
         ok('nothing else is an alarm: not what is off, unlinked, different elsewhere or loaded early by Codex', not quiet and not any(i.startswith('skill:') for i in marked), quiet or marked)
         a.home().open('cat:plugins'); t = a.goto('plugin:claude-code:offplugin').pane(); ok('what is off says so on its badge', '[Claude Code: off]' in t, t)
         a.home().open('cat:mcp'); below = {l['id']: l['below'] for l in a.st['list']}
-        want = {'mcp:~/.claude.json#home-web': 'all projects', 'mcp:~/.claude.json#home-tool': 'setups differ', 'mcp:~/projects/app/.mcp.json#repo-web': 'this project only'}
-        ok('below what is on: how far it reaches, and not that it is on', a.st['density'] > 1 and {i: below.get(i) for i in want} == want and not any(t.split(' ')[0] == 'on' for i, t in below.items() if a.states_()[i] == 'on' and not a.rows()[i][2]), below)
+        want = {'mcp:~/.claude.json#home-web': '', 'mcp:~/.claude.json#home-tool': 'setups differ', 'mcp:~/projects/app/.mcp.json#repo-web': 'this project only'}
+        ok('below what is on: how far it reaches where that is not everywhere, and not that it is on', a.st['density'] > 1 and {i: below.get(i) for i in want} == want and not any(t.split(' ')[0] == 'on' for i, t in below.items() if a.states_()[i] == 'on' and not a.rows()[i][2]), below)
         ok('and that is what Scope says beside it', a.goto('mcp:~/projects/app/.mcp.json#repo-web').says('Scope This project (app)') and 'Scope' not in a.goto_first().goto('mcp:~/.claude.json#home-web').pane(), a.text())
         a.goto_first().goto('mcp:~/projects/app/.mcp.json#repo-web'); facts = {f['label']: f['row'] for f in a.st['facts']}; ends = [f['row'] for f in a.st['facts'] if f['row'] < facts['Scope']]
         ok('what is known is in two groups, from Scope on in the second', len(ends) > 1 and a.region(a.st['detail']['x'], facts['Scope'] - 1, 40, 1) == [''], (facts, a.text()))
@@ -2435,10 +2436,10 @@ def mcp_differs(cols, rows):
         a.open('cat:mcp'); snapshot(a, 'differs-list'); got = a.all_rows()
         for id_, want in ((cursor + 'docs', 'on · differs'), (cursor + 'same', 'on'), (cursor + 'web', 'on · differs'), (cursor + 'elsewhere', 'on'), (cursor + 'all', 'on · differs'), (own + 'docs', 'off · differs · app'), (opencode + 'docs', 'on · differs'), (opencode + 'same', 'on'), (opencode + 'web', 'on · differs'), (opencode + 'all', 'off · differs')):
             ok(f'{id_} reads "{want}", without an alarm', got[id_][1] == want and got[id_][2] in (None, 'off'), got[id_])
-        for id_, others in ((cursor + 'docs', ['mcp.json, this project · different arguments, status', 'opencode.json, all projects · different arguments']), (cursor + 'same', ['opencode.json, all projects · same setup']), (cursor + 'web', ['opencode.json, all projects · different address']),
+        for id_, others in ((cursor + 'docs', ['mcp.json, this project · different arguments, status', 'opencode.json, all projects · different arguments']), (cursor + 'same', []), (cursor + 'web', ['opencode.json, all projects · different address']),
                             (opencode + 'all', ['mcp.json, all projects · different program, arguments, address, settings, status']), (own + 'docs', ['mcp.json, all projects · different arguments, status', 'opencode.json, all projects']), (cursor + 'elsewhere', [])):
             t = a.goto_first().goto(id_).pane(); snapshot(a, 'differs-' + re.sub(r'\W+', '-', id_))
-            ok(f'{id_} names every other place, and only then', ('Set up in' in t) == bool(others) and all(a.says(o) for o in others) and 'plain-argument' not in t, t)
+            ok(f'{id_} names every other place when one of them differs, and only then', ('Set up in' in t) == bool(others) and all(a.says(o) for o in others) and 'plain-argument' not in t, t)
             if others:
                 lines = [l.rstrip() for l in a.right().split('\n')]; lines = lines[next(i for i, l in enumerate(lines) if l.strip() == 'Set up in') + 1:]; first = re.match(r'( +)(\w+(?: \w+)*  +)\S', lines[0]); note = next(l for l in lines if ', all projects' in l or ', this project' in l)
                 ok(f'{id_}: a note starts below its value', first and len(note) - len(note.lstrip()) == first.end() - 1, lines[:4])
@@ -3129,15 +3130,25 @@ def inspector(cols, rows):
     write(at('.agents/skills/long/SKILL.md'), '---\nname: long\ndescription: A long one.\n---\n# Long title\n' + 'Some words.\n' * 500 + f'token: {c("late")}\n# After the cut\n')
     write(at('projects/app/opencode.jsonc'), f'// token: {c("jsonc comment")}\n{{ "theme": "dark", "mcp": {{ "own": {{ "type": "remote", "url": "https://x:{c("jsonc url")}@example.com" }} }} }}\n')
     write(at('.codex/config.toml'), read(at('.codex/config.toml')) + '\n'.join(f'[projects."/no/such/{i}"]\ntrust_level = "trusted"' for i in range(300)) + f'\n[late]\nlate_token = "{c("late toml")}"\n')
+    noon = time.mktime((2020, 9, 2, 12, 0, 0, 0, 0, -1)); os.utime(at('.agents/skills/guide/SKILL.md'), (noon, noon))
+    write(at('.codex/skills/solo/SKILL.md'), '---\nname: solo\ndescription: Only for Codex.\n---\n')
+    settings = json.loads(read(at('.claude/settings.json'))); guard = lambda name, matcher, only: {'matcher': matcher, 'hooks': [{'type': 'command', 'command': f'/opt/{name}/{name}.sh', 'if': only}]}
+    settings['hooks']['PreToolUse'] += [guard('guard', 'Bash', f'Bash(API_KEY={c("hook rule")} git *)')]
+    settings['hooks']['PostToolUse'] = [guard('login', f'web.*https://me:{c("hook matcher")}@example.com', f'Bash(deploy --password {c("hook rule flag")})')]
+    settings['hooks']['Stop'] = [guard('finish', 'Bash', 'Bash(git *)')]; write(at('.claude/settings.json'), json.dumps(settings, indent=2))
+    day = lambda s: time.strftime('%b ', time.localtime(s)) + time.strftime('%d, %Y', time.localtime(s)).lstrip('0')
     before, app = fingerprint(home), at('projects/app')
     want = {  # row: (what it says, what it must not say)
-        ('skills', 'skill:~/.agents/skills/guide'): (['Helps with guides. DEMO_API_KEY=<REDACTED>', 'Starts when you ask or the AI decides', 'Where ~/.agents/skills/guide'], ['Guide title', 'In SKILL.md', 'Scope']),
-        ('skills', 'skill:~/.agents/skills/long'): (['Where ~/.agents/skills/long'], ['Long title', 'Long file', 'After the cut']),
+        ('skills', 'skill:~/.agents/skills/guide'): (['Helps with guides. DEMO_API_KEY=<REDACTED>', 'Starts when you ask or the AI decides', f'Added {day(time.time())}', 'Updated Sep 2, 2020', 'Where ~/.agents/skills/guide'], ['Guide title', 'In SKILL.md', 'Scope', 'Source']),
+        ('skills', 'skill:~/.agents/skills/long'): ([f'Added {day(time.time())}', 'Where ~/.agents/skills/long'], ['Updated', 'Long title', 'Long file', 'After the cut']),
         ('mcp', 'mcp:~/.claude.json#home-tool'): (['Connects to run', 'Env names HOME_TOOL_KEY, PLAIN', 'Set up in', '.mcp.json, this project · different program, arguments, settings, status'], ['Scope']),
         ('mcp', 'mcp:~/projects/app/opencode.jsonc#own'): (['Connects to https://<REDACTED>@example.com', 'Scope This project (app)'], ['Set up in']),
-        ('files', 'file:~/.claude/settings.json'): (['2 keys in plain text', 'OPENCODE_API_KEY, SOME_TOKEN.', 'Length 75 lines, 15 private values hidden', 'Move these keys to a password manager.'], ['In settings.json', 'entries', 'Scope']),
+        ('files', 'file:~/.claude/settings.json'): (['2 keys in plain text', 'OPENCODE_API_KEY, SOME_TOKEN.', 'Move these keys to a password manager.'], ['Length', 'lines', 'In settings.json', 'entries', 'Scope']),
         ('files', 'file:~/.codex/config.toml'): (['Deleted folders it remembers', '/no/such/folder/one'], ['mcp_servers', 'entries', 'Scope']),
-        ('hooks', 'hook:claude-code:SessionStart'): (['Event SessionStart', 'Script ~/.claude/start-hook.sh'], ['In start-hook.sh', 'say_hello', 'Scope', 'leftover']),
+        ('hooks', 'hook:claude-code:SessionStart'): (['Runs when a chat starts', 'Event SessionStart', 'Script ~/.claude/start-hook.sh'], ['In start-hook.sh', 'say_hello', 'Scope', 'leftover']),
+        ('hooks', 'hook:claude-code:PreToolUse:guard.sh'): (['Runs before the AI uses Bash, only for Bash(API_KEY=<REDACTED> git *)', 'Event PreToolUse'], ['Scope']),
+        ('hooks', 'hook:claude-code:PostToolUse:login.sh'): (['Runs after the AI uses a tool matching web.*https://', '<REDACTED>@example.com, only', 'Event PostToolUse'], ['Scope']),
+        ('hooks', 'hook:claude-code:Stop:finish.sh'): (['Runs when the AI finishes', 'Event Stop'], ['Bash', 'Scope']),
         ('hooks', 'hook:codex:script:plain.sh'): (['Runs no setting uses it'], ['In plain.sh', 'PLAIN_TOKEN', 'Scope']),
         ('plugins', 'plugin:pi:tidy.ts'): (['Where ~/.pi/agent/extensions/tidy.ts'], ['In tidy.ts', 'tidyNotes', 'Scope']),
         ('memory', 'memory:codex'): (['AGENTS.md', 'MCP servers 3, not measured'], []),
@@ -3150,6 +3161,11 @@ def inspector(cols, rows):
                 a.home().open('cat:' + cat).goto(id_); t = a.pane(); snapshot(a, f'inspector-{name.replace(" ", "-")}-' + re.sub(r'\W+', '-', id_))
                 ok(f'{t_}{id_} says what matters', all(a.says(x) for x in says), ([x for x in says if not a.says(x)], t))
                 ok(f'{t_}{id_} leaves out what goes without saying', not any(x in t for x in not_) and not re.search(r'All projects \(global\)|\b0 (?:values|private|keys)|Nothing needed|Press |\bNone\b', t), t)
+            t = a.home().pane(); ok(t_ + 'This Mac does not count again what is worth a look', 'Keys in plain text' not in t and 'To check' not in t and 'find:secret' in ' '.join(a.find('find:secret:SOME_TOKEN').rows()), t)
+            a.home().open('cat:skills').goto('skill:~/.codex/skills/solo'); ok(t_ + 'All says which tool has a skill', [b['tool'] for b in a.st.get('badges', [])] == ['codex'], a.pane())
+            a.home().tab('codex').open('cap:codex/skills').goto('skill:~/.codex/skills/solo'); ok(t_ + 'the page of the only tool that has it does not', not a.st.get('badges') and a.says('Status on'), a.pane())
+            a.goto_first().goto('skill:~/.agents/skills/guide'); ok(t_ + 'but it does when others have it too', len(a.st.get('badges', [])) > 1, a.pane())
+            a.home().open('cat:hooks').type('/web.*https').key(ENTER); ok(t_ + 'a search finds a hook by what it waits for', a.st['items'] == 1 and ':login.sh:' in ' '.join(a.rows()), a.text()); a.key(ESC)
             a.home().open('cat:files').goto('file:~/.claude/CLAUDE.md').key(ENTER); ok(t_ + 'a file opens with line numbers and hidden values', a.st['mode'] == 'reader' and re.search(r'\b3 +password: <REDACTED>', a.text()) and a.says('3 private values hidden'), a.text())
             ok(t_ + 'and says where it is', a.P.row_text(2).endswith('Line 1 of 86'), a.P.row_text(2)); ok(t_ + 'the bean says that something is hidden', a.bean() == 'Shh. I covered the private part.', a.bean()); a.keys(DOWN, DOWN); ok(t_ + 'the arrows scroll it', a.P.row_text(2).endswith('Line 3 of 86'), a.P.row_text(2))
             was = a.text(); a.type('p/fuv '); ok(t_ + 'keys of the list below do nothing there', a.text() == was, a.text())

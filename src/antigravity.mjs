@@ -36,7 +36,7 @@ export function antigravityHookFiles({ home, root, json = jsonReader() }) {
 }
 
 /**
- * Every hook that is on: [{ file, scope, event, command }].
+ * Every hook that is on: [{ file, scope, event, command, matcher }]. matcher is as written, or undefined: whoever keeps it has to redact it.
  * Hooks are named: { name: { enabled, Event: [...] } }. Tool events hold { matcher, hooks: [handler] }, the others hold handlers directly.
  * A portable plugin has the one name "hooks", and its handlers keep their arguments in args.
  */
@@ -45,8 +45,8 @@ export function antigravityHooks({ home, root, json = jsonReader() }) {
     const doc = json(file)?.doc
     return Object.values(isObject(doc) ? doc : {}).filter(def => isObject(def) && def.enabled !== false)
       .flatMap(def => Object.entries(def)).flatMap(([event, groups]) => listOf(groups)
-        .flatMap(g => Array.isArray(g.hooks) ? listOf(g.hooks) : [g])
-        .filter(h => typeof h.command === 'string' && h.command.trim())
-        .map(h => ({ file, scope, event, command: [h.command, ...redactArgs(Array.isArray(h.args) ? h.args.filter(a => typeof a === 'string') : [], h.command)].join(' ') })))
+        .flatMap(g => (Array.isArray(g.hooks) ? listOf(g.hooks) : [g]).map(h => ({ h, matcher: g.matcher })))
+        .filter(({ h }) => typeof h.command === 'string' && h.command.trim())
+        .map(({ h, matcher }) => ({ file, scope, event, matcher, command: [h.command, ...redactArgs(Array.isArray(h.args) ? h.args.filter(a => typeof a === 'string') : [], h.command)].join(' ') })))
   })
 }

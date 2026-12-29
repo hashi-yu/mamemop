@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { AGENTS, claudeFacts, codexFacts, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter, usageCacheName, readText } from './collect.mjs'
 import { collectBloat, plaintextKeys } from './collect-extra.mjs'
-import { isBlockedCredentialFile, redactInline } from './redact.mjs'
+import { isBlockedCredentialFile, redactArgs, redactInline } from './redact.mjs'
 import { readOverview } from './capabilities.mjs'
 import { readMcp, fileReader, jsonReader, codexProjects, parseTomlSections, tomlBool } from './mcp.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
@@ -27,6 +27,7 @@ const HOME = os.homedir()
 const home = (...parts) => path.join(HOME, ...parts)
 const fromTilde = p => p.startsWith('~') ? path.join(HOME, p.slice(1)) : p
 const exists = p => { try { return fs.existsSync(p) } catch { return false } }
+const timeOf = ms => ms > 0 && Number.isFinite(ms) ? ms : null // some file systems do not know when a file was made
 const statSafe = p => { try { return fs.statSync(p) } catch { return null } }
 const lstatSafe = p => { try { return fs.lstatSync(p) } catch { return null } }
 const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store').sort() } catch { return [] } }
@@ -68,6 +69,18 @@ const REPO_FILES = [
   ['CLAUDE.md', 'claude-code'], ['.claude/CLAUDE.md', 'claude-code'], ['.claude/settings.json', 'claude-code'], ['.claude/settings.local.json', 'claude-code'], ['.mcp.json', 'claude-code'],
   ['AGENTS.md', 'shared'], ['.codex/AGENTS.md', 'codex'], ['.codex/config.toml', 'codex'], ['GEMINI.md', 'antigravity'],
 ]
+// Moments at which a tool does not look at the matcher of a hook, by its own documentation.
+const NO_MATCHER = {
+  'claude-code': new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'TeammateIdle', 'TaskCreated', 'TaskCompleted', 'WorktreeCreate', 'WorktreeRemove', 'MessageDisplay', 'CwdChanged']),
+  codex: new Set(['UserPromptSubmit', 'Stop', 'Interrupt', 'PreModelRequest', 'PostModelRequest']),
+}
+const heedsMatcher = (agent, event) => agent === 'antigravity' ? event === 'PreToolUse' || event === 'PostToolUse' : !NO_MATCHER[agent]?.has(event)
+const IF_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest', 'PermissionDenied', 'PreSkillShellCommand']) // where Claude Code looks at the "if" of a hook
+/** What a hook reacts to, without its secrets. A rule such as Bash(git *) holds the arguments of a command, so those are looked at one by one too. */
+function redactRule(text) {
+  const [, tool, inside] = /^([\w-]+)\(([\s\S]*)\)$/.exec(text) || []
+  return tool ? `${tool}(${redactArgs(redactInline(inside).split(' ')).join(' ')})` : redactInline(text)
+}
 const THROWAWAY = new Set(['test', 'tests', 'playground', 'toy'])
 
 function parseFrontmatter(text) {
@@ -181,7 +194,6 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
           if (origin) source = origin
           else if (isInStandardSkillDir(real)) source = { kind: 'local', ref: null, record: null }
         }
-        const st = statSafe(real)
         byReal.set(real, {
           name,
           scope,
@@ -192,7 +204,8 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
           source,
           cues: cuesOf(real, from),
           entries: [], // every place where it was found: { path, folder, scope, link, tools: the ones that look there }
-          created: st ? new Date(st.birthtimeMs).toISOString().slice(0, 10) : '-',
+          addedMs: timeOf(statSafe(real)?.birthtimeMs),
+          updatedMs: timeOf(statSafe(md)?.mtimeMs),
           mode,
           uses: used.get(name)?.uses ?? (usageCache ? (usageCache[name] || 0) : skillUsage ? 0 : null),
           lastUsedAt: used.get(name)?.lastUsedAt ?? null,
@@ -242,12 +255,14 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     const names = [...text.matchAll(/[\w.-]+\.(?:sh|js|ts|mjs|cjs|py|cmd|ps1|exe)\b/g)].map(m => m[0])
     return names.find(n => /\.(?:sh|js|ts|mjs|cjs|py)$/.test(n)) || names[0] || text.replace(/^\w+: /, '').trim().split(/\s+/)[0]
   }
-  const addHook = (agent, file, event, rawWhat, scope = 'global') => {
-    const safeWhat = redactInline(rawWhat)
+  const addHook = (agent, file, event, rawWhat, scope = 'global', rawMatcher, rawIf) => {
+    const safeWhat = redactInline(rawWhat), matcher = textOf(rawMatcher).trim(), only = textOf(rawIf).trim()
     hooks.push({
       scope,
       agent,
       event,
+      matcher: matcher && !['*', '.*'].includes(matcher) && heedsMatcher(agent, event) ? redactRule(matcher) : null, // null: it runs every time
+      only: only && agent === 'claude-code' && IF_EVENTS.has(event) ? redactRule(only) : null,
       by: ownerOf(safeWhat), // a path inside a secret names no app
       script: scriptName(safeWhat),
       appBundle: /\/Applications\/([^/"']+)\.app\//.exec(safeWhat)?.[1].replace(/\\ /g, ' ') ?? null, // it runs something of this app
@@ -256,16 +271,16 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   }
   for (const [file, doc, scope] of [[claudeSettingsFile, claudeSettings], [claudeLocalFile, claudeLocal], ...repoClaude.map(c => [c.file, c.doc, 'repo'])]) {
     for (const [event, groups] of entriesOf(doc.hooks)) {
-      for (const g of listOf(groups)) for (const h of listOf(g.hooks)) addHook('claude-code', file, event, `${event}: ${textOf(h.command) || textOf(h.type)}`, scope)
+      for (const g of listOf(groups)) for (const h of listOf(g.hooks)) addHook('claude-code', file, event, `${event}: ${textOf(h.command) || textOf(h.type)}`, scope, g.matcher, h.if)
     }
   }
   const codexHooksText = readText(codexHooksFile)
   const codexHooksDoc = readJson(codexHooksFile) || {}
   for (const [event, groups] of entriesOf(codexHooksDoc.hooks || codexHooksDoc)) {
-    for (const g of listOf(groups)) for (const h of listOf(g.hooks)) addHook('codex', codexHooksFile, event, `${event}: ${textOf(h.command)}`)
+    for (const g of listOf(groups)) for (const h of listOf(g.hooks)) addHook('codex', codexHooksFile, event, `${event}: ${textOf(h.command)}`, 'global', g.matcher)
   }
   for (const name of list(codex).filter(n => n.endsWith('.sh'))) addHook('codex', path.join(codex, name), 'script', name)
-  for (const { file, scope, event, command } of antigravityHooks({ home: HOME, root: project.root, json })) addHook('antigravity', file, event, `${event}: ${command}`, scope)
+  for (const { file, scope, event, command, matcher } of antigravityHooks({ home: HOME, root: project.root, json })) addHook('antigravity', file, event, `${event}: ${command}`, scope, matcher)
 
   withIds(hooks, h => `${h.agent}:${h.event}:${h.script}:${h.file}`)
   for (const h of hooks) h.unused = h.event === 'script' && !codexHooksText.includes(h.script) && !codexTomlText.includes(h.script)
