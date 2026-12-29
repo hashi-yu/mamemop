@@ -26,6 +26,7 @@ test('the symbols are those of the design, one cell or none in every set', () =>
   assert.deepEqual(Object.fromEntries(Object.entries(SYMBOLS).map(([name, [nerd, plain, ascii, role]]) => [name, [nerd.codePointAt(0).toString(16), plain, ascii, role]])), {
     brand: ['f00e2', '', '', 'good'], on: ['f0e66', '●', '*', 'good'], off: ['f0e63', '○', 'o', 'muted'], bean: ['f0e62', '●', '=', 'good'],
     secret: ['f0fc6', '!', '!', 'exposed'], attention: ['f0208', '▲', '^', 'check'], tidy: ['f024a', '✦', '*', 'good'],
+    closed: ['25b8', '▸', '+', 'muted'], open: ['25be', '▾', '-', 'muted'],
   })
   for (const set of ['nerd', 'plain', 'ascii']) for (const name of Object.keys(SYMBOLS)) { const { t, role } = symbol(name, set); assert.ok([...t].length < SLOT - 1); assert.ok(role in surfaces('all', 'green', 'dark')); if (set === 'ascii') assert.match(t, /^[\x21-\x7e]?$/) }
 })

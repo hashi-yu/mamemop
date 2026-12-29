@@ -92,6 +92,7 @@ export const SYMBOLS = {
   brand: ['\u{f00e2}', '', '', 'good'], // md-broom. Only there to look nice, so it has no stand-in
   on: ['\u{f0e66}', '●', '*', 'good'], // md-sprout
   off: ['\u{f0e63}', '○', 'o', 'muted'], // md-seed_outline. Also the rest of a meter
+  closed: ['▸', '▸', '+', 'muted'], open: ['▾', '▾', '-', 'muted'], // a group. Every font has these two, and they take one cell
   bean: ['\u{f0e62}', '●', '=', 'good'], // md-seed: a share of the biggest
   secret: ['\u{f0fc6}', '!', '!', 'exposed'], // md-lock_open_variant
   attention: ['\u{f0208}', '▲', '^', 'check'], // md-eye

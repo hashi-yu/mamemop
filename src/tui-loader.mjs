@@ -14,6 +14,8 @@ import { readMcp, fileReader, jsonReader, codexProjects, parseTomlSections, toml
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 import { claudeState, dirsBetween, skillPlaces, skillStates, within } from './skill-state.mjs'
 import { codexList } from './codex-app.mjs'
+import { compareCopies, copyPairs, isComparable, pairKey } from './skill-copies.mjs'
+import { isMarker, sourceOf } from './tui-groups.mjs'
 import { antigravityHooks } from './antigravity.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -122,7 +124,11 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const claudeLocal = readJson(claudeLocalFile) || {}
   const codexTomlText = read(codexConfigFile)?.text || ''
   const codexSections = parseTomlSections(codexTomlText)
-  const lock = (readJson(home('.agents/.skill-lock.json')) || {}).skills || {}
+  // What the skills command wrote down, for this Mac and for the project: real path of a skill -> { entry, record }. It says something about the folder it manages, not about others with the same name.
+  const locked = new Map()
+  for (const [scope, file, dir] of [['repo', repo('skills-lock.json'), repo('.agents/skills')], ['global', home('.agents/.skill-lock.json'), home('.agents/skills')]]) {
+    for (const [name, entry] of entriesOf(readJson(file)?.skills)) if (isObject(entry) && path.basename(name) === name && exists(path.join(dir, name, 'SKILL.md'))) locked.set(`${scope} ${realOf(path.join(dir, name))}`, { entry, record: tilde(file) })
+  }
   const usageCache = loadWarmCache(usageCacheName(HOME))?.value
   const askCache = loadWarmCache('ask')?.value || {}
   const used = new Map() // the same skill can be recorded as "name" and "package:name"
@@ -138,6 +144,15 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const visited = new Set()
   const skillDirs = [...skillDirSpecs().map(({ rel, at }) => ({ dir: rel, at, scope: 'global' })), ...REPO_SKILL_DIRS.map(dir => ({ dir, at: repo(dir), scope: 'repo' })),
     ...dirsBetween(cwd, project.root).slice(1).flatMap(folder => NESTED_SKILL_DIRS.map(dir => ({ dir, at: path.join(folder, dir), scope: 'repo', nested: true })))]
+  // What says that skills belong together: tui-groups.mjs makes groups of it.
+  const standardDirs = new Set(skillDirs.flatMap(({ at }) => [path.resolve(at), realOf(at)]))
+  const pluginDirs = entriesOf((readJson(claudePluginsFile) || {}).plugins).flatMap(([full, entries]) => (Array.isArray(entries) ? entries : [entries]).filter(e => path.isAbsolute(textOf(e?.installPath))).map(e => ({ full, dir: realOf(e.installPath) })))
+    .filter(({ dir }) => ![...standardDirs].some(at => within(at, dir))).sort((a, b) => b.dir.length - a.dir.length) // the innermost one first
+  const cuesOf = (real, source) => {
+    let names = []
+    try { names = fs.readdirSync(real, { withFileTypes: true }).filter(e => e.isFile() && isMarker(e.name)).map(e => e.name) } catch {} // by name only: what is in them is never read
+    return { plugin: pluginDirs.find(({ dir }) => within(real, dir))?.full ?? null, source, folder: null, markers: names }
+  }
   for (const { dir, at, scope, nested } of skillDirs) {
     if (scope === 'repo' && visited.has(realOf(at))) continue
     visited.add(realOf(at))
@@ -158,7 +173,8 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
         const fm = parseFrontmatter(text)
         const mode = fm['disable-model-invocation'] === 'true' ? 'user' : 'auto'
         let source = { kind: 'unknown', ref: null, record: null }
-        if (scope !== 'repo' && lock[name]) source = { kind: 'skills-cli', ref: textOf(lock[name].source) || null, record: '~/.agents/.skill-lock.json', installedAt: textOf(lock[name].installedAt).slice(0, 10) }
+        const lock = locked.get(`${scope} ${real}`)
+        if (lock) source = { kind: 'skills-cli', ref: textOf(lock.entry.source) || null, record: lock.record, installedAt: textOf(lock.entry.installedAt).slice(0, 10) }
         else {
           const origin = detectSkillOrigin(real)
           if (origin) source = origin
@@ -173,6 +189,8 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
           skillFile: tilde(path.join(real, 'SKILL.md')),
           description: redactInline(fm.description || ''),
           source,
+          cues: cuesOf(real, lock ? sourceOf(lock.entry) : null),
+          entries: [], // every place where it was found: { path, folder, scope, link, tools: the ones that look there }
           created: st ? new Date(st.birthtimeMs).toISOString().slice(0, 10) : '-',
           mode,
           uses: used.get(name)?.uses ?? (usageCache ? (usageCache[name] || 0) : skillUsage ? 0 : null),
@@ -187,7 +205,10 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
       const skill = byReal.get(real)
       const place = scope === 'repo' ? skill.inProject ||= { linked: {}, disabledIn: {}, states: {} } : skill
       if (scope === 'global' && dir === '.agents/skills') skill.shared = true
-      for (const tool in TOOL_SKILL_DIRS) if (TOOL_SKILL_DIRS[tool].includes(dir) && (!nested || STATE_TOOLS.includes(tool))) place.linked[tool] = true
+      const readers = Object.keys(TOOL_SKILL_DIRS).filter(tool => TOOL_SKILL_DIRS[tool].includes(dir) && (!nested || STATE_TOOLS.includes(tool))), link = lst.isSymbolicLink()
+      for (const tool of readers) place.linked[tool] = true
+      skill.entries.push({ path: tilde(p), folder: name, scope, link, tools: readers })
+      if (link && scope === skill.scope && !standardDirs.has(path.dirname(real))) skill.cues.folder = tilde(path.dirname(real))
     }
   }
   const skills = [...byReal.values()].sort((a, b) => a.name.localeCompare(b.name))
@@ -228,6 +249,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
       event,
       by: ownerOf(safeWhat), // a path inside a secret names no app
       script: scriptName(safeWhat),
+      appBundle: /\/Applications\/([^/"']+)\.app\//.exec(safeWhat)?.[1].replace(/\\ /g, ' ') ?? null, // it runs something of this app
       file: tilde(file),
     })
   }
@@ -347,7 +369,8 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
 
   const state = {
     cwd: where.cwd,
-    loading: { apps: true, worktrees: true, codex: false, codexStates: true, memory: true },
+    loading: { apps: true, worktrees: true, codex: false, codexStates: true, memory: true, copies: true },
+    copies: new Map(), // pairKey(path, path) -> what compareCopies() says about two skills with the same folder name; not in it = not compared yet
     memory: null, // { global, repo } from measureMemory(); null = not measured (yet)
     codexCheckedAt: null,
     codexNative: null, // { names, checkedAt }: the last answer to r, as it was given
@@ -475,7 +498,18 @@ export function startPhase2(state, onUpdate, { runCodex = false } = {}) {
     measure()
     state.loading.memory = false
     emit()
+    compareNext()
   })
+  // Skills with the same name in several places. One name at a time, so that a key is answered in between.
+  const pairs = copyPairs(state.skills.map(s => ({ real: s.path, names: s.entries.map(e => e.folder) }))), known = new Map()
+  const comparable = dir => { if (!known.has(dir)) known.set(dir, isComparable(dir)); return known.get(dir) }
+  function compareNext() {
+    if (cancelled) return
+    const next = pairs.shift()
+    if (!next) { state.loading.copies = false; return emit() }
+    for (const [a, b] of next) state.copies.set(pairKey(a, b), compareCopies(fromTilde(a), fromTilde(b), comparable))
+    setImmediate(compareNext)
+  }
 
   // Is an app that is not installed still running?
   ;(async () => {

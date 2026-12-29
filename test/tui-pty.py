@@ -286,7 +286,7 @@ AGENTS = {                                                                 # mar
     'claude-code': ('#f0883e', '#b84f00', '#d75f00', '#000000'), 'codex': ('#6db0ff', '#005fd7', '#005fd7', '#ffffff'), 'antigravity': ('#aaa6ff', '#5450c8', '#5f5fd7', '#ffffff'),
     'pi': ('#c59bf3', '#704797', '#875faf', '#ffffff'), 'opencode': ('#00caca', '#007274', '#008787', '#ffffff'), 'cursor': ('#b1b1b1', '#5d5d5d', '#585858', '#ffffff')}
 SYMBOLS = {                                                                # Nerd Font v3, any other font, ASCII, and whose colour
-    'brand': ('\U000f00e2', '', '', 'good'), 'on': ('\U000f0e66', '●', '*', 'good'), 'off': ('\U000f0e63', '○', 'o', 'muted'), 'bean': ('\U000f0e62', '●', '=', 'good'),
+    'brand': ('\U000f00e2', '', '', 'good'), 'on': ('\U000f0e66', '●', '*', 'good'), 'off': ('\U000f0e63', '○', 'o', 'muted'), 'closed': ('▸', '▸', '+', 'muted'), 'open': ('▾', '▾', '-', 'muted'), 'bean': ('\U000f0e62', '●', '=', 'good'),
     'secret': ('\U000f0fc6', '!', '!', 'secret'), 'attention': ('\U000f0208', '▲', '^', 'attention'), 'tidy': ('\U000f024a', '✦', '*', 'good')}
 OLD_THEMES = 'bean berry citrus peach matcha playdate honey strawberry arcade sand retro pastel toy'.split()
 STATEFUL = ('skills', 'mcp', 'hooks', 'plugins')                           # the kinds of things that are on or off
@@ -398,7 +398,7 @@ def check_columns(st, sc, flag):
                 flag('no other colour', ('faint or reversed', r, c))
             if x[4] in (words['secret'], words['attention']):
                 warm.setdefault((r, x[4]), c)
-            if not x[0].isascii() and (not GONE.isdisjoint(x[0]) or (private(x[0]) or x[0] in '●○▲✦') and (r, c) not in declared) and st['mode'] != 'reader':
+            if not x[0].isascii() and (not GONE.isdisjoint(x[0]) or (private(x[0]) or x[0] in '●○▲✦▸▾') and (r, c) not in declared) and st['mode'] != 'reader':
                 flag('only the known symbols', (r, c, x))
     fills = {TAB: TAB_WORDS, **{v[2]: v[3] for v in AGENTS.values()}}
     for (ink, under), where in pairs.items():
@@ -437,6 +437,12 @@ def check_columns(st, sc, flag):
     def row(l, x0, end, right):
         """One row of a list: the symbol, the name and what is at the right end."""
         got, name = said(l['row'], x0 + 5, end), re.sub(r'\s+', ' ', l['name'])
+        if l.get('into'):                                                  # what is in a group: two blanks more, in the same column
+            if l['into'] != 2 or got[:2] != '  ' or got[2:3] in ('', ' '):
+                flag('names in one column', ('in a group', l, got))
+            got = got[2:]
+        elif got[:1] == ' ':
+            flag('names in one column', ('further in than the others', l, got))
         shown = got[:len(got) - len(right)].rstrip() if right else got
         if l['nameX'] != x0 + 5 or not (shown == name or shown.endswith('…') and name.startswith(shown[:-1].rstrip())) or right and not got.endswith(right):
             flag('names in one column', (l, got))
@@ -1491,7 +1497,7 @@ def _build_mock(root):
     J = lambda v: json.dumps(v, indent=2)
     hook = lambda cmd: [{'hooks': [{'type': 'command', 'command': cmd}]}]
     f('.claude/settings.json', J({
-        'skillOverrides': {'manual-2': 'off'}, 'model': 'opus', 'apiKeyHelper': f'echo {c("settings apiKeyHelper")}',
+        'skillOverrides': {'manual2': 'off'}, 'model': 'opus', 'apiKeyHelper': f'echo {c("settings apiKeyHelper")}',
         'env': {'OPENCODE_API_KEY': c('settings env key'), 'SOME_TOKEN': c('settings env token', 'sk-ant-api03-'), 'PLAIN_NAME': c('settings env plain name')},
         'permissions': {'allow': [f'Bash(X_SECRET={c("settings permission")} ./deploy.sh)']},
         'mcpServers': {'m': {'url': f'https://u:{c("settings url")}@example.com', 'headers': {'X-Custom': c('settings header')}, 'args': ['--api-key', c('settings args')]}},
@@ -1541,8 +1547,8 @@ trust_level = "trusted"
     f('.gemini/GEMINI.md', f'eyJhbGciOiJIUzI1NiJ9.{c("jwt body")}.{c("jwt signature")}\n')
     f('.agents/skills/demo/SKILL.md', f'---\nname: demo\ndescription: 日本語の説明。 Run with DEMO_API_KEY={c("skill description")} or --token {c("skill description flag")}.\ndisable-model-invocation: true\n---\n# 見出し\n\nMarker: see {MARKER} here\n'
       + f'token: {c("skill body")}\nBearer {c("skill bearer")}\n{c("skill openai key", "sk-proj-")}\n' + '本文です。\n' * 60 + f'last_password = "{c("skill last line")}"\n')
-    for i in range(3):
-        f(f'.agents/skills/manual-{i}/SKILL.md', f'---\nname: manual-{i}\ndescription: Manual skill {i}.\ndisable-model-invocation: true\n---\nBody.\n')
+    for i, n in enumerate(('manual-0', 'manual-1', 'manual2')):  # only two names start with a word and a sign: three would be a group, and those have a HOME of their own in skill_groups
+        f(f'.agents/skills/{n}/SKILL.md', f'---\nname: {n}\ndescription: Manual skill {i}.\ndisable-model-invocation: true\n---\nBody.\n')
     f('.agents/skills/auto-one/SKILL.md', '---\nname: auto-one\ndescription: Automatic.\n---\nBody.\n')
     os.makedirs(os.path.join(home, '.claude/skills'))
     for n in ('auto-one', 'manual-1'):
@@ -1566,7 +1572,7 @@ trust_level = "trusted"
     f('tools/pack/package.json', J({'name': '@acme/pack', 'version': '1.2.0', 'repository': f'https://me:{c("package url")}@example.com/pack.git', 'config': {'api_key': c('package config')}}))
     skill('tools/pack/skills/from-package', 'from-package')
     skill('tools/checkout/skills/from-git', 'from-git')
-    skill('tools/loose/from-nowhere', 'from-nowhere')
+    skill('tools/loose/nowhere', 'nowhere')
     f('.codex/plain.sh', f'#!/bin/sh\nexport PLAIN_TOKEN={c("plain script export")}\n')
     os.symlink(f'/no/such/skill?token={c("broken link target")}', os.path.join(home, '.claude/skills/ghost'))
     git = lambda d, *a: subprocess.run(['git', '-C', d, '-c', 'user.name=t', '-c', 'user.email=t@example.com', *a], check=True, capture_output=True, env=dict(CLEAN_ENV, HOME=home, GIT_CONFIG_GLOBAL='/dev/null'))
@@ -1797,7 +1803,7 @@ def mock_upgrades(cols, rows):
         a.home().open('cat:skills')
         for n, want in (('.agents/skills/demo', 'Source skills command ('), ('.agents/skills/auto-one', 'Source added directly'), ('tools/pack/skills/from-package', 'Source package (@acme/pack@1.2.0)'), ('tools/checkout/skills/from-git', 'Source Git (https://github.com/acme/checkout.git)'), ('projects/app/.claude/skills/app-skill', 'Scope This project (app)'), ('.agents/skills/manual-0', 'Used 5 times, last 2 days ago'), ('.agents/skills/manual-1', 'Starts only when you ask (Codex loads it in every chat)')):
             a.goto_first().goto('skill:~/' + n); ok(f'{n} says "{want}"', a.says(want), a.pane())
-        a.goto_first().goto('skill:~/tools/loose/from-nowhere'); ok('where nobody knows the source, nothing is said about it', 'Source' not in a.pane(), a.pane())
+        a.goto_first().goto('skill:~/tools/loose/nowhere'); ok('where nobody knows the source, nothing is said about it', 'Source' not in a.pane(), a.pane())
         a.home().open('cat:apps').goto('app:Orca'); ok('an app with a folder shows it', a.says('Folder ~/.orca') and not a.st['list'][0]['mark'], a.pane())
         a.goto('app:Acme Helper'); ok('an app that is gone says so, and what it left', a.says('Acme Helper is not installed anymore') and a.says('bye.sh Claude Code hook') and a.rows()['app:Acme Helper'][1:] == ('not installed leftover', 'attention'), a.pane())
         a.key(ENTER); ok('and Enter leads to it', a.st['page'] == 'all:hooks' and ':bye.sh:' in a.st['sel'], a.st); a.home()
@@ -1829,7 +1835,7 @@ def linked_skills(cols, rows):
     tag = f'linked skills {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-linked-{cols}'))
     session = lambda: App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'))
-    shared, claude = ['auto-one', 'demo', 'manual-0', 'manual-1', 'manual-2'], ['app-skill', 'auto-one', 'from-git', 'from-nowhere', 'from-package', 'manual-1']
+    shared, claude = ['auto-one', 'demo', 'manual-0', 'manual-1', 'manual2'], ['app-skill', 'auto-one', 'from-git', 'from-package', 'manual-1', 'nowhere']
 
     def groups(a, tool):
         """{group: names} of the page Skills of one tool."""
@@ -1842,10 +1848,10 @@ def linked_skills(cols, rows):
 
     with session() as a:
         a.ready().open('cat:skills'); all_ = a.all_rows()
-        ok('Skills on All is one flat list, with the number of tools, and what is broken on top', a.heads() == [] and list(all_)[0].startswith('find:shortcut') and {n: t for i, (n, t, _) in all_.items() if i.startswith('skill:')} == {'app-skill': '2 tools', 'auto-one': '5 tools', 'demo': '4 tools', 'from-git': '2 tools', 'from-nowhere': '2 tools', 'from-package': '2 tools', 'manual-0': '4 tools', 'manual-1': '5 tools', 'manual-2': '4 tools'}, all_)
-        a.goto_first().goto('skill:~/.agents/skills/manual-2')
+        ok('Skills on All is one flat list, with the number of tools, and what is broken on top', a.heads() == [] and list(all_)[0].startswith('find:shortcut') and {n: t for i, (n, t, _) in all_.items() if i.startswith('skill:')} == {'app-skill': '2 tools', 'auto-one': '5 tools', 'demo': '4 tools', 'from-git': '2 tools', 'nowhere': '2 tools', 'from-package': '2 tools', 'manual-0': '4 tools', 'manual-1': '5 tools', 'manual2': '4 tools'}, all_)
+        a.goto_first().goto('skill:~/.agents/skills/manual2')
         ok('and the badges beside it, with what is off in words', a.says('[Claude Code: off]') and len(a.st['badges']) == 4, a.pane()); snapshot(a, 'linked-badges')
-        for tool, want in (('claude-code', {'on': claude, 'off': ['manual-2'], 'not': ['demo', 'manual-0']}), ('codex', {'on': shared, 'off': [], 'not': sorted({*claude} - {*shared})}), ('pi', {'on': shared, 'off': [], 'not': sorted({*claude} - {*shared})}),
+        for tool, want in (('claude-code', {'on': claude, 'off': ['manual2'], 'not': ['demo', 'manual-0']}), ('codex', {'on': shared, 'off': [], 'not': sorted({*claude} - {*shared})}), ('pi', {'on': shared, 'off': [], 'not': sorted({*claude} - {*shared})}),
                            ('antigravity', {'on': shared, 'off': [], 'not': sorted({*claude} - {*shared})}), ('opencode', {'on': sorted({*shared, *claude}), 'off': [], 'not': []})):
             got, heads = groups(a, tool); snapshot(a, 'linked-' + tool)
             ok(f'{tool}: on, off and not there', got == want and heads == [h for h, k in ((f'On in {TOOLS[tool]}', 'on'), (f'Off in {TOOLS[tool]}', 'off'), (f'Not in {TOOLS[tool]}', 'not')) if want[k]], (got, heads))
@@ -1869,7 +1875,7 @@ def linked_skills(cols, rows):
     write(settings, json.dumps({**json.loads(read(settings)), 'skillOverrides': {'auto-one': 'off'}}))
     with session() as a:
         a.ready(); got, _ = groups(a, 'claude-code')
-        ok('links and settings of one project leave the global lists alone', 'auto-one' in got['on'] and got['off'] == ['manual-2'] and 'demo' in got['not'], got)
+        ok('links and settings of one project leave the global lists alone', 'auto-one' in got['on'] and got['off'] == ['manual2'] and 'demo' in got['not'], got)
         a.home().key(b'p'); got, _ = groups(a, 'claude-code')
         ok('in the project, a linked skill is on, and one it turns off is off', got == {'on': ['app-skill', 'demo'], 'off': ['auto-one'], 'not': []}, got)
         a.key(LEFT); ok('and its first page counts the same', a.rows()['cap:claude-code/skills'][1] == '3', a.text())
@@ -1911,6 +1917,131 @@ def linked_skills(cols, rows):
         a.ready().key(b'p'); got, _ = groups(a, 'claude-code'); a.goto_first().goto('skill:~/projects/shop-tree/.claude/skills/till'); snapshot(a, 'linked-main-checkout')
         ok('in a worktree, the main checkout decides, and the page says so', got == {'on': [], 'off': ['till'], 'not': []} and a.says('Turned off for Claude Code by .claude/settings.local.json in the main checkout.'), (got, a.pane()))
         a.finish(); out.update(a.verdicts(tag + ', worktree'))
+    return out, {}, {}
+
+
+def build_groups(root):
+    """A HOME of its own, with one group for every rule, and copies of skills that are the same, different and impossible to compare."""
+    rng, secrets, home = random.Random(192), {}, os.path.join(root, 'home')
+
+    def c(label):
+        secrets['groups ' + label] = ''.join(rng.choice(string.ascii_letters + string.digits) for _ in range(32))
+        return secrets['groups ' + label]
+    f = lambda rel, text: write(os.path.join(home, rel), text)
+    skill = lambda at, body='Body.': f(f'{at}/SKILL.md', f'---\nname: {at.split("/")[-1]}\ndescription: About {at.split("/")[-1]}.\n---\n{body}\n')
+    link = lambda at, to: (os.makedirs(os.path.dirname(os.path.join(home, at)), exist_ok=True), os.symlink(os.path.join(home, to), os.path.join(home, at)))
+    run = lambda *cmds: [{'hooks': [{'type': 'command', 'command': cmd} for cmd in cmds]}]
+    kit = ('architect', 'arena', 'poster', 'tidy')
+    for n in (*kit, 'moss', 'fern', 'reed', 'do-ask', 'do-plan', 'do-ship', 'alone', 'review', 'twin', 'sealed'):
+        skill(f'.agents/skills/{n}')
+    for n in ('moss', 'fern', 'reed'):
+        f(f'.agents/skills/{n}/.garden.json', json.dumps({'note': c('marker ' + n)}))
+    for n in ('architect', 'arena'):
+        link(f'.claude/skills/{n}', f'.agents/skills/{n}')
+    for n in ('ink', 'paper'):
+        skill(f'work/desk/{n}'); link(f'.claude/skills/{n}', f'work/desk/{n}')
+    skill('.claude/skills/review', 'Another body.'); skill('.claude/skills/twin'); f('.claude/skills/twin/.DS_Store', 'x'); skill('.claude/skills/sealed')
+    for at in ('.agents', '.claude'):
+        f(f'{at}/skills/sealed/.env', f'PLAIN={c("env in " + at)}\n')
+    f('.agents/.skill-lock.json', json.dumps({'skills': {n: {'source': f'https://me:{c("lock " + n)}@github.com/acme/kit.git?key={c("lock query " + n)}', 'sourceType': 'github'} for n in kit}}))
+    f('.claude/settings.json', json.dumps({'skillOverrides': {'arena': 'off'}, 'hooks': {
+        'SessionStart': run('"${HOME-}/.claude/hooks/first.sh"'), 'Stop': run('${HOME:-}/.claude/hooks/last.sh', f'$HOME/.claude/hooks/count.sh --token {c("hook flag")}'), 'PreToolUse': run('sh ~/.claude/lone.sh')}}))
+    f('.codex/hooks.json', json.dumps({'hooks': {'SessionStart': run('sh ./step.sh'), 'Stop': run('sh ./step.sh')}})); f('.codex/unused.sh', '#!/bin/sh\n'); f('.codex/config.toml', 'model = "gpt"\n'); f('.config/opencode/opencode.json', '{"model": "x"}')
+    for n in ('north', 'south'):
+        skill(f'app/.agents/skills/{n}')
+    skill('app/.claude/skills/review'); f('app/.git/HEAD', 'ref: refs/heads/main\n')
+    f('app/skills-lock.json', json.dumps({'version': 1, 'skills': {n: {'source': 'acme/kit', 'sourceType': 'github'} for n in ('north', 'south')}}))
+    os.makedirs(os.path.join(root, 'tmp')); return home, os.path.join(root, 'tmp'), secrets
+
+
+def skill_groups(cols, rows):
+    """Skills and hooks that belong together have one row that opens and closes, and copies of a skill are compared."""
+    tag = f'skill groups {cols}x{rows}'; out, ok = checks(tag)
+    home, tmp, secrets = build_groups(os.path.join(TMP, f'groups-{cols}-{rows}'))
+    before = fingerprint(home)
+    KIT, DESK, GARDEN, DO, HERE = 'group:skills:global:*:source:gh:acme/kit', 'group:skills:global:*:folder:~/work/desk', 'group:skills:global:*:marker:.garden.json', 'group:skills:global:*:prefix:do', 'group:skills:repo:*:source:gh:acme/kit'
+    HOOKS, STEP = 'group:hooks:global:claude-code:folder:~/.claude/hooks', 'group:hooks:global:codex:script:~/.codex/hooks.json#step.sh'
+    S = lambda n, at='~/.agents/skills': f'skill:{at}/{n}'
+    kit = [S(n) for n in ('architect', 'arena', 'poster', 'tidy')]
+    session = lambda **how: App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'app'), **how)
+    folded = lambda a, id_: next((l['state'] for l in a.st['list'] if l['id'] == id_), None)
+    with session(ambiguous=1) as a:
+        a.ready(); ok(f'first frame in {a.first_ms:.0f} ms (under 500)', a.first_ms < 500)
+        counted = a.rows()['cat:skills'][1]; ok('the first column counts skills, not groups', counted == '22', counted)
+        a.open('cat:skills'); snapshot(a, 'groups-folded'); got = a.all_rows()
+        ok('one row for each group, first, and the smallest ones are open', [i for i in got if i.startswith('group:')] == [DESK, DO, GARDEN, KIT, HERE] and list(got)[0] == DESK, list(got))
+        ok('what is in a closed one is not listed, and what is in an open one is', not any(k in got for k in (*kit, S('do-ask'), S('moss'))) and all(k in got for k in (S('ink', '~/work/desk'), S('paper', '~/work/desk'), S('alone'))), list(got))
+        ok('each is named by what its skills share', [got[g][0] for g in (DO, GARDEN, KIT, DESK)] == ['do-*', 'garden', 'gh:acme/kit', '~/work/desk'], got)
+        a.goto_first().goto(KIT); snapshot(a, 'groups-summary')
+        ok('beside it: what they share, how many, on or off, their size and where they are', all(a.says(x) for x in ('Same source (gh:acme/kit)', '4 skills', 'Status 4 on', 'Chat memory', 'KB', 'In this group', 'architect')) and a.says('Where ~/.agents/skills'), a.right())
+        ok('and only the keys that do something', not {'f', 'o', 'd'} & {k['key'] for k in a.st['foot']} and 'Enter unfold' in a.keys_shown(), a.keys_shown())
+        was = a.text(); a.keys(SPACE, b'd', b'f', b'o'); ok('Space, d, f and o do nothing on a group', a.text() == was and a.st['phase'] == 'idle', a.text())
+        n = a.st['items']; high = a.st['density']; a.key(ENTER); snapshot(a, 'groups-open')
+        ok('Enter opens it, and stays on it', a.st['sel'] == KIT and folded(a, KIT) == 'open' and a.st['items'] == n + 4 and 'Enter fold' in a.keys_shown() and a.st['density'] == high, a.st)
+        inner = [l for l in a.st['list'] if l['id'] in kit]; ok('what is in it stands two blanks further in, in the same column', inner and all(l['into'] == 2 and l['nameX'] == a.st['widths']['kinds'] + 5 for l in inner), inner)
+        a.key(ENTER); ok('Enter closes it again', a.st['sel'] == KIT and a.st['items'] == n and folded(a, KIT) == 'closed', a.st)
+        a.key(RIGHT); ok('Right opens it too', a.st['sel'] == KIT and a.st['items'] == n + 4, a.st)
+        a.key(RIGHT); ok('and then goes to its first item', a.st['sel'] == kit[0], a.st['sel'])
+        ok('an item has its own keys', {'o', 'd'} <= {k['key'] for k in a.st['foot']}, a.keys_shown())
+        for g in (DO, GARDEN, KIT, HERE, DESK):
+            a.goto_first().goto(g)
+            if folded(a, g) == 'open':
+                a.key(ENTER)
+        a.goto_first(); shut = a.all_rows(); ok('with every group closed the list still works', [i for i in shut if i.startswith('group:')] == [DESK, DO, GARDEN, KIT, HERE] and a.st['sel'] == DESK, list(shut))
+        a.key(PGDN).key(PGDN); last = a.st['sel']; a.key(DOWN); ok('down to its last row', a.st['sel'] == last and a.st['index'] == a.st['items'] - 1, a.st)
+
+        # a search
+        a.goto_first().type('/acme/kit').key(ENTER); found = a.all_rows(); snapshot(a, 'groups-search')
+        ok('a search finds items by their group, and shows them without it', sorted(found) == sorted([*kit, S('north', '~/app/.agents/skills'), S('south', '~/app/.agents/skills')]) and not any(l['into'] for l in a.st['list']), list(found))
+        a.goto_first().goto(S('poster')).key(ESC); ok('Esc clears it, and opens the group of what was found', a.st['sel'] == S('poster') and folded(a, KIT) in ('open', None) and a.st['page'] == 'all:skills', a.st)
+        a.type('/zzzz'); ok('a search without matches is just empty', a.st['items'] == 0 and a.says('Nothing matches "zzzz"'), a.text()); a.keys(ESC)
+        ok('and leaves the list usable', a.st['items'] > 0 and a.key(DOWN).st['sel'], a.st)
+
+        # other tabs, r and p
+        a.home().tab('claude-code').open('cap:claude-code/skills'); snapshot(a, 'groups-claude'); got = a.all_rows()
+        ok('one tool: a group that is partly off has one row, and what the tool does not have has one of its own', KIT in got and '1 of 2 on' in got[KIT][1] and KIT + ':not' in got and '2 skills' in got[KIT + ':not'][1] and a.heads()[0] == 'On in Claude Code', got)
+        ok('it is as open here as it was left', all(k in got for k in kit), list(got))
+        a.goto_first().goto(KIT).key(ENTER); a.goto_first().goto(KIT + ':not').key(ENTER); got = a.all_rows(); ok('the two close on their own', not any(k in got for k in kit), list(got))
+        a.goto_first().goto(KIT); a.key(b'r').ready(); ok('r keeps what is closed, and the cursor', a.st['sel'] == KIT and folded(a, KIT) == 'closed', a.st)
+        a.home().open('cat:skills'); ok('and so does another tab', S('poster') not in a.all_rows(), a.text())
+        a.goto_first().goto(KIT).key(ENTER).home().key(b'p').open('cat:skills'); here = a.all_rows(); snapshot(a, 'groups-project')
+        ok('in the project: its own group, of its own skills, open although it is closed for all of this Mac', list(here) == [HERE, S('north', '~/app/.agents/skills'), S('south', '~/app/.agents/skills'), S('review', '~/app/.claude/skills')], list(here))
+        a.goto_first(); ok('with its scope beside it', a.says('This project (app)'), a.right()); a.goto(S('south', '~/app/.agents/skills')).home().key(b'p').open('cat:skills')
+        ok('p back: closed here as before, and its row stands for the item that was selected', folded(a, HERE) == 'closed' and a.st['sel'] == HERE and S('poster') in a.all_rows(), a.st)
+
+        # copies
+        look = lambda n, at='~/.agents/skills': a.goto_first().goto(S(n, at))
+        look('review'); snapshot(a, 'groups-copies'); t = a.pane()
+        ok('copies: every folder, what is different, and who looks there', a.says('Copies of this skill') and all(x in t for x in ('~/.claude/skills/review', 'different content', 'Claude Code')) and (rows < 40 or all(x in t for x in ('~/app/.claude/skills/review', '~/.agents/skills/review', 'this one', 'opencode looks in all 3 places.'))), t)
+        ok('nobody says which one wins', not re.search('wins|instead of|first', t.split('Copies of this skill')[1]), t)
+        ok('the list says that they differ', any(l['id'] == S('review') and 'copies differ' in l['facts'] for l in a.st['list']) and 'copies differ' in a.text(), a.st['list'])
+        t = look('twin').pane(); ok('the same content is the same, whatever Finder left there', 'same content' in t and any(l['id'] == S('twin') and '2 copies' in l['facts'] for l in a.st['list']), t)
+        ok('a tool that reads both is named', 'opencode looks in both places.' in t, t)
+        t = look('sealed').pane(); ok('one with a private file is not compared', 'could not compare' in t and 'different content' not in t, t)
+        t = look('review', '~/app/.claude/skills').pane(); ok('one in a project shows the others, without a count of its own', 'Copies of this skill' in t and not any('cop' in l['facts'] for l in a.st['list'] if l['id'] == S('review', '~/app/.claude/skills')), t)
+        ok('one without copies says nothing', 'Copies' not in look('alone').pane(), a.pane())
+
+        # hooks
+        a.home().open('cat:hooks'); snapshot(a, 'groups-hooks'); got = a.all_rows()
+        ok('hooks: scripts in one folder, and one script used twice', HOOKS in got and got[HOOKS][0] == '~/.claude/hooks' and STEP in got and got[STEP][0] == 'step.sh' and sum(i.startswith('group:') for i in got) == 2, got)
+        ok('a script nobody uses, and one beside the settings, stay on their own', any(i.startswith('hook:codex:script:unused.sh') for i in got) and any('lone.sh' in i for i in got), list(got))
+        a.goto_first().goto(HOOKS); ok('beside it: the moments, and no size', all(a.says(x) for x in ('Scripts in the same folder', '3 hooks', 'SessionStart, Stop (2)')) and 'Chat memory' not in a.pane(), a.right())
+        a.key(ENTER).key(DOWN); ok('each is there with its real path', a.says('Script ~/.claude/hooks/'), a.right())
+        a.home(); ok('all groups counted as what is in them', a.rows()['cat:hooks'][1] == '7', a.rows())
+        a.type('/first.sh').key(ENTER).goto('hook:'); ok('a search over everything finds what is folded', a.st['sel'].startswith('hook:claude-code:SessionStart:first.sh'), a.st); a.key(ESC)
+        a.finish(); out.update(a.verdicts(tag)); ok('0 banned words', not banned(a), banned(a)); own = '\n'.join(a.screens)
+        ok('and no technical ones', not re.search(r'\b(tokens?|context|repo|symlinks?|overrides?)\b', own, re.I), re.findall(r'.*\b(?:tokens?|context|repo|symlinks?|overrides?)\b.*', own, re.I)[:2])
+
+    with App(*MIN_SIZE, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'app'), env={'LC_ALL': 'C'}) as a:
+        a.ready().open('cat:skills').goto(KIT); snapshot(a, 'groups-smallest'); row_ = next(l for l in a.st['list'] if l['on'])
+        ok('smallest window, ASCII: a plus, the name and how many are on', '+  gh:acme/kit' in a.text() and row_['right'] == '4 on', (row_, a.text()))
+        a.key(ENTER); ok('and a minus when it is open', '-  gh:acme/kit' in a.text() and '     architect' in a.text(), a.text())
+        a.goto_first().goto(S('review')); ok('copies are named there as well', a.says('Copies of this skill') and a.says('different content') and 'copies differ' in a.text(), a.text())
+        a.resize(80, 24); ok('80x24 shows the notice', a.st['mode'] == 'notice', a.st); a.resize(*MIN_SIZE); ok('and then the same item again', a.st['sel'] == S('review'), a.st)
+        a.finish(); out.update(a.verdicts(tag + ', smallest'))
+    ok('0 changes under HOME', fingerprint(home) == before)
+    global EXPECTED_CODEX_CALLS
+    EXPECTED_CODEX_CALLS += 1  # the one r above. A number, not what was counted, so that any other call still fails the invariants
     return out, {}, {}
 
 
@@ -2460,7 +2591,7 @@ def changes(cols, rows):
     with session() as a:
         a.ready(); page_of(*LINK); do(b'f', ENTER, ENTER, b'u'); leads = os.readlink(demo); os.unlink(demo); write(f'{demo}/SKILL.md', 'mine'); do(ENTER); t = a.pane()
         ok('race: a folder put in place of the shortcut stops the undo and is shown', asks() and stuck(t) and '~/.claude/skills/demo was edited after this change' in t and read(f'{demo}/SKILL.md') == 'mine' and kept(), a.text())
-        do(ESC); shutil.rmtree(demo); os.symlink('../../.agents/skills/manual-2', demo)
+        do(ESC); shutil.rmtree(demo); os.symlink('../../.agents/skills/manual2', demo)
         do(b'u'); ok('race: a shortcut that now leads elsewhere stops it too', stuck(a.pane()) and '~/.claude/skills/demo was edited after this change' in a.pane() and os.path.islink(demo), a.text())
         do(ENTER); ok('race: and is not removed', os.path.islink(demo) and kept(), a.text())
         os.unlink(demo); os.symlink(leads, demo); do(ESC, b'u', ENTER); ok('race: with the shortcut as it was, u works again', 'Undone.' in a.pane() and not os.path.lexists(demo) and contents(home) == original, a.text())
@@ -2657,10 +2788,10 @@ def skill_delete(cols, rows):
         do(TAB); ok('Tab leads to where it works', 'y apply' in a.keys_shown() and a.says('For Claude Code and Codex'), a.text()); do(ESC)
 
         # with a rule and a setting for it
-        a.home().tab('all'); held = read(settings), read(config); write(settings, json.dumps({**json.loads(held[0]), 'skillOverrides': {'auto-one': 'off', 'manual-2': 'off'}}, indent=2)); write(config, held[1] + f'\n[[skills.config]]\npath = {json.dumps(os.path.join(folder, "SKILL.md"))}\nenabled = false\n')
+        a.home().tab('all'); held = read(settings), read(config); write(settings, json.dumps({**json.loads(held[0]), 'skillOverrides': {'auto-one': 'off', 'manual2': 'off'}}, indent=2)); write(config, held[1] + f'\n[[skills.config]]\npath = {json.dumps(os.path.join(folder, "SKILL.md"))}\nenabled = false\n')
         set_, lists = contents(home), len(codex_lists()); do(b'r'); both(); a.key(b'd'); t = a.pane(); ok('with a rule Codex is asked, and that is said', 'Checking with Codex' in t, a.text()); do()
         ok('the settings for it go too', all(a.says(w) for w in ('skillOverrides.auto-one: off → not set', '~/.codex/config.toml', 'the rule for this skill goes away')), a.text()); snapshot(a, 'delete-settings')
-        do(b'y'); ok('on disk as well, and nothing else', gone() == (True, True) and json.loads(read(settings))['skillOverrides'] == {'manual-2': 'off'} and 'skills.config' not in read(config) and read(config).startswith(held[1].rstrip()), a.text())
+        do(b'y'); ok('on disk as well, and nothing else', gone() == (True, True) and json.loads(read(settings))['skillOverrides'] == {'manual2': 'off'} and 'skills.config' not in read(config) and read(config).startswith(held[1].rstrip()), a.text())
         write(config, read(config) + '\n[projects."/later"]\ntrust_level = "trusted"\n'); do(ENTER, b'u', ENTER); ok('an edit made since stays, and all the rest is back', 'Your later edits are still there' in a.pane() and '"/later"' in read(config) and 'skills.config' in read(config) and inodes(folder) == numbers and read(settings) == set_[settings][1].decode(), a.text())
         do(ENTER); write(settings, held[0]); write(config, held[1]); do(b'r')
 
@@ -2682,7 +2813,7 @@ def skill_delete(cols, rows):
     global EXPECTED_CODEX_CALLS
     EXPECTED_CODEX_CALLS += 3  # the three r above. A number, not what was counted, so that any other call still fails the invariants
     with App(*MIN_SIZE, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
-        a.ready().open('cat:skills').goto(AUTO).key(b'd').ready(); seen = a.keys_shown(); snapshot(a, 'delete-smallest'); a.key(b'y').ready().key(ENTER).ready(); a.goto_first().goto('skill:~/.agents/skills/manual-2'); foot = a.keys_shown(); cut = a.st.get('footCut')
+        a.ready().open('cat:skills').goto(AUTO).key(b'd').ready(); seen = a.keys_shown(); snapshot(a, 'delete-smallest'); a.key(b'y').ready().key(ENTER).ready(); a.goto_first().goto('skill:~/.agents/skills/manual2'); foot = a.keys_shown(); cut = a.st.get('footCut')
         ok('the smallest window has every key that matters', seen[:3] == ['y apply', 'Tab tools', 'Esc cancel'] and 'q quit' in seen and {'← column', '↑↓ move', 'Enter read', 'd delete', 'u undo', 'Tab agent', '/ search', '? keys', 'q quit'} <= set(foot) and not cut, (seen, foot))
         a.key(b'u').ready().key(ENTER).ready(); a.finish(); out.update(a.verdicts(f'{tag}, {MIN_SIZE[0]}x{MIN_SIZE[1]}'))
     away = at('projects/app/.claude/skills/app-skill')
@@ -2726,7 +2857,7 @@ def skill_toggle(cols, rows):
         both(); ok('a skill has o in the footer, with what it would do, and no key that matters is cut', offers() == 'o turn off' and {'← column', '↑↓ move', 'Enter read', 'Tab agent', '/ search', '? keys', 'q quit'} <= set(a.keys_shown()) and not a.st.get('footCut'), a.keys_shown())
         for tool in ('claude-code', 'codex'):
             row(AUTO, f'tab:{tool}', f'cap:{tool}/skills'); ok(f'{tool} has it too', offers() == 'o turn off', a.keys_shown())
-        row('skill:~/.agents/skills/manual-2', 'tab:claude-code', 'cap:claude-code/skills'); ok('but not for a skill that this tool does not have', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
+        row('skill:~/.agents/skills/manual2', 'tab:claude-code', 'cap:claude-code/skills'); ok('but not for a skill that this tool does not have', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
         for tool in ('pi', 'opencode', 'antigravity'):
             row(AUTO, f'tab:{tool}', f'cap:{tool}/skills'); ok(f'{tool} does not, and o does nothing there', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
         row('cat:skills'); ok('nor does the first column', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
@@ -2773,7 +2904,7 @@ def skill_toggle(cols, rows):
         held = read(shared); write(shared, json.dumps({**json.loads(held), 'skillOverrides': {'auto-one': 'on'}})); both(); do(b'o'); now = contents(home)
         ok('a stronger file is named, with the reason, and y is not offered', blocked('~/projects/app/.claude/settings.json is stronger, and has this skill on', 'File in the way', 'Press Tab to choose'), a.text()); do(b'y', ENTER); ok('and no key does it anyway', contents(home) == now and not os.path.exists(backups), a.text())
         do(TAB, TAB); ok('Tab still leads to the tool where it works', 'y apply' in a.keys_shown() and a.says('For only Codex'), a.text()); do(ESC); write(shared, held)
-        both(); do(b'o'); write(settings, json.dumps({**json.loads(read(settings)), 'skillOverrides': {'manual-2': 'off', 'auto-one': 'name-only'}}, indent=2)); now = contents(home); do(b'y'); t = a.pane()
+        both(); do(b'o'); write(settings, json.dumps({**json.loads(read(settings)), 'skillOverrides': {'manual2': 'off', 'auto-one': 'name-only'}}, indent=2)); now = contents(home); do(b'y'); t = a.pane()
         ok('a value that changed meanwhile is shown, not written over', a.st['page'] == 'change:preview' and 'the preview was updated' in t and a.says('skillOverrides.auto-one: name-only → off') and 'Only undo does' in t and contents(home) == now, a.text())
         do(b'y'); ok('confirming what is now shown applies it', claude() == 'off', a.text()); do(b'u'); ok('and u brings that value back', claude() == 'name-only' and contents(home) == now, a.text()); do(ENTER); write(settings, original[settings][1].decode())
         both(); do(b'r'); a.ready(); row(ONLY, 'cat:skills'); do(b'o'); ok('a skill of the project is not turned off for all of this Mac, and it says which key helps', blocked('belongs to this project', 'then p to switch'), a.text()); do(ESC)
@@ -2856,7 +2987,7 @@ def key_help(cols, rows):
     tag = f'key help {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-help-{cols}-{rows}'))
     before = fingerprint(home)
-    WORDS = ['Move, or scroll a file', 'Next column, open a list, or read a file', 'The column or the list before', 'Close, clear the search, or go back', 'Next agent. Shift+Tab goes to the one before', 'Only this project, or all of this Mac', 'Search the list you are in', 'Preview a fix. Nothing changes until you confirm', 'Turn a skill on or off, or delete it, after a preview', 'Undo the last change', 'Next theme, saved for next time. Now: green bean', 'Refresh, and ask Codex', 'Close this', 'Quit', 'On', 'Off, or not used', 'Worth a look', 'Key in plain text', 'A share of the biggest', 'All tidy']
+    WORDS = ['Move, or scroll a file', 'Next column, open a list or a group, or read a file', 'The column or the list before', 'Close, clear the search, or go back', 'Next agent. Shift+Tab goes to the one before', 'Only this project, or all of this Mac', 'Search the list you are in', 'Preview a fix. Nothing changes until you confirm', 'Turn a skill on or off, or delete it, after a preview', 'Undo the last change', 'Next theme, saved for next time. Now: green bean', 'Refresh, and ask Codex', 'Close this', 'Quit', 'On', 'Off, or not used', 'Worth a look', 'Key in plain text', 'A share of the biggest', 'All tidy']
     for name, env, told in (('one cell', None, 1), ('two cells', {'MAMEMOP_ICONS': 'nerd'}, 2), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
         t_ = name + ': '
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), env=env, ambiguous=told) as a:
@@ -3311,7 +3442,7 @@ def copy_checks(check):
     check('copy: names and finding titles are 6 words or fewer', all(len(s.split()) <= 6 or fixed.match(s) for s in cat['short']), [s for s in cat['short'] if len(s.split()) > 6])
     real = {c: subprocess.run(['node', CLI, c.split()[1], '--help'], capture_output=True).returncode == 0 for c in set(cat['commands'])}
     check('copy: every command it names is a real one', real and all(real.values()), real)
-    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs', 'tui-input.mjs', 'tui-preview.mjs', 'tui-theme.mjs', 'capabilities.mjs'):
+    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs', 'tui-input.mjs', 'tui-preview.mjs', 'tui-theme.mjs', 'tui-groups.mjs', 'skill-copies.mjs', 'capabilities.mjs'):
         src = read(os.path.join(REPO, 'src', fn))
         code = src.replace(next((l for l in src.split('\n') if l.startswith('const NO_START')), '\0'), '').replace(r'[\s,、]', '')
         check(f'{fn}: 0 Japanese and 0 personal paths in the source', src and not JP.search(code) and not re.search(r'/Users/|/home/', src))
@@ -3492,6 +3623,7 @@ SCENARIO_DOCS = {
     'real_upgrades': '110x30 and 160x45 (--size picks one): scope, search and work only on this Mac',
     'mock_upgrades': '110x30 and 160x45 (--size picks one): worktrees, sources of skills, apps, and a search that never finds a hidden value',
     'linked_skills': '110x30 and 160x45 (--size picks one): skills of each tool: on, off and not there',
+    'skill_groups': '110x30 and 160x45 (--size picks one): groups of skills and hooks fold and unfold, their summary, search, tabs and p, and copies of a skill compared, with 0 leaks',
     'shell': '110x30 and 160x45 (--size picks one): tabs, columns, footer and the bean, both widths, Nerd Font, light and ASCII',
     'scope_toggle': '110x30 and 160x45 (--size picks one): p keeps the page, the selected item and the search; empty pages say so',
     'search_elsewhere': '110x30 and 160x45 (--size picks one): a search without matches counts them in All and This Mac, and never finds a hidden value there',
@@ -3603,6 +3735,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         group('scope_search', 'scope, search, work only on this Mac, skills per tool', [
             task(fn.__name__, fn, c, r, size=(c, r))
             for fn in (real_upgrades, mock_upgrades, linked_skills) for c, r in sizes
+        ]),
+        group('skill_groups', 'skills and hooks that belong together, and copies', [
+            task('skill_groups', skill_groups, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('shell', 'tabs, columns, footer and the bean', [
             task('shell', shell, c, r, size=(c, r)) for c, r in sizes
@@ -3778,6 +3913,7 @@ TASK_WEIGHTS = {
     'skill_delete': {(110, 30): 20.0, (160, 45): 20.0},
     'tool_tabs': {(110, 30): 3.0, (160, 45): 3.0},
     'icons': 10.0,
+    'skill_groups': {(110, 30): 12.0, (160, 45): 14.0},
     'inspector': {(110, 30): 7.0, (160, 45): 9.0},
     'key_help': {(110, 30): 9.0, (160, 45): 12.0},
     'themes': {(110, 30): 28.0, (160, 45): 30.0},

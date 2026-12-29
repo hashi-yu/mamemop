@@ -34,6 +34,7 @@ export const SPEECH = {
   fine: ['Looking good.', 'Nothing to do here.'],
   off: ['Fast asleep.', 'It is off, and does nothing.'],
   unset: ['Nothing planted yet.', 'You can leave it like that.'],
+  group: n => ['One little bunch.', `${n} that belong together.`],
   // what just happened, or what is open
   search: ['Looking for something?', 'Names, tools and files all work.'],
   noMatch: ['No luck.', 'Hidden values are never searched.'],
@@ -228,7 +229,7 @@ export const RESULT = {
 
 // ── Footer: what each key does right now ──
 export const FOOTER = {
-  move: 'move', scroll: 'scroll', open: 'open', read: 'read', back: 'back', column: 'column', clear: 'clear', fix: 'fix', undo: 'undo', turnOn: 'turn on', turnOff: 'turn off', delete: 'delete', tools: 'tools', agent: 'agent', search: 'search', searchAll: 'search all',
+  move: 'move', scroll: 'scroll', open: 'open', fold: 'fold', unfold: 'unfold', read: 'read', back: 'back', column: 'column', clear: 'clear', fix: 'fix', undo: 'undo', turnOn: 'turn on', turnOff: 'turn off', delete: 'delete', tools: 'tools', agent: 'agent', search: 'search', searchAll: 'search all',
   theme: 'theme', keys: 'keys', quit: 'quit', apply: 'apply', cancel: 'cancel', close: 'close', toSearch: 'to search', done: 'done',
 }
 
@@ -236,7 +237,7 @@ export const FOOTER = {
 export const DIALOG = { help: 'Keys', fix: 'Fix', undo: 'Undo', toggle: 'On or off', delete: 'Delete' }
 export const KEYS = [
   ['↑ ↓', 'Move, or scroll a file. PageUp and PageDown go further'],
-  ['→ Enter', 'Next column, open a list, or read a file'],
+  ['→ Enter', 'Next column, open a list or a group, or read a file'],
   ['←', 'The column or the list before'],
   ['Esc', 'Close, clear the search, or go back'],
   ['Tab', 'Next agent. Shift+Tab goes to the one before'],
@@ -268,6 +269,37 @@ export const MEMORY = {
   unknownSize: 'Size not measured',
   maybe: 'Some of these may not load, so the real size can be smaller.',
   failed: 'Could not measure this. Press r to try again.',
+}
+
+// ── Skills and hooks that belong together. `by`: what they have in common, by what tui-groups.mjs found. ──
+const KIND = { skill: 'skill', hook: 'hook' }
+export const GROUPED = {
+  heading: 'In this group',
+  by: {
+    plugin: name => `From the same plugin (${name})`,
+    source: from => `Same source (${from})`,
+    folder: at => `Linked from the same folder (${at})`,
+    marker: () => 'Same hidden file in each of them',
+    prefix: name => `Names that start alike (${name})`,
+    scripts: at => `Scripts in the same folder (${at})`,
+    app: name => `Run by the same app (${name})`,
+    script: name => `Same script (${name})`,
+    event: name => `Same moment (${name})`,
+  },
+  count: (n, kind) => plural(n, KIND[kind]),
+  allOn: n => `${n} on`, allOff: n => `${n} off`, someOn: (on, all) => `${on} of ${all} on`,
+  on: n => `${n} on`, off: n => `${n} off`, neither: n => `${n} neither`,
+  times: (what, n) => n > 1 ? `${what} (${n})` : what,
+  noMemory: 'nothing at the start',
+}
+// ── The same skill in several folders ──
+export const COPIES = {
+  heading: 'Copies of this skill',
+  count: n => `${n} copies`, differ: 'copies differ',
+  thisOne: 'this one', same: 'same content', differs: 'different content', uncomparable: 'could not compare',
+  nobody: 'no tool looks there',
+  linkedFrom: (paths, more) => `linked from ${paths}${more > 0 ? ` and ${more} more` : ''}`,
+  looksIn: (tool, n, all) => `${tool} looks in ${n < all ? `${n} of these places` : n === 2 ? 'both places' : `all ${n} places`}.`,
 }
 
 // ── Groups of worktrees ──
@@ -389,7 +421,7 @@ export const HOOK_KIND = { script: 'script file', extension: 'extension', plugin
 export const hookMoment = (event, unused) => event === 'script' ? (unused ? 'no setting uses it' : 'when a setting calls it') : HOOK_MOMENT[event] || ''
 
 export const FACT = {
-  status: 'Status', starts: 'Starts', used: 'Used', memory: 'Chat memory', source: 'Source', scope: 'Scope', where: 'Where', event: 'Event', runs: 'Runs', script: 'Script', addedBy: 'Added by', writtenIn: 'Written in', version: 'Version', project: 'Project',
+  groupedBy: 'Grouped by', items: 'Items', status: 'Status', starts: 'Starts', used: 'Used', memory: 'Chat memory', source: 'Source', scope: 'Scope', where: 'Where', event: 'Event', runs: 'Runs', script: 'Script', addedBy: 'Added by', writtenIn: 'Written in', version: 'Version', project: 'Project',
   connects: 'Connects to', envNames: 'Env names', length: 'Length', folder: 'Folder', branch: 'Branch', edits: 'Unsaved edits', online: 'Online copy', lastEdit: 'Last edit', copyOf: 'Copy of', keys: 'Keys in plain text', check: 'To check', pointsTo: 'Points to', listedIn: 'Listed in',
 }
 export const VALUE = {

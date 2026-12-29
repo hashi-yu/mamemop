@@ -14,6 +14,9 @@ import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
 import { findScript, isMarkdown } from './tui-preview.mjs'
 import { surfaces, nextTheme, saveTheme, startTheme, themeTitle, THEMES, iconSet, isUtf8, startBackground, modeOf, symbol, meter, SLOT, halfRuns, beanImage, DELETE_IMAGES } from './tui-theme.mjs'
 import { createDecoder } from './tui-input.mjs'
+import { foldRows, gather, groupFacts, groupHooks, groupSkills, sideOf, startsOpen } from './tui-groups.mjs'
+import { pairKey } from './skill-copies.mjs'
+import { claudeConfigDir, codexHome } from './config-roots.mjs'
 import * as T from './tui-copy.mjs'
 
 const AMB = 2 // budget every East Asian Ambiguous character at its widest; safe in every terminal
@@ -206,6 +209,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
    * mark: 'secret' or 'attention' (note says what for). state: 'on' or 'off', for what can be either. title: its name where there is more room. size: [text, share of the biggest]. tool: what its heading says, for the search. find: more words the search may match.
    * keep: its facts tell it from the next one, so its name gives way. apart: only what does that, for the search. go: { tab, sub, sel } or read: a file is where Enter leads. fix: what f would fix. toggle: the skill that o would turn on or off, and d delete. globalToo: a skill that is there for all projects as well.
    * view() gives the blocks beside it, todo() what can only be done by hand.
+   * group: what it belongs to, see gather() in tui-groups.mjs. fold: only on the row that stands for a group, the group itself.
    */
   const row = (id, name, facts = '', more = {}) => ({ id, name: clean(name).trim() || T.LABEL.noName, facts: clean(facts), mark: null, note: '', state: null, dim: false, find: '', view: () => [], ...more })
   const H = head => ({ head: clean(head) }), GAP = { gap: true }, SAY = say => ({ say })
@@ -248,17 +252,82 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   /** Does this tool have a skill of this name for all projects too: the same folder, or a copy of it? */
   const isGlobalToo = (k, tab) => cached(`global skills ${tab}`, () => new Set(state.skills.filter(s => s.scope !== 'repo' && s.linked[tab]).map(s => s.name))).has(k.name)
   function skillRow(k, tab, facts, more = {}) {
+    const copies = copiesTag(k)
     const V = T.VALUE, F = T.FACT, id = 'skill:' + k.path, size = measuredItem('skill', k.path), own = here() ? false : k.scope === 'repo'
     const from = V.origin[k.source.kind]?.(k.source.ref), at = tab === 'all' ? tools() : [tab], state = at.some(t => isOn(k, t)) ? 'on' : at.some(t => isOff(k, t)) ? 'off' : null, unsure = !state && at.some(t => isUnsure(k, t))
-    return row(id, k.name, facts, { state, dim: state !== 'on', read: `file:${k.skillFile}`, find: k.description, toggle: togglable(k, tab) ? k.path : undefined, globalToo: isGlobalToo(k, tab), ...more, view: () => [
+    return row(id, k.name, join(facts, copies), { copies, state, dim: state !== 'on', read: `file:${k.skillFile}`, find: k.description, toggle: togglable(k, tab) ? k.path : undefined, globalToo: isGlobalToo(k, tab), ...more, view: () => [
       ...badges(skillBadges(k).sort((a, b) => (b.tool === tab) - (a.tool === tab))),
       ...(k.description ? [{ text: k.description, most: 4, description: true }] : []),
       { facts: [[F.status, state ? T.TAG[state] : unsure ? T.SETTING.unchecked : tab === 'all' ? T.TAG.notInAny : T.LABEL.notIn(agentName(tab))], [F.starts, k.mode !== 'user' ? V.auto : k.loaded.codex && isOn(k, 'codex') ? V.manualInCodex : V.manual], ...(k.uses ? [[F.used, V.times(k.uses, k.lastUsedAt)]] : []),
         ...(size ? [[F.memory, T.diskSize(size.bytes)]] : []), ...(from ? [[F.source, from]] : []), ...scopeFact(own || here()), [F.where, k.path]] },
       ...stateNotes(k, tab),
+      ...copiesView(k),
       ...(more.fix && fixFor(more.fix) ? [{ text: T.SKILL.notLinked, quiet: true }] : []),
     ] })
   }
+  // ── The same skill in several folders ──
+  const foldersOf = k => k.entries.map(e => e.folder)
+  const namesakes = () => cached('namesakes', () => { const by = new Map(); for (const k of state.skills) for (const n of new Set(foldersOf(k))) by.set(n, [...(by.get(n) || []), k]); return by })
+  /** Other skills with the name of this one, wherever they are. A link to the same folder is not another skill. */
+  const copiesOf = k => [...new Set(foldersOf(k).flatMap(n => namesakes().get(n) || []))].filter(o => o.path !== k.path)
+  const compared = (k, o) => state.copies.get(pairKey(k.path, o.path)) // undefined: not yet
+  /** What a list says about copies side by side. That one is for all projects and one for this project is said elsewhere. */
+  function copiesTag(k) {
+    const listed = cached(`skill paths ${scope}`, () => new Set(scoped().skills.map(o => o.path))), beside = copiesOf(k).filter(o => o.scope === k.scope && listed.has(o.path))
+    return !beside.length ? '' : beside.some(o => compared(k, o) === 'differs') ? T.COPIES.differ : T.COPIES.count(beside.length + 1)
+  }
+  function copiesView(k) {
+    const others = copiesOf(k), C = T.COPIES, w = widths().detail - PAD * 2
+    if (!others.length) return []
+    const readers = o => tools().filter(t => o.entries.some(e => e.tools.includes(t))), all = [...others, k], twice = tools().map(t => [t, count(all, o => readers(o).includes(t))]).filter(([, n]) => n > 1)
+    return [...names(C.heading, all.map(o => {
+      const by = readers(o).map(agentName).join(', '), links = o.entries.filter(e => e.link && e.path !== o.path).map(e => e.path)
+      return { name: pathEnd(o.path, w), sub: join(o === k ? C.thisOne : C[compared(k, o)] || (state.loading.copies ? T.VALUE.checking : C.uncomparable), by || C.nobody, links.length && C.linkedFrom(links.slice(0, 2).join(', '), links.length - 2)) }
+    })), ...twice.map(([t, n]) => ({ text: C.looksIn(agentName(t), n, all.length), quiet: true }))]
+  }
+
+  // ── Groups ── What belongs together has one row, which opens and closes. Pages hold every item, and rowsNow() leaves out what is folded.
+  const folds = new Map() // `${scope} ${id of a group}` -> whether it is open, once somebody has opened or closed it. It outlives a reload
+  const isOpen = g => folds.get(`${scope} ${g.id}`) ?? startsOpen(g)
+  const setOpen = (g, open) => folds.set(`${scope} ${g.id}`, open)
+  const groupOfSkill = () => cached(`skill groups ${scope}`, () => new Map([...groupSkills(scoped().skills)].map(([k, g]) => ['skill:' + k.path, g])))
+  const groupOfHook = () => cached(`hook groups ${scope}`, () => {
+    const real = p => attempt(() => fs.realpathSync(p)) || p, bases = [claudeConfigDir(), codexHome(), `${os.homedir()}/.gemini/config`, ...['.claude', '.codex', '.agents'].map(d => `${fromTilde(state.project.path)}/${d}`)]
+    return new Map([...groupHooks(scoped().hooks, { scriptOf, roots: [...bases, ...bases.map(real)].map(tilde) })].map(([h, g]) => ['hook:' + h.id, g]))
+  })
+  /** The row that stands for a group on one page. rows: its rows on that page. */
+  function groupRow(g, rows, tab, { kind, places, agents = [], event = [], not = false }) {
+    const G = T.GROUPED, F = T.FACT, { total, on, off, other } = groupFacts(rows.map(r => r.state)), own = g.id.split(':')[2] === 'repo'
+    const facts = join(not ? G.count(total, kind) : on === total ? G.allOn(on) : off === total ? G.allOff(off) : G.someOn(on, total), !here() && own && projectName())
+    const spots = [...new Set(places)], states = rows.map(r => [r.state, r]), bytes = kind === 'skill' ? rows.map(r => measuredItem('skill', r.id.slice('skill:'.length))).filter(m => m && (tab === 'all' || tab in m.tools)).reduce((n, m) => n + m.bytes, 0) : 0
+    const status = (on, off, other) => [on && G.on(on), off && G.off(off), other && G.neither(other)].filter(Boolean).join(', ')
+    const strong = strongest(rows)
+    return row(g.id, pathEnd(g.label, widths().items - 7 - sw(facts) - 2), facts, { title: clean(g.label), mark: strong, dim: !on, fold: g, view: () => [
+      ...badges(agents.filter(a => a.on).map(a => ({ tool: a.tool }))),
+      { facts: [[F.groupedBy, G.by[g.sort](g.label)], [F.items, G.count(total, kind)], ...(not ? [] : [[F.status, status(on, off, other)]]), ...(agents.length > 1 ? agents.filter(a => WHO.includes(a.tool) && a.on + a.off).map(a => [agentName(a.tool), status(a.on, a.off, 0)]) : []),
+        ...(event.length ? [[F.event, [...new Set(event)].map(e => G.times(e, count(event, x => x === e))).join(', ')]] : []),
+        ...(kind === 'skill' ? [[F.memory, bytes ? T.diskSize(bytes) : state.memory ? G.noMemory : state.loading.memory ? T.VALUE.checking : T.MEMORY.notMeasured]] : [])] },
+      { facts: [...scopeFact(own || here()), ...spots.slice(0, 3).map((p, i) => [i ? '' : F.where, p]), ...(spots.length > 3 ? [['', T.LABEL.more(spots.length - 3)]] : [])] },
+      ...names(G.heading, states.map(([s, r]) => ({ name: r.name, val: s ? T.TAG[s] : '' }))),
+    ] })
+  }
+  const parentOf = p => p.slice(0, Math.max(1, p.lastIndexOf('/')))
+  /** Rows of skills with those of a group together. not: they are the ones this tool does not have. */
+  function gatherSkills(rows, tab, not = false) {
+    const byId = cached(`skills by id ${scope}`, () => new Map(scoped().skills.map(k => ['skill:' + k.path, k])))
+    return gather(rows, r => { const g = groupOfSkill().get(r.id); return g && not ? { ...g, id: g.id + ':not' } : g }, (g, list) => {
+      const all = list.map(r => byId.get(r.id)), at = tab === 'all' ? tools() : [tab]
+      return groupRow(g, list, tab, { kind: 'skill', not, places: all.map(k => parentOf(k.path)), agents: at.map(tool => ({ tool, on: count(all, k => isOn(k, tool)), off: count(all, k => isOff(k, tool)) })) })
+    })
+  }
+  function gatherHooks(hooks, tab) {
+    const byId = new Map(hooks.map(h => ['hook:' + h.id, h]))
+    return gather(hooks.map(h => hookRow(h, tab)), r => groupOfHook().get(r.id), (g, list) => {
+      const all = list.map(r => byId.get(r.id))
+      return groupRow(g, list, tab, { kind: 'hook', places: all.map(h => { const s = scriptOf(h); return s && s.includes('/') ? parentOf(s) : h.file }), agents: tab === 'all' ? [{ tool: all[0].agent, on: list.length, off: 0 }] : [], event: all.map(h => h.event) })
+    })
+  }
+
   /** Shortcuts that lead nowhere, on top of the skills they were for. */
   const brokenSkills = tab => itemsOf(page(tab, 'look').rows).filter(f => f.id.startsWith('find:shortcut:'))
   function skillsPage(tab) {
@@ -268,13 +337,17 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         const on = count(tools(), t => isOn(k, t)), off = tools().some(t => isOff(k, t))
         return skillRow(k, tab, on ? T.TAG.tools(on) : off ? T.TAG.off : tools().some(t => isUnsure(k, t)) ? T.SETTING.unchecked : T.TAG.notInAny)
       })
-      return [...brokenSkills(tab), ...rows, ...tools().flatMap(t => extraRows(t, 'skills', tab))]
+      return [...brokenSkills(tab), ...gatherSkills(rows, tab), ...tools().flatMap(t => extraRows(t, 'skills', tab))]
     }
     const used = k => tab === 'claude-code' && k.uses ? T.TAG.used(k.uses, k.lastUsedAt) : T.TAG.on
-    const on = [...s.skills.filter(k => isOn(k, tab)).map(k => skillRow(k, tab, used(k))), ...extraRows(tab, 'skills', tab)]
-    const none = s.skills.filter(k => !isOn(k, tab) && !isOff(k, tab) && !isUnsure(k, tab)).map(k => skillRow(k, tab, '', { fix: tab === 'claude-code' ? 'skill:' + k.path : undefined }))
+    // A group has one row, also when some of it is on and some is off. Only what the tool does not have stays apart.
+    const has = k => isOn(k, tab) || isOff(k, tab) || isUnsure(k, tab), sideIn = r => r.state || 'unsure'
+    const there = gatherSkills(s.skills.filter(has).map(k => skillRow(k, tab, isOn(k, tab) ? used(k) : isOff(k, tab) ? T.TAG.off : T.SETTING.unchecked)), tab), states = new Map()
+    for (const r of there) if (r.group) states.set(r.group.id, [...(states.get(r.group.id) || []), sideIn(r)])
+    const part = side => there.filter(r => (r.group ? sideOf(states.get(r.group.id)) : sideIn(r)) === side), on = [...part('on'), ...extraRows(tab, 'skills', tab)]
+    const none = gatherSkills(s.skills.filter(k => !has(k)).map(k => skillRow(k, tab, '', { fix: tab === 'claude-code' ? 'skill:' + k.path : undefined })), tab, true)
     if (!on.length && !s.skills.length) return brokenSkills(tab)
-    return grouped([['', brokenSkills(tab)], [L.onIn(name), on.length ? on : [SAY(L.none)]], [L.offIn(name), s.skills.filter(k => isOff(k, tab)).map(k => skillRow(k, tab, T.TAG.off))], [L.unsureIn(name), s.skills.filter(k => isUnsure(k, tab)).map(k => skillRow(k, tab, T.SETTING.unchecked))], [L.notIn(name), none], ['', tab === 'codex' && !here() ? L.builtIn.map(SAY) : []]])
+    return grouped([['', brokenSkills(tab)], [L.onIn(name), on.length ? on : [SAY(L.none)]], [L.offIn(name), part('off')], [L.unsureIn(name), part('unsure')], [L.notIn(name), none], ['', tab === 'codex' && !here() ? L.builtIn.map(SAY) : []]])
   }
 
   // ── MCP servers, hooks, plugins and files: rows for one tool, or for every tool ──
@@ -376,7 +449,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const s = scoped(), own = list => list.filter(x => x.agent === tool), order = [true, null, false]
     const extra = state.overview[tool] ? extraRows(tool, cap, tab) : []
     if (cap === 'mcp') return [...mcpRows(own(s.mcp).sort((a, b) => b.enabled - a.enabled), tab), ...extra]
-    if (cap === 'hooks') return [...own(s.hooks).map(h => hookRow(h, tab)), ...extra]
+    if (cap === 'hooks') return [...gatherHooks(own(s.hooks), tab), ...extra]
     if (cap === 'plugins') return [...own(s.plugins).sort((a, b) => order.indexOf(a.enabled) - order.indexOf(b.enabled)).map(p => pluginRow(p, tab)), ...extra]
     return extra
   }
@@ -813,7 +886,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   /** The file a hook runs, from the redacted text of the settings that start it. null when they do not name one. */
   const scriptOf = h => once(`script ${h.id}`, () => {
     const found = findScript(preview(`file:${h.file}${hooksPart(h)}`, Infinity), h.event, h.script)
-    return found && tilde(found.replace(/^\$(?:\{HOME\}|HOME)(?=\/)/, '~').replace(/^\$(?:\{CLAUDE_PROJECT_DIR\}|CLAUDE_PROJECT_DIR)(?=\/)/, () => state.project.path))
+    return found && tilde(found.replace(/^\$(?:\{HOME(?::?-)?\}|HOME)(?=\/)/, '~').replace(/^\$(?:\{CLAUDE_PROJECT_DIR\}|CLAUDE_PROJECT_DIR)(?=\/)/, () => state.project.path))
   })
 
   // ---- where you are ----
@@ -835,11 +908,12 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   }
   const query = () => (find?.q || '').trim().toLowerCase()
   const allNow = () => find?.all ? everything(tab) : kindNow().list ? page(tab, drill ? `memory/${drill}` : kind).rows : []
+  /** all: every row there is, with every group open. rows: the ones to show. A search shows what it finds without groups, so that nothing it finds is folded away. */
   function rowsNow() {
-    const all = allNow(), q = query(), rows = []
-    if (!q) return { all, rows: find?.all ? [] : all }
+    const list = allNow(), all = foldRows(list, () => true), q = query(), rows = []
+    if (!q) return { all, rows: find?.all ? [] : foldRows(list, isOpen) }
     let head = null
-    for (const r of all) {
+    for (const r of list) {
       if (r.head) head = r
       else if (r.id && hit(r, q)) { if (head) rows.push(...(rows.length ? [GAP] : []), head); head = null; rows.push(r) }
     }
@@ -852,9 +926,13 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const L = T.LABEL, near = [...(tab !== 'all' ? line(L.all, now, () => everything('all')) : []), ...(here() ? line(T.SCOPE.mac, 'global', allNow) : [])] // what Tab and what p would lead to
     return near.length || !here() ? near : line(L.allOnMac, 'global', () => everything('all'))
   }
+  /** The row that shows an item: its own, or that of its group while that is folded. */
+  const shownAs = (id, all, items) => items.some(r => r.id === id) ? id : all.find(r => r.id === id)?.group?.id
+  /** Opens the group of an item that is about to be selected. */
+  function reveal(id) { const r = allNow().find(r => r.id === id); if (r?.group) setOpen(r.group, true) }
   function view() {
     settle()
-    const { all, rows } = rowsNow(), items = itemsOf(rows), key = listKey(), at = items.findIndex(r => r.id === chosen.get(key))
+    const { all, rows } = rowsNow(), items = itemsOf(rows), key = listKey(), at = items.findIndex(r => r.id === shownAs(chosen.get(key), all, items))
     if (!chosen.has(key) && items.length) chosen.set(key, items[0].id) // tracked by id: background loading reorders rows under the cursor
     return { all, rows, items, at: Math.max(0, at), row: items[Math.max(0, at)] || null }
   }
@@ -903,6 +981,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     }
     if (!find && k.key === 'worktrees' && state.loading.worktrees && !k.list) return say(S.waiting(T.LABEL.checkingFolders))
     if (r.mark) return say(S[r.mark], r.mark, r.mark)
+    if (r.fold) return say(S.group(r.fold.count))
     if (r.state === 'off') return say(S.off, 'off')
     if (r.unset) return say(S.unset, 'off')
     return say(S.fine, r.state)
@@ -1014,7 +1093,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       footer(typing ? [['Type', 'toSearch'], ...(v.items.length ? [['Enter', 'done']] : []), ['Esc', 'clear']] : [
         ...(find ? [['Esc', 'clear']] : focus ? [['←', drill ? 'back' : 'column']] : k.list ? [['→', 'column']] : k.item.read ? [['Enter', 'read']] : []),
         ...(!focus || v.items.length > 1 ? [['↑↓', 'move']] : []),
-        ...(focus && r?.go ? [['Enter', 'open']] : focus && r?.read ? [['Enter', 'read']] : []),
+        ...(focus && r?.fold ? [['Enter', isOpen(r.fold) ? 'fold' : 'unfold']] : focus && r?.go ? [['Enter', 'open']] : focus && r?.read ? [['Enter', 'read']] : []),
         ...(canFix() ? [['f', 'fix']] : []), ...(canToggle() ? [['o', toggleOf(current().toggle).action === 'on' ? 'turnOn' : 'turnOff'], ['d', 'delete']] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
         ...(tools().length ? [['Tab', 'agent']] : []), ['/', tab === 'all' && (find ? find.all : !focus) ? 'searchAll' : 'search'], ['?', 'keys'], ['q', 'quit'],
       ])
@@ -1067,6 +1146,8 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       for (const r of all) { if (r.head) group++; else if (r.id) { const key = `${group} ${r.name} ${r.tool || ''}`; names.has(key) ? twins.add(key) : names.add(key); r.twin = key } }
       const hint = r => {
         if (r.size) return r.size[0]
+        if (r.fold) return r.facts
+        if (r.copies && sw(r.name) + sw(r.copies) + 4 <= w) return r.copies
         const tool = find?.all && tab === 'all' ? r.tool || '' : '', own = !twins.has(r.twin) ? '' : r.apart || r.facts.split(' · ').filter(p => ![T.TAG.on, T.TAG.off, T.MCP.differs, r.tool].includes(p)).join(' · '), room = w - sw(r.name) - 2
         return [own, own && ELL + [...own].slice(-Math.max(1, room - 2)).join(''), tool].find((t, i) => t && sw(t) <= room && (i !== 1 || room >= 8)) || ''
       }
@@ -1076,13 +1157,13 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         if (y < TOP || y >= TOP + room) return
         if (r.head) { const line = y + (airy && i ? 1 : 0); if (line >= TOP + room) return; words(line, x + 2, end - x - 2, r.head, 'muted'); return void info.heads.push({ row: line, x: x + 2, text: r.head }) }
         if (r.say) return void words(y, nameX, w, r.say, 'muted')
-        const on = r === v.row, sub = join(r.note, belowName(r)), right = h > 1 ? '' : hint(r)
+        const on = r === v.row, sub = join(r.note, belowName(r)), right = h > 1 ? '' : hint(r), sign = r.mark || (r.fold ? isOpen(r.fold) ? 'open' : 'closed' : r.state), into = r.group && !query() ? 2 : 0 // what is in a group stands a little further in, in the column of the names
         if (on) { select(x, y, W.items, two ? 2 : 1, C.detail, focus === 1); onRow = y }
-        icon(y, x + 2, r.mark || r.state)
-        words(y, nameX, w - (right ? sw(right) + 2 : 0), r.name, r.dim && !on ? 'muted' : 'body', on)
+        icon(y, x + 2, sign)
+        words(y, nameX + into, w - into - (right ? sw(right) + 2 : 0), r.name, r.dim && !on ? 'muted' : 'body', on)
         if (right) atRight(y, end, right, 'muted', on)
-        if (two) r.size ? measure(y + 1, nameX, r.size[1], r.size[0]) : words(y + 1, nameX, w, sub, 'muted', on)
-        info.list.push({ row: y, id: r.id, name: r.name, facts: r.size ? r.size[0] : r.facts, below: two && !r.size ? sub : '', note: r.note, mark: r.mark, state: r.state, dim: !!r.dim, on, right, nameX, h: two ? 2 : 1 })
+        if (two) r.size ? measure(y + 1, nameX, r.size[1], r.size[0]) : words(y + 1, nameX + into, w - into, sub, 'muted', on)
+        info.list.push({ row: y, id: r.id, name: r.name, facts: r.size ? r.size[0] : r.facts, below: two && !r.size ? sub : '', note: r.note, mark: r.mark, state: r.fold ? isOpen(r.fold) ? 'open' : 'closed' : r.state, group: r.fold?.id || r.group?.id || null, into, dim: !!r.dim, on, right, nameX, h: two ? 2 : 1 })
       })
       if (halves && h === 3 && onRow != null) for (const [row, side] of [[onRow - 1, 'bottom'], [onRow + 2, 'top']]) { // half a row more above and below it, in the blank rows around it
         half(row, x + 1, W.items - 1, C.detail, side); half(row, x, 1, focus === 1 ? C.mark : C.detail, side)
@@ -1307,13 +1388,15 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (items.length) chosen.set(listKey(), between(items, at, d).id)
   }
   const openFile = id => { reader = { id, scroll: null } }
-  function open() {
+  function toggleFold(g, open = !isOpen(g)) { setOpen(g, open); chosen.set(listKey(), g.id) }
+  function open(key) {
     if (reader) return
     typing = false
     const k = kindNow()
     if (!focus && !find) { if (k.list) focus = 1; else if (k.item.read) openFile(k.item.read); return }
-    const { row: r } = view()
-    if (r?.go) follow(r.go)
+    const { row: r, items, at } = view()
+    if (r?.fold) { if (key === 'right' && isOpen(r.fold)) chosen.set(listKey(), items[at + 1].id); else toggleFold(r.fold) }
+    else if (r?.go) follow(r.go)
     else if (r?.read) openFile(r.read)
   }
   function follow(go) { // to another list: of the open tab when that has it, or else of the one that surely does
@@ -1323,7 +1406,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (!has) tab = go.tab
     if (!list) { kind = itemsOf(kinds(tab))[0].key; focus = 0; return }
     kind = list; drill = tool || null; focus = kindNow().list ? 1 : 0
-    if (go.sel) chosen.set(listKey(), go.sel)
+    if (go.sel) { chosen.set(listKey(), go.sel); reveal(go.sel) }
   }
   function startSearch() {
     if (!find) { find = { q: '', all: !focus, from: focus }; focus = 1 }
@@ -1332,7 +1415,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   function endSearch() { // the row that was found stays selected, when the whole list has it too
     const found = chosen.get(listKey()), { from, all } = find
     chosen.delete(listKey()); find = null; typing = false; focus = from
-    if (!all && found && page(tab, drill ? `memory/${drill}` : kind).rows.some(r => r.id === found)) chosen.set(listKey(), found)
+    if (!all && found && page(tab, drill ? `memory/${drill}` : kind).rows.some(r => r.id === found)) { chosen.set(listKey(), found); reveal(found) }
   }
   function goBack() {
     if (reader) reader = null
@@ -1374,14 +1457,14 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     stopLoading()
     const old = state
     state = withCursor(loadPhase1())
-    Object.assign(state, { worktrees: old.worktrees, memory: old.memory }) // keep showing what we have until the new answers arrive
+    Object.assign(state, { worktrees: old.worktrees, memory: old.memory, copies: new Map(old.copies) }) // keep showing what we have until the new answers arrive
     if (!runCodex) state.codexFailed = old.codexFailed
     for (const a of old.apps) if (a.state !== 'checking') knownApps.set(a.app, a.state)
     for (const a of state.apps) if (a.state === 'checking') a.state = knownApps.get(a.app) || a.state
     memo.clear(); previews.clear()
     if (reader) { reader.lines = null; if (!onDisk(parseFile(reader.id.slice('file:'.length)).path)) reader = null } // the file went away
     if (![tab, drill || 'all'].every(t => t === 'all' || tools().includes(t))) { tab = 'all'; kind = 'mac'; drill = null; focus = 0; find = null; typing = false; return } // so did the tool
-    const left = new Set(itemsOf(rowsNow().rows).map(r => r.id)), next = [want, ...ids.slice(at), ...ids.slice(0, at).reverse()].find(id => left.has(id))
+    const now = rowsNow(), left = itemsOf(now.rows), next = [want, ...ids.slice(at), ...ids.slice(0, at).reverse()].map(id => shownAs(id, now.all, left)).find(Boolean)
     if (next) chosen.set(listKey(), next)
   }
   const KEYS = { '[A': 'up', '[B': 'down', '[C': 'right', '[D': 'left', '[5~': 'pageUp', '[6~': 'pageDown', '[Z': 'backTab' }
@@ -1418,7 +1501,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     }
     nav ||= LETTERS[k]
     if (STEP[nav]) return move(STEP[nav]())
-    if (nav === 'right' || k === '\r') return open()
+    if (nav === 'right' || k === '\r') return open(nav)
     if (nav === 'left' || k === '\x1b' || k === '\x7f') return goBack()
     if (k === '\t' || nav === 'backTab') return nextTab(nav ? -1 : 1)
     if (k === '?') { change = { phase: 'help', scroll: 0 }; return }
