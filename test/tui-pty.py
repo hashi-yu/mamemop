@@ -288,6 +288,7 @@ AGENTS = {                                                                 # mar
 SYMBOLS = {                                                                # Nerd Font v3, any other font, ASCII, and whose colour
     'brand': ('\U000f00e2', '', '', 'good'), 'on': ('\U000f0e66', '●', '*', 'good'), 'off': ('\U000f0e63', '○', 'o', 'muted'), 'closed': ('▸', '▸', '+', 'muted'), 'open': ('▾', '▾', '-', 'muted'), 'bean': ('\U000f0e62', '●', '=', 'good'),
     'secret': ('\U000f0fc6', '!', '!', 'secret'), 'attention': ('\U000f0208', '▲', '^', 'attention'), 'tidy': ('\U000f024a', '✦', '*', 'good')}
+SHOWN_THEMES = {'gray': 'stone', 'green': 'matcha'}                       # what is saved, and what people read
 OLD_THEMES = 'bean berry citrus peach matcha playdate honey strawberry arcade sand retro pastel toy'.split()
 STATEFUL = ('skills', 'mcp', 'hooks', 'plugins')                           # the kinds of things that are on or off
 SPOKEN = {                                                                 # what the bean says about an item that needs a look, and about one that is off
@@ -319,11 +320,17 @@ def check_columns(st, sc, flag):
     if sc.overflow or sc.split:
         flag('every row fits', f'{sc.overflow} past the edge, {sc.split} cut in half')
 
-    # 1 and 13. Where the columns and the place of the bean are depends on the size of the window alone
-    a = max(25, min(28, cols * 18 // 100)); b = max(35, min(52, cols * 32 // 100)); high = 5 if rows >= 30 else 3
-    area = dict(x=a + b, y=rows - 2 - high, w=cols - a - b, h=high)
+    # 1 and 13. Where the columns are depends on the size of the window alone. The bean is at the bottom left: below the kinds, where its picture gives way when they need the room, or over the whole width
+    a = max(25, min(28, cols * 18 // 100)); b = max(35, min(52, cols * 32 // 100))
+    stacked = mode == 'columns'; whole = 7 if rows >= 30 else 6             # below the kinds: 3 rows of words, 3 for the picture, and a blank one when there is room
+    pictured = not stacked or st['kindRows'] <= rows - 5 - whole
+    high = (whole if pictured else 3) if stacked else 5 if rows >= 30 else 3
+    area = dict(x=0, y=rows - 2 - high, w=a if stacked else cols, h=high)
     if st['widths'] != dict(kinds=a, items=b, detail=cols - a - b) or mode != 'notice' and st['area'] != area:
-        flag('columns never move', (st['widths'], st['area']))
+        flag('columns never move', (st['widths'], st['area'], st.get('kindRows')))
+    room = rows - 5 - high                                                 # what is left for the kinds, which scroll only when they do not fit
+    if stacked and (any(l['row'] >= area['y'] for l in [*st['kinds'], *(h for h in st['heads'] if h['x'] < a)]) or bool(st.get('kindPosition')) != (st['kindRows'] > room) or st['detail']['h'] != rows - 4):
+        flag('columns never move', ('the kinds above the bean', st['kindRows'], room, st.get('kindPosition'), st['detail']))
 
     # 2 and 3. Every cell of the screen has the background that belongs there
     want = [[BG] * cols for _ in range(rows)]
@@ -364,7 +371,7 @@ def check_columns(st, sc, flag):
                             half[r, c] = (glyph, DETAIL)
             for g in st.get('badges') or []:
                 fill(g['x'], g['y'], g['w'], 1, AGENTS[g['tool']][2])
-        fill(area['x'], area['y'], area['w'], area['h'], DETAIL)
+        fill(area['x'], area['y'], area['w'], area['h'], KINDS if stacked else DETAIL)
         # The band below the tabs: its upper half in the colour of the open one, its lower half as the column below it
         want[1] = [*want[2]] if halves else [TAB] * cols
         if halves:
@@ -468,41 +475,44 @@ def check_columns(st, sc, flag):
         if close and not st['position'] and last + len(close) < rows - 2:  # a blank line before each of them, as soon as there is room for all
             flag('headings have room', (close, last))
         text = st['detail']['x'] + 3
-        for r in range(3, area['y']):                                      # the badges say who uses it, and Enter shows what is in a file
+        for r in range(3, rows - 2):                                       # the badges say who uses it, and Enter shows what is in a file
             if re.match(r'Used by\b|In \S+\.\w+$', said(r, text, cols)):
                 flag('left out beside a list', sc.row_text(r))
         for f in st['facts']:
             if f['x'] != st['facts'][0]['x'] or f['x'] < text + 13 or blank(f['row'], f['x']) or not blank(f['row'], f['x'] - 1) or not said(f['row'], text, f['x']).startswith(f['label']):
                 flag('values in one column', (f, sc.row_text(f['row'])))
-        if any(not blank(r, c) for r in range(2, rows - 2) for c in (st['detail']['x'], st['detail']['x'] + 1, st['detail']['x'] + 2, cols - 1, cols - 2, cols - 3) if r < area['y']):
+        if any(not blank(r, c) for r in range(2, rows - 2) for c in (st['detail']['x'], st['detail']['x'] + 1, st['detail']['x'] + 2, cols - 1, cols - 2, cols - 3)):
             flag('names in one column', 'the margins of the third column')
         if st['kind'] in STATEFUL and st['page'] == f'{st["tab"]}:{st["kind"]}' and st['kind'] != 'plugins':
             for l in st['list']:
                 sayer = l['id'].startswith('find:') or l['mark'] or l['state'] or 'cap' in l['id'] or l['dim'] or 'not ' in (l['facts'] or '') + (l['note'] or '')
                 if not sayer:
                     flag('names in one column', ('neither on nor off', l))
-    # 13. Beside the bean there is what it says, and nothing else ever
-    s, x, y = st['speech'], area['x'] + 3, area['y'] + (high - 3 >> 1)
-    lines = [said(r, x + 13, cols) for r in range(y, y + 3)]
-    if (s['x'], s['y']) != (x + 13, y) or lines[0] != s['say'] or ' '.join(l for l in lines[1:] if l) != s['more'] or not s['say']:
+    # 13. Above the bean, or beside it on the whole width, there is what it says, and nothing else ever
+    s, x, y = st['speech'], 2, area['y'] + (0 if stacked else high - 3 >> 1)
+    sign = x if stacked else x + 10
+    first, rest_, end = (x + 3 if s['icon'] else x, x, a - 2) if stacked else (x + 13, x + 13, cols - 3)
+    lines = [said(r, rest_ if r > y else first, end) for r in range(y, y + 3)]
+    if (s['x'], s['y']) != (first, y) or lines[0] != s['say'] or ' '.join(l for l in lines[1:] if l) != s['more'] or not s['say']:
         flag('only the bean and its words', (s, lines))
-    if any(not blank(r, c) and not (y <= r < y + 3 and (c >= x + 13 or (r, c) == (y, x + 10) and s['icon'])) for r in range(area['y'], area['y'] + high) for c in range(area['x'], cols)):
+    if any(not blank(r, c) and not (y <= r < y + 3 and ((rest_ if r > y else first) <= c < end or (r, c) == (y, sign) and s['icon'])) for r in range(area['y'], area['y'] + high) for c in range(area['w'])):
         flag('only the bean and its words', [sc.row_text(r) for r in range(area['y'], area['y'] + high)])
     row_ = on or (next((l for l in st['kinds'] if l['on']), None) if st['filter'] is None else None)
-    if mode == 'columns' and row_ and row_['mark'] and s['say'] not in ('New colors!', 'Fresh!', 'Almost fresh!', 'One moment.', 'Looking for something?') and st['kind'] != 'mac' and not (s['say'], s['more']) == SPOKEN[row_['mark']]:
+    if mode == 'columns' and row_ and row_['mark'] and s['say'] not in ('New colors!', 'Fresh!', 'Almost fresh!', 'One moment.', 'Lost something?') and st['kind'] != 'mac' and not (s['say'], s['more']) == SPOKEN[row_['mark']]:
         flag('only the bean and its words', ('beside a row with a mark', row_, s))
     if s['mood'] not in ('secret', 'attention', 'tidy') or s['icon'] in ('secret', 'attention') and s['mood'] != s['icon']:
         flag('only the bean and its words', ('its face', s))
     # 15. The picture is where the bean belongs, and nothing is printed over it while it stays
-    pic = sc.picture
-    if bool(pic) != bool(st['images']) or bool(pic) != bool(st['picture']):
+    pic, py = sc.picture, rows - 6 if rows >= 30 else rows - 5              # in the same cells on every screen that has it
+    if bool(pic) != (bool(st['images']) and pictured) or bool(pic) != bool(st['picture']):
         flag('the picture of the bean', (pic, st['images'], st['picture']))
     elif pic:
-        if (pic['row'], pic['col']) != (y, x) or 'c' in pic['keys'] or ('r' in pic['keys']) == bool(st['cell']) or pic['keys'].get('C') != '1':
+        if (pic['row'], pic['col']) != (py, x) or 'c' in pic['keys'] or ('r' in pic['keys']) == bool(st['cell']) or pic['keys'].get('C') != '1':
             flag('the picture of the bean', pic)
-        if pic.setdefault('theme', st['theme']) != st['theme']:                # another background behind it: the picture stays, and text under it does not cut it out
-            pic['theme'], pic['frame'] = st['theme'], sc.fid
-        if any(at(r, c)[2] > pic['frame'] for r in range(y, y + 3) for c in range(x, x + 9)):
+        under = pic.setdefault('under', at(py, x)[3])
+        if under != at(py, x)[3]:                                            # another colour behind it: it is deleted and sent again
+            flag('the picture of the bean', ('another background', under, at(py, x)[3]))
+        if any(at(r, c)[2] > pic['frame'] for r in range(py, py + 3) for c in range(x, x + 9)):
             flag('the picture of the bean', ('printed over', pic))
     # The tabs: every agent by its whole name, the open one bold. Then what this is and where it looks
     end = 0
@@ -729,8 +739,8 @@ class App:
         if st['mode'] == 'notice':
             return [self.region(0, 0, st['cols'], st['rows'])]
         area = st['area']
-        full = [self.region(0, 2, w['kinds'], 1 + high), self.region(w['kinds'], 2, w['items'], 1 + high)] if st['mode'] == 'columns' else []
-        return [*full, self.region(**st['detail']), self.region(area['x'] + 3, area['y'], area['w'] - 3, area['h']), self.region(0, 2, st['cols'], 1)]
+        full = [self.region(0, 2, w['kinds'], area['y'] - 2), self.region(w['kinds'], 2, w['items'], 1 + high)] if st['mode'] == 'columns' else []
+        return [*full, self.region(**st['detail']), self.region(area['x'] + 2, area['y'], area['w'] - 2, area['h']), self.region(0, 2, st['cols'], 1)]
 
     def left(self):
         """The column you move in."""
@@ -1123,7 +1133,7 @@ def too_small(cols, rows):
     tag = f'too small {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-small-{cols}-{rows}'))
     before, utf, first = fingerprint(home), {'LC_ALL': 'en_US.UTF-8'}, []
-    looks = [('one cell', {}, 1), ('two cells', {}, 2), ('width unknown', {}, None), ('outside UTF-8', {'LC_ALL': 'C'}, None), ('Nerd Font', {'MAMEMOP_ICONS': 'nerd', 'MAMEMOP_THEME': 'gray', 'MAMEMOP_BACKGROUND': 'light'}, 1)]
+    looks = [('one cell', {}, 1), ('two cells', {}, 2), ('width unknown', {}, None), ('outside UTF-8', {'LC_ALL': 'C'}, None), ('Nerd Font', {'MAMEMOP_ICONS': 'nerd', 'MAMEMOP_THEME': 'green', 'MAMEMOP_BACKGROUND': 'light'}, 1)]
     for name, env, told in looks:
         t_ = name + ': '
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), env={**utf, **env}, ambiguous=told, images=name in ('one cell', 'two cells')) as a:
@@ -1232,7 +1242,7 @@ def terminal_replies(cols, rows):
             a.wait(lambda: a.st['ready'] and (a.st['background'], a.st['images'], a.st['ambiguous']) == (*want, wide), 5, name)
             a.scr = {n: sc for n, sc in a.scr.items() if sc.amb == a.st['ambiguous']}; a.P = next(iter(a.scr.values())); a.check_frame()
             st = a.st
-            ok(f'{name}: {want[0]}, and nothing was taken for a key', (st['page'], st['mode'], st['focus'], st['typing'], st['scope'], st['theme']) == ('all:', 'columns', 0, False, 'global', 'green'), st)
+            ok(f'{name}: {want[0]}, and nothing was taken for a key', (st['page'], st['mode'], st['focus'], st['typing'], st['scope'], st['theme']) == ('all:', 'columns', 0, False, 'global', 'gray'), st)
             first.append(a.first_ms)
             a.key(b'/').key(b'j'); ok(f'{name}: the next keys arrive', a.st['typing'] and a.st['filter'] == 'j', a.st)
             ok(f'{name}: q exits 0', a.key(ESC).finish() == 0); out.update(a.verdicts(f'{tag}, {name}'))
@@ -1348,24 +1358,30 @@ def surfaces(cols, rows):
     for theme in ('green', 'gray'):
         for background in ('dark', 'light'):
             with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), args=['--theme', theme, '--background', background], ambiguous=1, images=True) as a:
-                a.ready(); places = set()
+                a.ready(); places, spots = {}, set()
+
+                def note():
+                    """Where the bean is, on each kind of screen and with or without room for its picture."""
+                    st = a.st; places.setdefault((st['mode'] == 'columns', bool(st['picture'])), set()).add(json.dumps([st['widths'], st['area']]))
+                    if a.P.picture:
+                        spots.add((a.P.picture['row'], a.P.picture['col']))
                 for t in a.st['tabs']:
-                    a.home().tab(t['id']); snapshot(a, f'surface-{theme}-{background}-{t["id"]}'); places.add(json.dumps([a.st['widths'], a.st['area']]))
+                    a.home().tab(t['id']); snapshot(a, f'surface-{theme}-{background}-{t["id"]}'); note()
                     for id_ in a.all_rows():
                         a.goto_first().goto(id_)
                         if '→ column' in a.keys_shown():
-                            a.key(ENTER); places.add(json.dumps([a.st['widths'], a.st['area']])); a.key(LEFT)
-                a.home().open('cat:files').key(ENTER); places.add(json.dumps([a.st['widths'], a.st['area']])); a.key(b'?'); places.add(json.dumps([a.st['widths'], a.st['area']])); a.keys(ESC, LEFT)
-                a.home().open('look').goto('find:shortcut').key(b'f'); places.add(json.dumps([a.st['widths'], a.st['area']])); a.key(ESC)
+                            a.key(ENTER); note(); a.key(LEFT)
+                a.home().open('cat:files').key(ENTER); note(); a.key(b'?'); note(); a.keys(ESC, LEFT)
+                a.home().open('look').goto('find:shortcut').key(b'f'); note(); a.key(ESC)
                 ok(f'{theme}, {background}: every tab is there', [t['id'] for t in a.st['tabs']] == ['all', *TOOLS, 'cursor'], a.st['tabs'])
-                ok(f'{theme}, {background}: the columns and the bean never move', len(places) == 1, places)
+                ok(f'{theme}, {background}: the columns never move, the bean has one place on each kind of screen, and its picture one on all of them', {k[0] for k in places} == {True, False} and all(len(v) == 1 for v in places.values()) and spots == {(rows - 6, 2)}, (places, spots))
                 ok(f'{theme}, {background}: it is what was asked for', (a.st['theme'], a.st['background']) == (theme, background))
                 a.finish(); out.update(a.verdicts(f'{tag}, {theme}, {background}'))
     return out, {}, {}
 
 
 def bean_images(cols, rows):
-    """The picture: one at a time, sent only when the bean changes, gone before the screen is left, and never missed where a terminal cannot show it."""
+    """The picture: one at a time, sent only when its face or the colour behind it changes, gone before the screen is left, and never missed where a terminal cannot show it."""
     tag = f'bean images {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-images-{cols}-{rows}'))
     session = lambda **how: App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), **how)
@@ -1374,9 +1390,9 @@ def bean_images(cols, rows):
         a.ready(); moods, was = [], a.P.sent
         ok('one picture on the first screen', a.P.sent == 1 and a.P.picture and a.st['speech']['mood'] == 'secret', a.P.picture)
         for k in ROUTE:
-            mood, n = a.st['speech']['mood'], a.P.sent
-            a.key(k); moods.append((a.P.sent - n, a.st['speech']['mood'] != mood))
-        ok('it is sent again when the face changes, and only then', all(sent == changed for sent, changed in moods) and any(c for _, c in moods), moods)
+            look, n = (a.st['speech']['mood'], a.st['mode'] == 'columns'), a.P.sent
+            a.key(k); moods.append((a.P.sent - n, (a.st['speech']['mood'], a.st['mode'] == 'columns') != look))
+        ok('it is sent again when the face or the colour behind it changes, and only then', all(sent == changed for sent, changed in moods) and any(c for _, c in moods), moods)
         n = a.P.sent; a.key(LIGHT_REPLY); ok('and when the terminal turns light', a.P.sent == n + 1 and a.st['background'] == 'light', a.st)
         n, gone = a.P.sent, a.P.deleted; a.resize(cols + 10, rows); ok('a new size deletes it first, and draws it again', a.P.deleted > gone and a.P.sent > n and a.P.picture, (a.P.sent, a.P.deleted))
         a.resize(80, 24); ok('no picture on the notice', a.P.picture is None and not a.st['picture']); a.resize(cols, rows); ok('and it is back after it', a.P.picture is not None)
@@ -1404,6 +1420,52 @@ def bean_images(cols, rows):
     for how, k, sig in (('q', b'q', None), ('Ctrl+C', b'\x03', None), ('SIGTERM', None, signal.SIGTERM)):
         with session(ambiguous=1, images=True) as a:
             a.ready(); a.finish(k, sig); ok(f'{how}: the picture is deleted before the screen is left', a.P.picture is None and 0 < a.raw.rfind(b'\x1b_Ga=T') < a.raw.rfind(b'\x1b_Ga=d') < a.raw.rfind(b'\x1b[?1049l'))
+    return out, {}, {}
+
+
+def bean_stages(cols, rows):
+    """Below the kinds of every tab, in both scopes: the words of the bean are always there, and its picture wherever the kinds leave it room."""
+    tag = f'bean stages {cols}x{rows}'; out, ok = checks(tag); stages, full = {}, 7 if rows >= 30 else 6
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-stages-{cols}-{rows}'))
+    for name, text in (('config/global_workflows/ship.md', 'Ship it.\n'), ('config/hooks.json', '{ "broken": '), ('antigravity-cli/settings.json', '{ "model": "Gemini Pro" }\n')):  # Antigravity has the most kinds then: 17 rows
+        write(os.path.join(home, '.gemini', name), text)
+
+    def stage(a):
+        """1: words and picture. 2: words only. 3: words only, and the kinds scroll."""
+        n = a.st['kindRows']; return 1 if n <= rows - 5 - full else 2 if n <= rows - 8 else 3
+
+    def seen(a):
+        """What there is on the screen: whether there is a picture, and whether the list of kinds says where you are in it."""
+        return a.P.picture is not None, bool(a.st.get('kindPosition'))
+    want = {1: (True, False), 2: (False, False), 3: (False, True)}
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), ambiguous=1, images=True) as a:
+        a.ready()
+        for scope in ('global', 'repo'):
+            a.home()
+            if a.st['scope'] != scope:
+                a.key(b'p')
+            for t in [t['id'] for t in a.st['tabs']]:
+                a.home().tab(t); n = stage(a); stages.setdefault(n, t); snapshot(a, f'stage-{n}-{scope}-{t}')
+                ok(f'{scope}, {t}, {a.st["kindRows"]} rows: it is stage {n}', seen(a) == want[n], (seen(a), a.text()))
+                ids = list(a.all_rows()); a.goto_first(); walked = [a.st['sel']]
+                while a.key(DOWN).st['sel'] != walked[-1]:
+                    walked.append(a.st['sel'])
+                ok(f'{scope}, {t}: every kind can be reached', walked == ids and seen(a) == want[n], (walked, ids))
+        ok('every stage this window can have was seen', set(stages) == ({1, 2, 3} if rows == MIN_SIZE[1] else {1}), stages)
+        a.home().key(b'p') if a.st['scope'] == 'repo' else a.home()
+        for n, t in sorted(stages.items()):
+            name = f'stage {n}, {t}: '; a.home().tab(t)
+            sent, gone = a.P.sent, a.P.deleted; a.key(b'?'); ok(name + 'the help has the picture', a.P.picture and a.P.sent == sent + 1 and a.P.deleted == gone + (n == 1), (a.P.sent - sent, a.P.deleted - gone))
+            a.key(ESC); ok(name + 'and closing it leaves no picture that does not belong here', seen(a) == want[n] and a.P.deleted == gone + 1 + (n == 1), (seen(a), a.P.deleted - gone))
+            sent, gone = a.P.sent, a.P.deleted; a.key(b't'); ok(name + 'another theme is another colour behind it', a.bean() == 'New colors! matcha, 2 of 2' and (a.P.sent - sent, a.P.deleted - gone) == ((1, 1) if n == 1 else (0, 0)), (a.bean(), a.P.sent - sent, a.P.deleted - gone)); a.key(b't')
+            a.key(b'/'); ok(name + 'a search asks', a.bean() == 'Lost something? Names, tools and files all work.' and seen(a) == want[n], a.bean())
+            a.type('zzzz'); ok(name + 'a search without a match says so', a.bean() == 'No luck. Hidden values are never searched.' and seen(a) == want[n], a.bean()); a.key(ESC)
+            a.home(); a.open('cat:files').key(ENTER); ok(name + 'a file has the picture', a.st['mode'] == 'reader' and a.P.picture, a.st['page']); a.keys(LEFT, LEFT); a.home().tab(t); ok(name + 'and leaving it goes back', seen(a) == want[n], seen(a))
+            a.resize(cols, 44); ok(name + 'a high window has the picture', a.P.picture and not a.st.get('kindPosition')); a.resize(80, 24); ok(name + 'the notice has none', a.P.picture is None); a.resize(cols, rows); ok(name + 'and back', seen(a) == want[n], seen(a))
+            a.key(b'r').ready(); ok(name + 'r says that it is fresh', a.bean().startswith(('Fresh!', 'Almost fresh!')) and seen(a) == want[n], a.bean())
+        code = a.finish(); ok('no picture is left at the end', code == 0 and a.P.picture is None, code); out.update(a.verdicts(tag))
+    global EXPECTED_CODEX_CALLS
+    EXPECTED_CODEX_CALLS += len(stages)  # one r for each stage. A number, not what was counted, so that any other call still fails the invariants
     return out, {}, {}
 
 
@@ -1447,7 +1509,7 @@ def footer_keys(cols, rows):
                     a.key(b'u').ready()
                 while a.st['phase'] != 'idle':
                     a.key(ESC).ready()
-                if a.st['theme'] != 'green':
+                if a.st['theme'] != 'gray':
                     a.key(b't')
                 if a.st['scope'] != 'global':
                     a.key(b'p')
@@ -3104,7 +3166,7 @@ def key_help(cols, rows):
     tag = f'key help {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-help-{cols}-{rows}'))
     before = fingerprint(home)
-    WORDS = ['Move, or scroll a file', 'Next column, open a list or a group, or read a file', 'The column or the list before', 'Close, clear the search, or go back', 'Next agent. Shift+Tab goes to the one before', 'Only this project, or all of this Mac', 'Search the list you are in', 'Preview a fix. Nothing changes until you confirm', 'Turn a skill or group on or off, or delete a skill, after a preview', 'Undo the last change', 'Next theme, saved for next time. Now: green bean', 'Refresh, and ask Codex', 'Close this', 'Quit', 'On', 'Off, or not used', 'Worth a look', 'Key in plain text', 'A share of the biggest', 'All tidy']
+    WORDS = ['Move, or scroll a file', 'Next column, open a list or a group, or read a file', 'The column or the list before', 'Close, clear the search, or go back', 'Next agent. Shift+Tab goes to the one before', 'Only this project, or all of this Mac', 'Search the list you are in', 'Preview a fix. Nothing changes until you confirm', 'Turn a skill or group on or off, or delete a skill, after a preview', 'Undo the last change', 'Next theme, saved for next time. Now: stone', 'Refresh, and ask Codex', 'Close this', 'Quit', 'On', 'Off, or not used', 'Worth a look', 'Key in plain text', 'A share of the biggest', 'All tidy']
     for name, env, told in (('one cell', None, 1), ('two cells', {'MAMEMOP_ICONS': 'nerd'}, 2), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
         t_ = name + ': '
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), env=env, ambiguous=told) as a:
@@ -3131,8 +3193,8 @@ def key_help(cols, rows):
 
 
 def themes(cols, rows):
-    """t goes from one theme to the other in the same layout and saves it, --theme and MAMEMOP_THEME only pick one, every older name is green, and nothing else is ever written."""
-    tag, names = f'themes {cols}x{rows}', ['green', 'gray']; out, ok = checks(tag)
+    """t goes from one theme to the other in the same layout and saves it, --theme and MAMEMOP_THEME only pick one, every older name is matcha, and nothing else is ever written."""
+    tag, names = f'themes {cols}x{rows}', ['gray', 'green']; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-themes-{cols}-{rows}'))
     app, saved, before = os.path.join(home, 'projects/app'), os.path.join(home, '.config/mamemop/theme'), fingerprint(home)
     utf = {'LC_ALL': 'en_US.UTF-8'}
@@ -3143,20 +3205,25 @@ def themes(cols, rows):
             a.ready().keys(DOWN, ENTER, LEFT, b'?', b'?'); got = a.st['theme']; code = a.finish()
             ok(f'{name} starts in {want}', got == want and code == 0, (got, code)); out.update(a.verdicts(f'{tag}, {name}'))
     for t in names:
-        starts(f'--theme {t}', t, args=['--theme', t], env={'MAMEMOP_THEME': names[t == 'green']}, told=2)
+        starts(f'--theme {t}', t, args=['--theme', t], env={'MAMEMOP_THEME': names[t == 'gray']}, told=2)
     for i, old in enumerate(OLD_THEMES):
         starts(f'the older name {old}', 'green', **({'args': ['--theme', old]} if i % 2 else {'env': {'MAMEMOP_THEME': old}}))
-    starts('MAMEMOP_THEME=gray', 'gray', env={'MAMEMOP_THEME': 'gray'})
-    starts('MAMEMOP_THEME=constructor', 'green', env={'MAMEMOP_THEME': 'constructor'})
+    for id_, shown in SHOWN_THEMES.items():
+        starts(f'--theme {shown}', id_, args=['--theme', shown]); starts(f'MAMEMOP_THEME={shown}', id_, env={'MAMEMOP_THEME': shown})
+    starts('MAMEMOP_THEME=constructor', 'gray', env={'MAMEMOP_THEME': 'constructor'})
     starts('mamemop --theme gray, without a command', 'gray', args=['--theme', 'gray'], command=())
-    starts('nothing asked for', 'green')
+    starts('nothing asked for', 'gray')
     ok('starting in any theme and moving around changes nothing under HOME', fingerprint(home) == before)
 
     for name, env, told in (('one cell', None, 1), ('two cells, Nerd Font', {'MAMEMOP_ICONS': 'nerd'}, 2), ('light', {'MAMEMOP_BACKGROUND': 'light'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
         t_, config = name + ': ', os.path.join(TMP, f'config-{cols}-{re.sub("[ ,]+", "-", name)}')
         with session({**(env or {}), 'XDG_CONFIG_HOME': config}, told=told, images=True) as a:
             a.ready(); shape = lambda: {k: v for k, v in a.st.items() if k not in ('f', 'theme', 'speech', 'icons', 'picture')}
-            words_ = lambda: [l for l in (a.text() if a.st['page'] != 'help' else re.sub('Now: \\w+ bean', '', a.text())).split('\n')][:a.st['area']['y']]
+
+            def words_():
+                """All the words but those of the bean, and the name of the theme in the help."""
+                area = a.st['area']; seen = a.region(0, 0, cols, area['y']) + a.region(area['w'], area['y'], cols - area['w'], area['h']) + a.region(0, rows - 2, cols, 2)
+                return [re.sub(r'Now: (stone|matcha)$', '', l) for l in seen]
 
             def cycle(where):
                 """t, twice: both themes, in the same places, named by the bean, and back again."""
@@ -3164,23 +3231,23 @@ def themes(cols, rows):
                 for _ in names:
                     a.key(b't'); now = a.st['theme']; seen.append(now)
                     same.append(shape() == spot and words_() == was); held.append(read(os.path.join(config, 'mamemop/theme')) == now + '\n')
-                    named.append(a.bean() == f'New colors! {now} bean, {names.index(now) + 1} of 2'); snapshot(a, f'theme-{now}-{where.replace(" ", "-")}-{re.sub("[ ,]+", "-", name)}')
-                ok(f'{t_}{where}: t goes to the other theme and back', seen == ['gray', 'green'], seen)
+                    named.append(a.bean() == f'New colors! {SHOWN_THEMES[now]}, {names.index(now) + 1} of 2'); snapshot(a, f'theme-{now}-{where.replace(" ", "-")}-{re.sub("[ ,]+", "-", name)}')
+                ok(f'{t_}{where}: t goes to the other theme and back', seen == ['green', 'gray'], seen)
                 ok(f'{t_}{where}: in the very same layout', all(same), a.st); ok(f'{t_}{where}: each one is saved at once', all(held), held)
                 ok(f'{t_}{where}: and the bean says its name', all(named), a.bean())
             ok(t_ + 'nothing is saved before t', not os.path.exists(config))
             cycle('the first column'); a.key(DOWN); ok(t_ + 'the next key takes the name away', 'New colors!' not in a.text(), a.bean())
             a.home().open('cat:skills'); cycle('a list'); a.key(DOWN); a.key(ENTER); cycle('a file'); a.key(b'?'); cycle('the help'); a.keys(ESC, LEFT); a.home().tab('codex'); cycle('the tab of a tool'); a.home()
             ok(t_ + 't stands in the help only', 't theme' not in a.keys_shown() and 't theme' in a.key(b'?').keys_shown(), a.keys_shown()); a.key(ESC)
-            a.type('/t'); ok(t_ + 'while searching, t is typed', a.st['theme'] == 'green' and a.st['filter'] == 't' and a.st['typing'], a.st); a.key(ESC)
-            a.home().open('cat:files').goto('file:~/.codex/config.toml').key(b'f').key(b't'); ok(t_ + 'over a fix preview, t does nothing', a.st['theme'] == 'green' and a.st['page'] == 'change:preview', a.st)
+            a.type('/t'); ok(t_ + 'while searching, t is typed', a.st['theme'] == 'gray' and a.st['filter'] == 't' and a.st['typing'], a.st); a.key(ESC)
+            a.home().open('cat:files').goto('file:~/.codex/config.toml').key(b'f').key(b't'); ok(t_ + 'over a fix preview, t does nothing', a.st['theme'] == 'gray' and a.st['page'] == 'change:preview', a.st)
             a.keys(ESC, b't'); code = a.finish()
-            ok(t_ + 'q exits 0, and the theme is all that was saved', code == 0 and {os.path.relpath(os.path.join(d, f), config): read(os.path.join(d, f)) for d, _, fs in os.walk(config) for f in fs} == {'mamemop/theme': 'gray\n'})
+            ok(t_ + 'q exits 0, and the theme is all that was saved', code == 0 and {os.path.relpath(os.path.join(d, f), config): read(os.path.join(d, f)) for d, _, fs in os.walk(config) for f in fs} == {'mamemop/theme': 'green\n'})
             out.update(a.verdicts(f'{tag}, {name}'))
         with session({'XDG_CONFIG_HOME': config}, told=told) as a:
-            a.ready(); ok(t_ + 'the next start uses it', a.st['theme'] == 'gray', a.st['theme']); a.finish()
+            a.ready(); ok(t_ + 'the next start uses it', a.st['theme'] == 'green', a.st['theme']); a.finish()
         if name == 'one cell':
-            starts('--theme over the saved one', 'green', env={'XDG_CONFIG_HOME': config}, args=['--theme=green']); starts('MAMEMOP_THEME over the saved one', 'green', env={'XDG_CONFIG_HOME': config, 'MAMEMOP_THEME': 'green'})
+            starts('--theme over the saved one', 'gray', env={'XDG_CONFIG_HOME': config}, args=['--theme=stone']); starts('MAMEMOP_THEME over the saved one', 'gray', env={'XDG_CONFIG_HOME': config, 'MAMEMOP_THEME': 'stone'})
     old = os.path.join(TMP, f'config-old-{cols}'); write(os.path.join(old, 'mamemop/theme'), 'strawberry\n')
     with session({'XDG_CONFIG_HOME': old}) as a:
         a.ready().key(DOWN); first, held = a.st['theme'], read(os.path.join(old, 'mamemop/theme')); a.key(b't'); a.finish()
@@ -3188,8 +3255,8 @@ def themes(cols, rows):
     ok('0 changes under HOME while XDG_CONFIG_HOME is elsewhere', fingerprint(home) == before)
     locked = os.path.join(TMP, f'locked-{cols}'); os.makedirs(locked, 0o555)
     with session({'XDG_CONFIG_HOME': locked}) as a:
-        a.ready().key(b't'); got = a.st['theme']; code = a.finish(); ok('where nothing can be saved, t still works and says nothing', got == 'gray' and code == 0 and not os.listdir(locked) and b'EACCES' not in a.raw, got)
-    for want in ('gray', 'green'):  # XDG_CONFIG_HOME must be absolute, or it does not count
+        a.ready().key(b't'); got = a.st['theme']; code = a.finish(); ok('where nothing can be saved, t still works and says nothing', got == 'green' and code == 0 and not os.listdir(locked) and b'EACCES' not in a.raw, got)
+    for want in ('green', 'gray'):  # XDG_CONFIG_HOME must be absolute, or it does not count
         with session({'XDG_CONFIG_HOME': 'not/absolute'}) as a:
             a.ready().key(b't'); a.finish()
         ok(f'without XDG_CONFIG_HOME, {want} is saved in ~/.config', read(saved) == want + '\n')
@@ -3282,7 +3349,7 @@ def tool_overview(cols, rows):
         'pi': (['Provider example', 'Model custom value set', 'Thinking high', 'Theme not set here', 'Written in ~/.pi/agent/settings.json'], ['Instructions 2', 'Extensions 4', 'Prompt templates', 'Chat Memory 1 KB', 'Settings files 1'], ['Skills', 'MCP Servers', 'Themes'], []),
         'opencode': (['Model from an environment variable', 'Starting agent build', 'Theme tokyonight', 'Written in ~/.config/opencode/opencode.json', '~/.config/opencode/cli.json'], ['Instructions 2', 'Skills 1', 'Helper agents', 'Commands', 'Chat Memory 1 KB', 'Settings files 2'], ['MCP Servers', 'Plugins', 'Themes'], []),
     }
-    looks = [('one cell', {}, 1), ('two cells', {'MAMEMOP_THEME': 'gray', 'MAMEMOP_ICONS': 'nerd'}, 2), ('outside UTF-8', {'LC_ALL': 'C'}, None)]
+    looks = [('one cell', {}, 1), ('two cells', {'MAMEMOP_THEME': 'green', 'MAMEMOP_ICONS': 'nerd'}, 2), ('outside UTF-8', {'LC_ALL': 'C'}, None)]
     for name, env, told in looks:
         t_, ascii_ = name + ': ', name == 'outside UTF-8'
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
@@ -3691,7 +3758,7 @@ def codex_only_on_r(check):
     fake_codex('exit 1', 'exit 1')
     with session() as a:
         a.ready().key(b'r').wait(lambda: a.st['ready'], what='refresh')
-        check('a failing codex is reported and the last answer is kept', 'Codex could not be checked.' in a.text() and read(cache) == json.dumps(saved, separators=(',', ':')), a.text())
+        check('a failing codex is reported and the last answer is kept', a.bean() == 'Almost fresh! Codex could not be checked.' and read(cache) == json.dumps(saved, separators=(',', ':')), a.text())
         a.home().tab('codex').open('cap:codex/skills').goto_first().goto('skill:~/.agents/skills/auto-one'); check('and what is on or off is not said to come from Codex', a.says('Read from the Codex settings, not confirmed by Codex: Codex stopped early.'), a.pane())
         a.finish()
 
@@ -3771,6 +3838,7 @@ SCENARIO_DOCS = {
     'surfaces': '110x30 and 160x45 (--size picks one): the background of every cell and the contrast of every word, both themes, dark and light, every tab',
     'color_guard': '110x30 (--size picks one): 256 and 16 colours, NO_COLOR and --no-color get two lines and exit 1 (used by --smoke)',
     'bean_images': '110x30 (--size picks one): the kitty image: when it is sent, replaced and deleted, and terminals without it (used by --smoke)',
+    'bean_stages': '110x24, 110x30 and 160x45 (--size picks one): the bean below the kinds of every tab in both scopes, with and without room for its picture (used by --smoke)',
     'footer_keys': '110x30 (--size picks one): every key the footer names does something, on every kind of screen',
     'nothing_lost': 'fixed 110x24 (ignores --size): warnings, facts and what you can do are whole for every item',
     'redaction_smoke': '110x30 and 160x45 (--size picks one): fast mock-HOME redaction and navigation (used by --smoke)',
@@ -3938,6 +4006,8 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         ]),
         group('bean_images', 'the picture of the bean', [
             task('bean_images', bean_images, c, r, size=(c, r)) for c, r in sizes[:1]
+        ] + [
+            task('bean_stages', bean_stages, c, r, size=(c, r)) for c, r in (sizes if single_size else (MIN_SIZE, *sizes))
         ]),
         group('footer_keys', 'no key of the footer is dead', [
             task('footer_keys', footer_keys, c, r, size=(c, r)) for c, r in sizes[:1]
@@ -4054,6 +4124,7 @@ TASK_WEIGHTS = {
     'surfaces': {(110, 30): 10.0, (160, 45): 12.0},
     'color_guard': 3.0,
     'bean_images': 8.0,
+    'bean_stages': {(110, 24): 25.0, (110, 30): 20.0, (160, 45): 20.0},
     'footer_keys': 15.0,
     'nothing_lost': 6.0,
     'redaction_smoke': 1.5,

@@ -22,7 +22,7 @@ export const SCOPE = {
   emptyMac: 'Nothing is set up here.',
 }
 
-// ── What the bean says, on every screen: [its first words, the rest]. ──
+// ── What the bean says, on every screen: [its first words, the rest]. ── Below the kinds there are 18 cells for the first words beside a symbol and 21 without one, and two lines of 21 for the rest.
 export const SPEECH = {
   // This Mac, or this project
   secrets: n => ['Oops!', n === 1 ? 'A key is sitting out in the open.' : `${n} keys are sitting out in the open.`],
@@ -33,10 +33,10 @@ export const SPEECH = {
   attention: ['Psst!', 'This one is worth a quick look.'],
   fine: ['Looking good.', 'Nothing to do here.'],
   off: ['Fast asleep.', 'It is off, and does nothing.'],
-  unset: ['Nothing planted yet.', 'You can leave it like that.'],
+  unset: ['Not planted yet.', 'You can leave it like that.'],
   group: n => ['One little bunch.', `${n} that belong together.`],
   // what just happened, or what is open
-  search: ['Looking for something?', 'Names, tools and files all work.'],
+  search: ['Lost something?', 'Names, tools and files all work.'],
   noMatch: ['No luck.', 'Hidden values are never searched.'],
   waiting: text => ['One moment.', text],
   fresh: ['Fresh!', 'This is how it is right now.'],

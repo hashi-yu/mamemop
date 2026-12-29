@@ -32,12 +32,15 @@ const TOOL_TABS = { // tab: the open tab, the band below it and the badges
 }
 
 // ── The two themes ──
-export const THEMES = Object.keys(SURFACES), DEFAULT_THEME = 'green'
+// Saved and passed around as gray and green, which every version understands. People read, and may type, stone and matcha.
+const TITLES = { gray: 'stone', green: 'matcha' }
+export const THEMES = Object.keys(TITLES), DEFAULT_THEME = 'gray'
 export const isTheme = name => typeof name === 'string' && Object.hasOwn(SURFACES, name)
-export const themeTitle = name => `${name} bean`
-const OLD_THEMES = ['bean', 'berry', 'citrus', 'peach', 'matcha', 'playdate', 'honey', 'strawberry', 'arcade', 'sand', 'retro', 'pastel', 'toy'] // of earlier versions: they may be saved, or in a script
+export const themeTitle = name => TITLES[name]
+export const THEME_NAMES = THEMES.map(themeTitle)
+const OLD_THEMES = ['bean', 'berry', 'citrus', 'peach', 'matcha', 'playdate', 'honey', 'strawberry', 'arcade', 'sand', 'retro', 'pastel', 'toy'] // of earlier versions: they may be saved, or in a script. All of them became green, whatever the default is
 /** The theme somebody means by this name. null: nobody ever had such a theme. */
-export const themeCalled = name => isTheme(name) ? name : OLD_THEMES.includes(name) ? DEFAULT_THEME : null
+export const themeCalled = name => isTheme(name) ? name : name === TITLES.gray ? 'gray' : OLD_THEMES.includes(name) ? 'green' : null // matcha is one of the old names
 export const nextTheme = name => THEMES[(THEMES.indexOf(name) + 1) % THEMES.length]
 /** The colours of one tab. tab: 'all' or a tool. mode: 'dark' or 'light'. */
 export function surfaces(tab, theme, mode) {
@@ -68,7 +71,7 @@ export function saveTheme(name, file = themeFile()) {
     return withFile(file, O_WRONLY | O_CREAT | O_NOFOLLOW, fd => { fs.ftruncateSync(fd); fs.writeSync(fd, name + '\n'); return true }) === true
   } catch { return false }
 }
-/** --theme, then MAMEMOP_THEME, then the saved theme. A name in MAMEMOP_THEME that is no theme gives green. */
+/** --theme, then MAMEMOP_THEME, then the saved theme. A name in MAMEMOP_THEME that is no theme gives the default. */
 export function startTheme(flag, env = process.env) {
   if (themeCalled(flag)) return themeCalled(flag)
   if (env.MAMEMOP_THEME) return themeCalled(env.MAMEMOP_THEME) ?? DEFAULT_THEME

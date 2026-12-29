@@ -94,7 +94,7 @@ function cut(s, w) {
 }
 // Break at spaces, or between wide characters; never start a line with closing punctuation.
 const NO_START = /^[、。，．・：；！？）」』】〕》〉ー々,.:;!?)\]}]/u
-function wrap(s, w) {
+export function wrap(s, w) {
   const out = []
   let line = [], acc = 0, brk = 0 // brk = index in `line` where a break is allowed
   for (const { segment: g } of seg.segment(s)) {
@@ -994,7 +994,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   const PAD = 3, VALUE = 13 // blanks beside the words of the third column, and where its values start
   const TOP = 3 // the first row of a list
   let frameNo = 0, lastPage = 10 // lastPage: how far PageUp and PageDown go
-  const BEAN_W = 10 // cells from the left of the bean to what it says. In no terminal is the picture wider
+  const BEAN_X = 2, BEAN_W = 10 // where the bean starts, and cells from the left of the bean to what it says. In no terminal is the picture wider
 
   /** What the bean says now: { mood, icon, words: [first words, the rest] }. */
   function speech() {
@@ -1066,7 +1066,10 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       const gap = [3, 2, 1].find(g => 2 + total(rest, g) + g <= from) ?? 1
       lay(rest, 2, gap, from - 1); lay(fixed, from, 3, cols)
     }
-    const areaH = rows >= 30 ? 5 : 3, areaY = rows - 2 - areaH, floor = areaY - TOP // floor: rows for the third column, and for everything that takes the whole width
+    // The bean is at the bottom left: below the kinds, or below what takes the whole width. Its picture is in the same cells on both, so it never moves.
+    const wide = phase !== 'idle' || !!reader, kindRows = kinds(tab).length, room = rows - 2 - TOP, FULL = rows >= 30 ? 7 : 6, WORDS = 3 // FULL: 3 rows of words, 3 for the picture, and a blank one when there is room
+    const areaH = wide ? rows >= 30 ? 5 : 3 : kindRows <= room - FULL ? FULL : WORDS, areaY = rows - 2 - areaH // where the kinds need the rows of the picture, only the words stay
+    const floor = wide ? areaY - TOP : room // rows for the third column, or for what takes the whole width
     const halves = utf8 && ambiguous === 1 // where a half block takes two cells it would run into its neighbours, so there everything stays whole
     let bean = null
 
@@ -1113,12 +1116,12 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     function whole() { fill(0, 2, cols, rows - 4, C.detail); info.detail = { x: 0, y: 2, w: cols, h: areaY - 2 } }
 
     function columns() {
-      const itemX = W.kinds, detailX = split ? W.kinds + W.items : W.kinds, room = rows - 2 - TOP
+      const itemX = W.kinds, detailX = split ? W.kinds + W.items : W.kinds
       fill(0, 2, W.kinds, rows - 4, C.kinds)
       if (split) fill(itemX, 2, W.items, rows - 4, C.items)
       fill(detailX, 2, cols - detailX, rows - 4, C.detail)
-      info.detail = { x: detailX, y: 2, w: cols - detailX, h: areaY - 2 }
-      kindList(room)
+      info.detail = { x: detailX, y: 2, w: cols - detailX, h: rows - 4 }
+      kindList(room - areaH)
       if (split) itemList(itemX, room)
       const r = current(), x = detailX + PAD, w = cols - detailX - PAD * 2
       if (r) detail(r, x, w)
@@ -1272,7 +1275,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
           if (n < units.length) { lines.push(line([0, T.LABEL.more(units.length - n), 'muted'])); hidden += units.length - n }
         }
         for (const parts of lines) {
-          if (y < areaY) for (const [dx, t, ink, bold, extra] of parts) {
+          if (y < TOP + floor) for (const [dx, t, ink, bold, extra] of parts) {
             if (extra?.icon) icon(y, x + dx, extra.icon)
             else if (extra?.share) measure(y, x + dx, extra.share, t)
             else if (extra?.badge) badge(y, x + dx, extra.badge)
@@ -1292,15 +1295,16 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       fill(x, y, sw(t) + 2, 1, bg); put(y, x, ` ${t} `, fg); (info.badges ||= []).push({ tool: g.tool, x, y, w: sw(t) + 2 })
     }
 
-    // Under the third column, on every screen in the same place, and nothing else ever goes in there.
+    // At the bottom left, and nothing else ever goes in there. Below the kinds the words stand above the picture, and over the whole width beside it.
     function speak() {
-      const x = W.kinds + W.items, s = speech(), y = areaY + (areaH - 3 >> 1), at = x + PAD + BEAN_W, from = at + SLOT, w = cols - PAD - from, more = wrap(clean(s.words[1]), w).slice(0, 2)
-      fill(x, areaY, W.detail, areaH, C.detail)
-      icon(y, at, s.icon)
-      words(y, from, w, s.words[0], 'good', true)
-      more.forEach((l, i) => words(y + 1 + i, from, w, l, 'muted'))
-      info.area = { x, y: areaY, w: W.detail, h: areaH }; info.speech = { icon: s.icon, say: s.words[0], more: more.join(' '), x: from, y, mood: s.mood }
-      bean = { mood: s.mood, x: x + PAD, y }
+      const s = speech(), y = wide ? areaY + (areaH - 3 >> 1) : areaY, at = wide ? BEAN_X + BEAN_W : BEAN_X, from = wide || s.icon ? at + SLOT : at, moreX = wide ? from : at, end = wide ? cols - PAD : W.kinds - 2, more = wrap(clean(s.words[1]), end - moreX).slice(0, 2)
+      fill(0, areaY, wide ? cols : W.kinds, areaH, wide ? C.detail : C.kinds)
+      if (s.icon) icon(y, at, s.icon)
+      words(y, from, end - from, s.words[0], 'good', true)
+      more.forEach((l, i) => words(y + 1 + i, moreX, end - moreX, l, 'muted'))
+      info.area = { x: 0, y: areaY, w: wide ? cols : W.kinds, h: areaH }; info.kindRows = kindRows; info.speech = { icon: s.icon, say: s.words[0], more: more.join(' '), x: from, y, mood: s.mood }
+      if (wide) bean = { mood: s.mood, x: BEAN_X, y }
+      else if (areaH === FULL) bean = { mood: s.mood, x: BEAN_X, y: areaY + WORDS } // also without images, so that nothing moves when the terminal answers late
     }
 
     function file() {
@@ -1381,10 +1385,11 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     for (const p of pieces) byRow[p.row].push(p)
     let bytes = '\x1b[?2026h' // synchronized update: one atomic frame
     if (repaint) { bytes += (drawn ? DELETE_IMAGES : '') + '\x1b[0m\x1b[2J'; shown = []; drawn = null; repaint = false }
-    const picture = images && bean ? { ...bean, key: [bean.mood, mode, cell?.w, cell?.h, bean.x, bean.y].join() } : null, stays = !!picture && picture.key === drawn?.key
+    const picture = images && bean ? { ...bean, key: [bean.mood, mode, back[bean.y][bean.x], cell?.w, cell?.h, bean.x, bean.y].join() } : null, stays = !!picture && picture.key === drawn?.key
+    if (drawn && !stays) { bytes += DELETE_IMAGES; drawn = null } // before anything is printed where it was. Another colour behind it counts too
     back.forEach((line, r) => {
       // Every cell gets its own background as a blank: what erasing does with colours differs between terminals.
-      const under = picture && r >= picture.y && r < picture.y + 3 ? line[picture.x] : null, skip = under && stays && drawn.under === under // where the picture stays, nothing is printed over it: some terminals would cut it out
+      const under = picture && r >= picture.y && r < picture.y + 3 ? line[picture.x] : null, skip = under && stays // where the picture stays, nothing is printed over it: some terminals would cut it out
       let row = ''
       for (let x = 0; x < line.length;) {
         if (skip && x === picture.x) { x += BEAN_W - 1; continue }
@@ -1398,12 +1403,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       if (shown[r] !== same || under && !skip && !stays) { bytes += row; shown[r] = same }
     })
     bytes += '\x1b[0m'
-    if (!stays) {
-      if (drawn) bytes += DELETE_IMAGES
-      drawn = null
-      if (picture) { bytes += `\x1b[${picture.y + 1};${picture.x + 1}H${beanImage(bean.mood, mode, cell)}`; drawn = picture; sent = true }
-    }
-    if (drawn) drawn.under = back[drawn.y][drawn.x]
+    if (picture && !stays) { bytes += `\x1b[${picture.y + 1};${picture.x + 1}H${beanImage(bean.mood, mode, cell)}`; drawn = picture; sent = true }
     process.stdout.write(bytes + '\x1b[?2026l')
     change.seen = change.phase !== 'idle' && !info.small // only what was really on screen can be confirmed, and a notice in between takes that back
     if (stateFd) try { fs.writeSync(stateFd, JSON.stringify({ f: ++frameNo, seen: change.seen, picture: drawn?.key || null, ...info }) + '\n') } catch {}

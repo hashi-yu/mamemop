@@ -5,21 +5,22 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { THEMES, PIXELS, SYMBOLS, SLOT, BEAN_ROWS, DELETE_IMAGES, isTheme, themeTitle, themeCalled, nextTheme, themeFile, readTheme, saveTheme, startTheme, surfaces, halfRuns, symbol, meter, beanPixels, renderMascot, beanImage, isUtf8, iconSet, colorDepth, BACKGROUNDS, startBackground, luminance, modeOf } from '../src/tui-theme.mjs'
+import { THEMES, THEME_NAMES, DEFAULT_THEME, PIXELS, SYMBOLS, SLOT, BEAN_ROWS, DELETE_IMAGES, isTheme, themeTitle, themeCalled, nextTheme, themeFile, readTheme, saveTheme, startTheme, surfaces, halfRuns, symbol, meter, beanPixels, renderMascot, beanImage, isUtf8, iconSet, colorDepth, BACKGROUNDS, startBackground, luminance, modeOf } from '../src/tui-theme.mjs'
 
 const OLD = ['bean', 'berry', 'citrus', 'peach', 'matcha', 'playdate', 'honey', 'strawberry', 'arcade', 'sand', 'retro', 'pastel', 'toy'], MOODS = ['secret', 'attention', 'tidy']
 
 test('two names, and t goes from one to the other', () => {
-  assert.deepEqual(THEMES, ['green', 'gray'])
-  assert.deepEqual(THEMES.map(nextTheme), ['gray', 'green'])
-  assert.deepEqual(THEMES.map(themeTitle), ['green bean', 'gray bean'])
-  for (const name of [...Object.getOwnPropertyNames(Object.prototype), ...OLD, '', 'Green', 'green ', null, undefined, true, ['green'], {}]) assert.equal(isTheme(name), false, String(name))
+  assert.deepEqual([THEMES, DEFAULT_THEME], [['gray', 'green'], 'gray'])
+  assert.deepEqual(THEMES.map(nextTheme), ['green', 'gray'])
+  assert.deepEqual([THEMES.map(themeTitle), THEME_NAMES], [['stone', 'matcha'], ['stone', 'matcha']])
+  for (const name of [...Object.getOwnPropertyNames(Object.prototype), ...OLD, 'stone', '', 'Green', 'green ', null, undefined, true, ['green'], {}]) assert.equal(isTheme(name), false, String(name))
 })
 
-test('every theme of an earlier version is green, any other name is no theme', () => {
+test('stone is gray, matcha and every theme of an earlier version are green, any other name is no theme', () => {
+  assert.deepEqual(['stone', 'gray', 'matcha', 'green'].map(themeCalled), ['gray', 'gray', 'green', 'green'])
   for (const name of THEMES) assert.equal(themeCalled(name), name)
   for (const name of OLD) assert.equal(themeCalled(name), 'green')
-  for (const name of [...Object.getOwnPropertyNames(Object.prototype), '', 'Retro', 'nope', null, undefined, true, ['bean']]) assert.equal(themeCalled(name), null, String(name))
+  for (const name of [...Object.getOwnPropertyNames(Object.prototype), '', 'Stone', 'stone bean', 'Retro', 'nope', null, undefined, true, ['bean']]) assert.equal(themeCalled(name), null, String(name))
 })
 
 test('the symbols are those of the design, one cell or none in every set', () => {
@@ -55,19 +56,20 @@ test('the theme file is under XDG_CONFIG_HOME only when that is absolute', () =>
   for (const env of [{}, { XDG_CONFIG_HOME: '' }, { XDG_CONFIG_HOME: 'x/y' }, { XDG_CONFIG_HOME: '~/.config' }]) assert.equal(themeFile(env), path.join(os.homedir(), '.config/mamemop/theme'))
 })
 
-test('--theme wins over MAMEMOP_THEME, that over the saved theme, that over green, and nothing is written', () => sandbox((dir, file) => {
+test('--theme wins over MAMEMOP_THEME, that over the saved theme, that over stone, and nothing is written', () => sandbox((dir, file) => {
   const XDG_CONFIG_HOME = path.join(dir, 'config')
-  assert.equal(startTheme(undefined, { XDG_CONFIG_HOME }), 'green')
+  assert.equal(startTheme(undefined, { XDG_CONFIG_HOME }), 'gray')
+  for (const [name, id] of [['stone', 'gray'], ['matcha', 'green']]) { assert.equal(startTheme(name, { XDG_CONFIG_HOME }), id); assert.equal(startTheme(undefined, { XDG_CONFIG_HOME, MAMEMOP_THEME: name }), id) }
   assert.equal(startTheme('gray', { XDG_CONFIG_HOME, MAMEMOP_THEME: 'green' }), 'gray')
   assert.deepEqual(tree(dir), [])
-  assert.equal(saveTheme('gray', file), true)
+  assert.equal(saveTheme('green', file), true) // not the default, so that the two are told apart
   const all = tree(dir), { mtimeMs } = fs.statSync(file)
-  assert.equal(startTheme(undefined, { XDG_CONFIG_HOME }), 'gray')
-  assert.equal(startTheme(undefined, { XDG_CONFIG_HOME, MAMEMOP_THEME: '' }), 'gray')
-  assert.equal(startTheme(undefined, { XDG_CONFIG_HOME, MAMEMOP_THEME: 'green' }), 'green')
+  assert.equal(startTheme(undefined, { XDG_CONFIG_HOME }), 'green')
+  assert.equal(startTheme(undefined, { XDG_CONFIG_HOME, MAMEMOP_THEME: '' }), 'green')
+  assert.equal(startTheme(undefined, { XDG_CONFIG_HOME, MAMEMOP_THEME: 'gray' }), 'gray')
   for (const old of OLD) { assert.equal(startTheme(old, { XDG_CONFIG_HOME, MAMEMOP_THEME: 'gray' }), 'green'); assert.equal(startTheme(undefined, { XDG_CONFIG_HOME, MAMEMOP_THEME: old }), 'green') }
-  for (const MAMEMOP_THEME of ['nope', 'constructor', 'toString']) assert.equal(startTheme(undefined, { XDG_CONFIG_HOME, MAMEMOP_THEME }), 'green')
-  assert.deepEqual([tree(dir), fs.statSync(file).mtimeMs, fs.readFileSync(file, 'utf8')], [all, mtimeMs, 'gray\n'])
+  for (const MAMEMOP_THEME of ['nope', 'constructor', 'toString']) assert.equal(startTheme(undefined, { XDG_CONFIG_HOME, MAMEMOP_THEME }), 'gray')
+  assert.deepEqual([tree(dir), fs.statSync(file).mtimeMs, fs.readFileSync(file, 'utf8')], [all, mtimeMs, 'green\n'])
 }))
 
 test('a saved theme of an earlier version starts green, stays as it is, and the next t replaces it', () => sandbox((dir, file) => {
@@ -85,7 +87,7 @@ test('saving keeps one name and nothing else, and what cannot be read is no them
   for (const name of [...THEMES, 'gray']) { assert.equal(saveTheme(name, file), true); assert.equal(fs.readFileSync(file, 'utf8'), name + '\n'); assert.equal(readTheme(file), name) }
   assert.deepEqual(tree(dir), ['config', 'config/mamemop', 'config/mamemop/theme'])
   assert.deepEqual([fs.statSync(file).mode & 0o777, fs.statSync(path.dirname(file)).mode & 0o777], [0o600, 0o700])
-  for (const name of ['nope', 'toString', 'retro', 'bean', '', undefined]) assert.equal(saveTheme(name, file), false)
+  for (const name of ['nope', 'toString', 'retro', 'bean', 'stone', 'matcha', '', undefined]) assert.equal(saveTheme(name, file), false)
   assert.equal(readTheme(file), 'gray')
   for (const bad of ['', 'nope', 'constructor\n', 'green\ngray\n', Buffer.from([0xff, 0, 0xfe]), 'x'.repeat(1e5)]) { fs.writeFileSync(file, bad); assert.equal(readTheme(file), null) }
   assert.ok(saveTheme('green', file) && fs.readFileSync(file, 'utf8') === 'green\n') // and the next t repairs it

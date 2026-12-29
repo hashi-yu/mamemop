@@ -13,7 +13,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/redact.test.mjs test/mcp.test.mjs test/tui-preview.test.mjs test/tui-theme.test.mjs test/tui-input.test.mjs test/collect-extra.test.mjs test/capabilities.test.mjs test/cli.test.mjs test/skill-state.test.mjs test/codex-app.test.mjs test/json-edit.test.mjs test/changes.test.mjs test/skill-plan.test.mjs test/tui-groups.test.mjs test/skill-copies.test.mjs",
+    "test": "node --test test/redact.test.mjs test/mcp.test.mjs test/tui-preview.test.mjs test/tui-theme.test.mjs test/tui-copy.test.mjs test/tui-input.test.mjs test/collect-extra.test.mjs test/capabilities.test.mjs test/cli.test.mjs test/skill-state.test.mjs test/codex-app.test.mjs test/json-edit.test.mjs test/changes.test.mjs test/skill-plan.test.mjs test/tui-groups.test.mjs test/skill-copies.test.mjs",
     "test:pty": "python3 -B test/tui-pty.py"
   },
   "engines": {

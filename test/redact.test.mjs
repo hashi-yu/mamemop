@@ -1244,12 +1244,12 @@ test('CLI help matches options, table mode and summaries with CLI behavior', () 
     assert.equal(run('tui', '--json').code, 1)
     assert.match(run('tui', '--json').err, /tui has no JSON output/)
 
-    // --theme belongs to the TUI alone, takes 2 names and the 13 older ones, and is checked before anything else happens.
-    assert.match(tui.out, /--theme <green\|gray>/)
-    const names = ['green', 'gray'], old = ['bean', 'berry', 'citrus', 'peach', 'matcha', 'playdate', 'honey', 'strawberry', 'arcade', 'sand', 'retro', 'pastel', 'toy']
-    assert.ok(tui.out.includes('Themes: green, gray.'), tui.out)
-    assert.match(tui.out, /--theme, then MAMEMOP_THEME, then the saved one, then green/)
-    for (const name of ['nope', '', 'toString', 'constructor', 'valueOf', '__proto__']) assert.deepEqual(run('tui', `--theme=${name}`), { code: 1, out: '', err: `mamemop: unknown theme "${name}" (use green or gray)\n` })
+    // --theme belongs to the TUI alone, takes 2 names, the 2 they are saved under and the 13 older ones, and is checked before anything else happens.
+    assert.match(tui.out, /--theme <stone\|matcha>/)
+    const names = ['stone', 'matcha', 'gray', 'green'], old = ['bean', 'berry', 'citrus', 'peach', 'matcha', 'playdate', 'honey', 'strawberry', 'arcade', 'sand', 'retro', 'pastel', 'toy']
+    assert.ok(tui.out.includes('Themes: stone, matcha.'), tui.out)
+    assert.match(tui.out, /--theme, then MAMEMOP_THEME, then the saved one, then stone/)
+    for (const name of ['nope', '', 'toString', 'constructor', 'valueOf', '__proto__']) assert.deepEqual(run('tui', `--theme=${name}`), { code: 1, out: '', err: `mamemop: unknown theme "${name}" (use stone or matcha)\n` })
     for (const name of [...names, ...old]) assert.match(run('tui', '--theme', name).err, /needs an interactive terminal/)
     assert.match(run('tui', '--theme').err, /--theme needs a value/)
     for (const name of ['status', 'here', 'skills', 'hooks', 'mcp', 'clean', 'fix', 'backup', 'json']) assert.deepEqual(run(name, '--theme', 'bean'), { code: 1, out: '', err: `mamemop: unknown option --theme for "${name}" (see mamemop ${name} --help)\n` })
