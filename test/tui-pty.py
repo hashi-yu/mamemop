@@ -2962,6 +2962,65 @@ def skill_delete(cols, rows):
     return out, {}, {}
 
 
+def open_code_says(home, name='opencode.json'):
+    """What the settings of OpenCode for all projects say about skills by their name."""
+    text = read(os.path.join(home, '.config/opencode', name))
+    return json.loads(re.sub(r',(\s*})', r'\1', re.sub(r'(?m)//.*$', '', text)) if name.endswith('c') else text).get('permission', {}).get('skill', {}) if text else {}
+
+
+def open_code_toggle(tag, cols, rows, home, tmp, secrets, ok, out):
+    """o where OpenCode is the tool: a file with a key and comments, a project that is never written to, and a Mac without OpenCode."""
+    at = lambda rel: os.path.join(home, rel)
+    folder, backups, shared = at('.config/opencode'), at('.mamemop-backups'), at('projects/app/opencode.json')
+    settings, AUTO, ONLY = os.path.join(folder, 'opencode.jsonc'), 'skill:~/.agents/skills/auto-one', 'skill:~/projects/app/.claude/skills/app-skill'
+    secrets['opencode provider'] = ''.join(random.Random(207).choice(string.ascii_letters + string.digits) for _ in range(32))
+    write(settings, '{\n  // the one I use\n  "provider": { "acme": { "options": { "apiKey": "' + secrets['opencode provider'] + '" } } },\n}\n'); write(shared, '{ "model": "x" }\n')
+    says, original = lambda: open_code_says(home, 'opencode.jsonc'), contents(home)
+    untouched = lambda: contents(home) == original and not os.path.exists(backups)
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=at('projects/app')) as a:
+        def do(*ks):
+            for k in ks:
+                a.ready().key(k)
+            return a.ready()
+
+        def row(id_, tool=None):
+            a.ready()
+            while a.st['phase'] != 'idle':
+                do(ESC)
+            a.home()
+            a.tab(tool).goto(f'cap:{tool}/skills').key(ENTER) if tool else a.goto('cat:skills').key(ENTER)
+            return a.goto_first().goto(id_)
+        blocked = lambda *said: a.st['page'] == 'change:preview' and all(a.says(x) for x in ('This cannot be done here', *said)) and 'y apply' not in a.keys_shown()
+
+        row(AUTO, 'opencode'); ok('opencode: o is there, and d is not', 'o turn off' in a.keys_shown() and not any(k.startswith('d ') for k in a.keys_shown()) and a.key(b'd').st['phase'] == 'idle', a.keys_shown())
+        do(b'o'); snapshot(a, 'opencode-off'); text = read(settings)
+        ok('opencode: o turns it off at once, in the one file with the key and the comment', says() == {'auto-one': 'deny'} and '// the one I use' in text and secrets['opencode provider'] in text and a.st['phase'] == 'idle' and a.st['sel'] == AUTO and a.states_()[AUTO] == 'off' and a.bean() == 'Turned off. Press u to undo it.', a.text())
+        ok('opencode: nothing else is different', {p for p, v in contents(home).items() if original.get(p) != v and not p.startswith(backups)} == {settings}, a.text())
+        modes = {oct(os.stat(p).st_mode & 0o777) for p in glob.glob(os.path.join(backups, '**'), recursive=True) if os.path.isfile(p)}; ok('opencode: only this user can read the undo copy', modes == {'0o600'} and os.stat(backups).st_mode & 0o077 == 0, modes)
+        do(b'u'); ok('opencode: one u gives every byte back', untouched() and a.st['phase'] == 'idle' and a.st['sel'] == AUTO, a.text())
+        row(AUTO); do(b'o'); ok('all tools: one o changes the file of opencode too', says() == {'auto-one': 'deny'} and a.says('[opencode: off]') and a.says('[Claude Code: off]'), a.text()); do(b'u'); ok('all tools: and one u gives it back', untouched(), a.text())
+
+        write(settings, read(settings).replace('  "provider"', '  "permission": { "skill": { "auto-one": "ask" } },\n  "provider"')); now = contents(home)
+        row(AUTO, 'opencode'); do(b'o'); ok('opencode: a value that gets lost is a reason to ask', a.st['page'] == 'change:preview' and a.says('permission.skill.auto-one: ask → deny') and a.says('For only opencode') and a.says('Only undo does') and contents(home) == now, a.text()); snapshot(a, 'opencode-preview')
+        do(b'y'); ok('opencode: y does it', says() == {'auto-one': 'deny'}, a.text()); do(b'u'); ok('opencode: and u brings that value back', contents(home) == now, a.text()); write(settings, original[settings][1].decode())
+        write(shared, '{ "permission": { "skill": { "auto-one": "allow" } } }'); row(AUTO, 'opencode'); do(b'o'); ok('opencode: a stronger file is named', blocked('~/projects/app/opencode.json is stronger, and has this skill on', 'one of these tools'), a.text())
+        write(shared, '{ ' + secrets['opencode provider']); do(ESC, b'o'); ok('opencode: so is one that is not clear, without a word of what is in it', blocked('It is not known what opencode does here', 'File in the way ~/projects/app/opencode.json'), a.text()); do(ESC); write(shared, original[shared][1].decode()); ok('opencode: and nothing was written', untouched())
+
+        row(ONLY, 'opencode'); do(b'o'); ok('opencode: a skill of the project is not changed for all of this Mac', blocked('everyone in the project shares'), a.text()); do(ESC)
+        a.home().key(b'p'); a.ready(); row(ONLY, 'opencode'); do(b'o'); snapshot(a, 'opencode-project'); ok('opencode, in a project: it says why not', blocked('For only opencode', 'In a project, opencode reads this from opencode.json, which everyone in the project shares'), a.text()); do(b'y', ENTER); ok('opencode, in a project: and no key does it', untouched(), a.text())
+        row(ONLY); do(b'o'); first = a.text(); a.keys(PGDN, PGDN); ok('all tools, in a project: for the other two, and that it stays on in opencode is said', 'For           Claude Code and Codex' in first and a.says('It stays on in opencode') and 'y apply' in a.keys_shown(), first + a.text())
+        do(b'y', ENTER); ok('all tools, in a project: the shared file is as it was, and the badge still says on', read(shared) == original[shared][1].decode() and read(settings) == original[settings][1].decode() and a.says('[Claude Code: off] opencode') and 'o turn on' in a.keys_shown(), a.text()); do(b'u', ENTER); ok('all tools, in a project: undone', untouched(), a.text())
+        a.finish(); ok('opencode: 0 banned words', not banned(a), banned(a)); out.update(a.verdicts(f'{tag}, opencode'))
+    os.unlink(settings); os.unlink(shared); os.rename(folder, folder + '-away'); original = contents(home)
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=at('projects/app')) as a:
+        a.ready().open('cat:skills').goto('skill:~/.agents/skills/manual-1').key(b'o').ready(); shown, seen = a.text(), []
+        for _ in range(3):
+            a.key(TAB).ready(); seen.append(next((w for w in ('For only Claude Code', 'For only Codex', 'For Claude Code and Codex') if a.says(w)), a.text()))
+        ok('without opencode there are three steps, and not a word about it', seen == ['For only Claude Code', 'For only Codex', 'For Claude Code and Codex'] and a.text() == shown and not a.says('opencode'), seen)
+        a.key(b'y').ready(); ok('without opencode: no settings are made for it', not os.path.exists(folder)); a.key(b'u').ready(); a.finish(); out.update(a.verdicts(f'{tag}, no opencode'))
+    ok('without opencode: undone', contents(home) == original); os.rename(folder + '-away', folder); secrets.pop('opencode provider')
+
+
 def skill_toggle(cols, rows):
     """o turns a skill on or off: at once when there is nothing to read first, or else after a preview, where only a y writes. What keys do while Codex is asked, and u."""
     global EXPECTED_CODEX_CALLS
@@ -2976,6 +3035,7 @@ def skill_toggle(cols, rows):
     claude = lambda f=settings, n='auto-one': json.loads(read(f)).get('skillOverrides', {}).get(n)
     codex = lambda md=at('.agents/skills/auto-one/SKILL.md'): f'path = {json.dumps(md)}\nenabled = false' not in read(config)
     states = lambda n: (claude(n=n), codex(at(f'.agents/skills/{n}/SKILL.md')))
+    denied = lambda: open_code_says(home)
     # a Codex that answers when the test says so, however slow this Mac is
     gate = os.path.join(TMP, 'codex-gate'); hold, go_on = lambda: write(gate, ''), lambda: os.unlink(gate)
     slow = f'while [ -e "{gate}" ]; do sleep 0.05; done; exec node "{os.path.join(TMP, "fake-list.cjs")}"'
@@ -3000,10 +3060,10 @@ def skill_toggle(cols, rows):
 
         # where it is offered
         both(); ok('a skill has o in the footer, with what it would do, and no key that matters is cut', offers() == 'o turn off' and {'← column', '↑↓ move', 'Enter read', 'Tab agent', '/ search', '? keys', 'q quit'} <= set(a.keys_shown()) and not a.st.get('footCut'), a.keys_shown())
-        for tool in ('claude-code', 'codex'):
+        for tool in ('claude-code', 'codex', 'opencode'):
             row(AUTO, f'tab:{tool}', f'cap:{tool}/skills'); ok(f'{tool} has it too', offers() == 'o turn off', a.keys_shown())
         row('skill:~/.agents/skills/manual2', 'tab:claude-code', 'cap:claude-code/skills'); ok('but not for a skill that this tool does not have', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
-        for tool in ('pi', 'opencode', 'antigravity'):
+        for tool in ('pi', 'antigravity'):
             row(AUTO, f'tab:{tool}', f'cap:{tool}/skills'); ok(f'{tool} does not, and o does nothing there', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
         row('cat:skills'); ok('nor does the first column', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
         a.home().open('cat:hooks'); ok('nor does another kind of thing', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
@@ -3013,7 +3073,7 @@ def skill_toggle(cols, rows):
         both(); page, was = a.st['page'], a.pane(); a.key(b'o')
         ok('while Codex is asked the list stays, and the bean says so', a.st['phase'] == 'working' and a.st['page'] == page and a.pane() == was and a.bean().startswith('One moment. Checking with Codex') and a.keys_shown() == ['↑↓ move', 'Esc cancel', 'q quit'], a.text()); snapshot(a, 'toggle-working')
         do(); snapshot(a, 'toggle-at-once')
-        ok('o turns it off in both files, on the same row of the list', states('auto-one') == ('off', False) and a.st['phase'] == 'idle' and a.st['page'] == page and a.st['sel'] == AUTO and a.says('[Claude Code: off]') and a.says('[Codex: off]'), a.text())
+        ok('o turns it off in all three files, on the same row of the list', states('auto-one') == ('off', False) and denied() == {'auto-one': 'deny'} and a.st['phase'] == 'idle' and a.st['page'] == page and a.st['sel'] == AUTO and a.says('[Claude Code: off]') and a.says('[Codex: off]') and a.says('[opencode: off]'), a.text())
         ok('and the bean says so', a.bean() == 'Turned off. Press u to undo it.', a.bean())
         ok('one undo copy, for this user only', len(os.listdir(backups)) == 1 and os.stat(backups).st_mode & 0o077 == 0)
         ok('o offers the way back, u is there, and no key is cut', offers() == 'o turn on' and {'u undo', '? keys', 'q quit', 'Tab agent'} <= set(a.keys_shown()) and not a.st.get('footCut'), a.keys_shown())
@@ -3059,24 +3119,24 @@ def skill_toggle(cols, rows):
 
         # the preview, when there is something to read first
         asks(); was = a.text(); do(b'o'); t = a.pane(); shown = a.text(); snapshot(a, 'toggle-preview')
-        ok('what changes, in which files, for both, and why it asks', all(a.says(w) for w in ('For Claude Code and Codex', 'Scope This Mac', '~/.claude/settings.json', 'skillOverrides.manual-1: not set → off', '~/.codex/config.toml', '~/.agents/skills/manual-1/SKILL.md: on → off', '~/.mamemop-backups', 'the command with the same name')), t)
+        ok('what changes, in which files, for all three, and why it asks', all(a.says(w) for w in ('For Claude Code, Codex and opencode', '~/.config/opencode/opencode.json', 'permission.skill.manual-1: not set → deny', 'Scope This Mac', '~/.claude/settings.json', 'skillOverrides.manual-1: not set → off', '~/.codex/config.toml', '~/.agents/skills/manual-1/SKILL.md: on → off', '~/.mamemop-backups', 'the command with the same name')), t)
         ok('the footer names y, Tab and Esc', a.keys_shown()[:3] == ['y apply', 'Tab tools', 'Esc cancel'], a.keys_shown())
         do(ENTER); a.type('jkhgGbvpfurnot/'); do(PGUP, PGUP); ok('Enter applies nothing, and no other key does anything', a.text() == shown and fingerprint(home) == before, a.text())
-        for who, there, gone in (('only Claude Code', '~/.claude/settings.json', 'SKILL.md: on'), ('only Codex', '~/.codex/config.toml', 'skillOverrides'), ('Claude Code and Codex', 'skillOverrides', 'only')):
+        for who, there, gone in (('only Claude Code', '~/.claude/settings.json', 'SKILL.md: on'), ('only Codex', '~/.codex/config.toml', 'skillOverrides'), ('only opencode', 'permission.skill.manual-1', 'SKILL.md: on'), ('Claude Code, Codex and opencode', 'skillOverrides', 'only')):
             do(TAB); t = a.pane(); ok(f'Tab: {who}', a.says(f'For {who}') and a.says(there) and not a.says(gone), t)
-        ok('after three it is where it began', a.text() == shown, a.text())
+        ok('after four it is where it began', a.text() == shown, a.text())
         for close in (ESC, LEFT, BKSP):
             do(close); back = a.text() == was; do(b'o'); ok(f'{close!r} cancels, back to the same screen', back and a.text() == shown, was)
         do(ESC); a.key(b'oy'); do(); ok('a y that arrives together with o, before the preview was seen, applies nothing', a.st['page'] == 'change:preview' and fingerprint(home) == before, a.text())
         do(ESC); ok('previews: 0 changes under HOME', fingerprint(home) == before and not os.path.exists(backups))
 
         # y and u
-        for who, tabs, want in (('both', 0, ('off', False)), ('claude-code', 1, ('off', True)), ('codex', 2, (None, False))):
+        for who, tabs, want in (('all', 0, ('off', False)), ('claude-code', 1, ('off', True)), ('codex', 2, (None, False)), ('opencode', 3, (None, True))):
             asks(); do(b'o', *[TAB] * tabs, b'y'); t = a.pane()
-            ok(f'{who}: y turns it off on disk', a.st['page'] == 'change:result' and 'Turned off manual-1' in t and 'Press u to undo' in t and states('manual-1') == want, (a.text(), states('manual-1')))
-            ok(f'{who}: it says that open Codex chats stay as they are only when that matters', ('New chats use the change' in t) == (who != 'claude-code'), t)
-            do(ENTER); ok(f'{who}: the same row is selected, and its badges say it', a.st['sel'] == ASKS and a.says('[Claude Code: off]') == (want[0] == 'off') and a.says('[Codex: off]') == (not want[1]), a.pane())
-            if who == 'both':
+            ok(f'{who}: y turns it off on disk', a.st['page'] == 'change:result' and 'Turned off manual-1' in t and 'Press u to undo' in t and states('manual-1') == want and denied() == ({'manual-1': 'deny'} if who in ('all', 'opencode') else {}), (a.text(), states('manual-1')))
+            ok(f'{who}: it says that open Codex chats stay as they are only when that matters', ('New chats use the change' in t) == (who in ('all', 'codex')), t)
+            do(ENTER); ok(f'{who}: the same row is selected, and its badges say it', a.st['sel'] == ASKS and a.says('[Claude Code: off]') == (want[0] == 'off') and a.says('[Codex: off]') == (not want[1]) and a.says('[opencode: off]') == bool(denied()), a.pane())
+            if who == 'all':
                 do(b'o'); t = a.pane(); ok('turning it on again is previewed the same way', a.says('skillOverrides.manual-1: off → not set') and a.says('SKILL.md: off → on'), t); do(b'y'); ok('and does it', states('manual-1') == (None, True) and 'Turned on manual-1' in a.pane(), a.text())
                 do(b'u'); ok('u on the result undoes that at once', states('manual-1') == want and 'Undone.' in a.pane(), a.text()); do(ENTER)
             do(b'u'); ok(f'{who}: after a preview, u in the list asks first', a.st['page'] == 'change:preview' and 'Undo the last change' in a.pane(), a.text())
@@ -3118,6 +3178,7 @@ def skill_toggle(cols, rows):
         a.key(b'u').ready().key(ENTER).ready().key(ENTER); a.goto_first().goto(AUTO).key(b'o').ready(); ok('at once works there too', a.bean().startswith('Turned off.') and 'u undo' in a.keys_shown() and not a.st.get('footCut'), a.text())
         a.key(b'u').ready(); a.finish(); out.update(a.verdicts(f'{tag}, {MIN_SIZE[0]}x{MIN_SIZE[1]}'))
     ok('and is undone there too', contents(home) == original)
+    open_code_toggle(tag, cols, rows, home, tmp, secrets, ok, out)
     fake_codex(CODEX_LOADS, slow)
     for how, k, want in (('q', b'q', 0), ('Ctrl+C', b'\x03', 130)):
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=at('projects/app')) as a:
@@ -3161,10 +3222,10 @@ def group_toggle(cols, rows):
 
         # where it is offered
         row(KIT); ok('a group of skills has o in the footer, and no d', offers() == 'o turn off' and not any(k.startswith('d ') for k in a.keys_shown()) and not a.st.get('footCut'), a.keys_shown())
-        for tool in ('claude-code', 'codex'):
+        for tool in ('claude-code', 'codex', 'opencode'):
             row(KIT, tool); ok(f'{tool} has it too', offers() == 'o turn off', a.keys_shown())
         row(KIT + ':not', 'claude-code'); ok('but not for those that this tool does not have', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
-        for tool in ('opencode', 'antigravity'):
+        for tool in ('pi', 'antigravity'):
             if tool in {t['id'] for t in a.st['tabs']}:
                 row(KIT, tool); ok(f'{tool} does not, and o does nothing there', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
         a.home().open('cat:hooks').goto('group:hooks:'); ok('nor does a group of hooks', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
@@ -3172,13 +3233,14 @@ def group_toggle(cols, rows):
         # the preview
         row(KIT); was = a.text(); a.key(b'o'); ok('it says at once that it is looking, without y', previews('Turn off the skills in gh:acme/kit', 'Nothing has changed yet') and 'y apply' not in a.keys_shown(), a.text()); quick = a.lat[-1]
         do(); shown = a.text(); snapshot(a, 'group-preview')
-        ok('then how many change and where, one undo copy, what is off already, and every name', previews('Turn off 4 skills in gh:acme/kit', 'For Claude Code and Codex', 'Scope This Mac', '~/.claude/settings.json, 1 skill', '~/.codex/config.toml, 4 skills', '~/.mamemop-backups, one for all of them', 'Before you apply', 'Stays on in', ', '.join(kit)), a.text())
-        ok('the skill of the same name in the project, and the broken settings there, play no part', not a.says('~/app/.agents/skills/architect') and 'settings.local.json' not in a.pane(), a.pane())
+        ok('then how many change and where, one undo copy, what is off already, and every name', previews('Turn off 4 skills in gh:acme/kit', 'For Claude Code, Codex and opencode', 'Scope This Mac', '~/.claude/settings.json, 1 skill', '~/.codex/config.toml, 4 skills', '~/.config/opencode/opencode.json, 4 skills', '~/.mamemop-backups, one for all of them', 'Before you apply', ', '.join(kit)), a.text())
+        ok('the skill of the same name in the project is only there for opencode, which goes by the name, and the broken settings play no part', a.says('opencode goes by the name, so this counts for these too: ~/app/.agents/skills/architect') and a.pane().count('app/.agents') == 1 and 'settings.local.json' not in a.pane(), a.pane())
         ok('the footer names y, Tab and Esc', a.keys_shown()[:3] == ['y apply', 'Tab tools', 'Esc cancel'], a.keys_shown())
         do(ENTER); a.type('jkhgGbvpfurnot/'); do(); ok('Enter applies nothing, and no other key does anything', a.text() == shown and untouched(), a.text())
-        do(TAB); ok('Tab: only Claude Code, with its own numbers', previews('Turn off 1 of 4 skills', 'For only Claude Code', '~/.claude/settings.json, 1 skill', '1 is off already', '2 cannot be switched here: poster, tidy.', 'Stays on in Codex') and not a.says('config.toml'), a.text()); snapshot(a, 'group-preview-one-tool')
+        do(TAB); ok('Tab: only Claude Code, with its own numbers', previews('Turn off 1 of 4 skills', 'For only Claude Code', '~/.claude/settings.json, 1 skill', '1 is off already', '2 cannot be switched here: poster, tidy.', 'Stays on in Codex, opencode') and not a.says('config.toml'), a.text()); snapshot(a, 'group-preview-one-tool')
         do(TAB); ok('Tab: only Codex', previews('Turn off 4 skills', 'For only Codex', '~/.codex/config.toml, 4 skills', 'Stays on in Claude Code') and not a.says('settings.json') and not a.says('off already'), a.text())
-        do(TAB); ok('and after three it is where it began', a.text() == shown, a.text())
+        do(TAB); ok('Tab: only opencode', previews('Turn off 4 skills', 'For only opencode', '~/.config/opencode/opencode.json, 4 skills', 'Stays on in Claude Code, Codex') and not a.says('config.toml'), a.text())
+        do(TAB); ok('and after four it is where it began', a.text() == shown, a.text())
         do(ESC); ok('Esc cancels, back to the same screen', a.text() == was, a.text())
 
         # keys that come too early, or while it is still looking
@@ -3192,7 +3254,7 @@ def group_toggle(cols, rows):
         ok('previews: 0 changes under HOME', untouched())
 
         # y and u
-        do(b'o', b'y'); ok('y turns off what was on, in both files', a.st['page'] == 'change:result' and a.says('Turned off 4 skills in gh:acme/kit') and off() == {'arena': 'off', 'architect': 'off'} and rules() == kit, (a.text(), off(), rules())); snapshot(a, 'group-result')
+        do(b'o', b'y'); ok('y turns off what was on, in all three files', open_code_says(home) == dict.fromkeys(kit, 'deny') and a.st['page'] == 'change:result' and a.says('Turned off 4 skills in gh:acme/kit') and off() == {'arena': 'off', 'architect': 'off'} and rules() == kit, (a.text(), off(), rules())); snapshot(a, 'group-result')
         ok('with one undo copy', len(os.listdir(backups)) == 1, os.listdir(backups))
         do(ENTER); ok('the group is still selected, and off', a.st['sel'] == KIT and a.says('Claude Code 2 off') and a.says('Codex 4 off') and offers() == 'o turn on' and 'u undo' in a.keys_shown(), a.text())
         do(b'o'); ok('the way back is previewed the same way', previews('Turn on 4 skills', '~/.claude/settings.json, 2 skills', '~/.codex/config.toml, 4 skills') and not a.says('Stays on'), a.text())
@@ -3203,6 +3265,9 @@ def group_toggle(cols, rows):
         row(KIT, 'claude-code'); do(b'o'); ok('on the page of one tool it is about that tool, and what it has', previews('Turn off 1 of 2 skills', 'For only Claude Code', '1 is off already'), a.text())
         do(b'y', ENTER); ok('and the group goes to those that are off, still selected', a.st['sel'] == KIT and off() == {'arena': 'off', 'architect': 'off'} and rules() == [] and offers() == 'o turn on', a.text())
         write(settings, read(settings)[:-1] + ', "theirs": 1}'); do(b'u', ENTER); now = json.loads(read(settings)); ok('an edit made since stays', now.pop('theirs', 0) == 1 and now == json.loads(original[settings][1]), (a.text(), now)); do(ENTER); write(settings, original[settings][1].decode()); ok('and nothing else was touched', contents(home) == original)
+
+        row(KIT, 'opencode'); do(b'o', b'y', ENTER); ok('on the page of opencode it is about opencode alone', open_code_says(home) == dict.fromkeys(kit, 'deny') and rules() == [] and off() == {'arena': 'off'} and a.st['sel'] == KIT and offers() == 'o turn on', a.text())
+        do(b'u', ENTER); ok('and one u gives all of it back', contents(home) == original, a.text()); do(ENTER)
 
         # what stands in the way
         write(shared, '{"skillOverrides": {"architect": "on"}}'); row(KIT); do(b'o'); ok('one that a tool cannot turn is left out for both, by its name and with the reason', previews('Turn off 3 of 4 skills', '1 stays as it is: architect. ~/app/.claude/settings.json is stronger', '~/.codex/config.toml, 3 skills', 'arena, poster, tidy'), a.text()); snapshot(a, 'group-one-left-out')
@@ -3218,7 +3283,7 @@ def group_toggle(cols, rows):
 
         # many, and a Codex that does not answer
         row(BULK); lists = len(codex_lists()); do(b'o'); ok('60 skills: one question to Codex', previews('Turn off 60 skills in bulk-*') and len(codex_lists()) == lists + 1, (a.text(), len(codex_lists()) - lists))
-        began = time.perf_counter(); do(b'y'); took = time.perf_counter() - began; ok(f'60 skills: turned off in {took:.1f} s', took < 5 and len(off()) == 61 and len(rules()) == 60, (took, a.text())); do(b'u'); ok('60 skills: one u', contents(home) == original, a.text()); do(ENTER)
+        began = time.perf_counter(); do(b'y'); took = time.perf_counter() - began; ok(f'60 skills: turned off in {took:.1f} s', took < 5 and len(off()) == 61 and len(rules()) == 60 and len(open_code_says(home)) == 60, (took, a.text())); do(b'u'); ok('60 skills: one u', contents(home) == original, a.text()); do(ENTER)
         fake_codex(CODEX_LOADS, 'trap "" TERM; while :; do sleep 1; done'); row(KIT); began = time.perf_counter(); a.key(b'o'); first = a.lat[-1]; a.keys(DOWN, UP); again = a.lat[-1]; a.ready(); took = time.perf_counter() - began
         ok(f'a Codex that hangs: keys still work, and after {took:.1f} s it says so and writes nothing', took < 4 and max(quick, first, again) < 200 and previews('This cannot be done here', 'no answer within 3 seconds') and 'y apply' not in a.keys_shown() and contents(home) == original, a.text())
         do(TAB); ok('and Claude Code alone still works', 'y apply' in a.keys_shown(), a.text()); do(ESC, b'o'); a.key(ESC); a.key(b'o'); fake_codex(CODEX_LOADS); code = a.finish(); end = time.perf_counter() + 4
@@ -3230,7 +3295,7 @@ def group_toggle(cols, rows):
         out.update(a.verdicts(tag))
     with App(*MIN_SIZE, home=home, tmpdir=tmp, secrets=secrets, cwd=at('app')) as a:
         a.ready().open('cat:skills').goto(KIT); foot = a.keys_shown(); a.key(b'o').ready(); snapshot(a, 'group-smallest')
-        ok('smallest window: the whole preview, and every key', a.keys_shown()[:3] == ['y apply', 'Tab tools', 'Esc cancel'] and all(a.says(x) for x in ('Turn off 4 skills', '4 skills', 'one for all of them', 'Before you apply', 'Stays on in')) and {'o turn off', 'Enter unfold', '? keys', 'q quit'} <= set(foot) and not a.st.get('footCut'), (foot, a.text()))
+        ok('smallest window: the whole preview, and every key', a.keys_shown()[:3] == ['y apply', 'Tab tools', 'Esc cancel'] and all(a.says(x) for x in ('Turn off 4 skills', '4 skills', 'one for all of them', 'Before you apply', 'For Claude Code, Codex and opencode')) and {'o turn off', 'Enter unfold', '? keys', 'q quit'} <= set(foot) and not a.st.get('footCut'), (foot, a.text()))
         a.key(TAB).ready(); ok('smallest window: what is left out is there without scrolling', a.says('1 is off already') and a.says('2 cannot be switched here: poster, tidy.'), a.text())
         a.key(ESC).goto(BULK).key(b'o').ready(); ok('smallest window: a long one can be scrolled', '↑↓ scroll' in a.keys_shown() and a.says('Turn off 60 skills'), a.text()); a.keys(PGDN, PGDN); ok('to its last name', a.says('bulk-59'), a.text())
         a.resize(80, 24); a.key(b'y'); a.resize(*MIN_SIZE); ok('a y under the notice applies nothing', a.st['page'] == 'change:preview' and contents(home) == original, a.st)
@@ -4044,7 +4109,7 @@ SCENARIO_DOCS = {
     'tool_files': '110x30 and 160x45 (--size picks one): add-ons, shared skills, instructions and what is off, per tool',
     'changes': '110x30 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
     'group_toggle': '110x30 and 160x45 (--size picks one): o previews all skills of a group on or off, only y applies it, one u gives every byte back, with early keys, refusals, 60 skills, a Codex that hangs and 110x24',
-    'skill_toggle': '110x30 and 160x45 (--size picks one): o previews a skill on or off for both tools or one, only y applies it, u undoes it, refusals and a Codex that hangs (used by --smoke)',
+    'skill_toggle': '110x30 and 160x45 (--size picks one): o turns a skill on or off for all tools or one, only y applies it, u undoes it, refusals and a Codex that hangs (used by --smoke)',
     'skill_delete': '110x30 and 160x45 (--size picks one): d previews the delete of a skill, only y does it, u gives back the very same folder, and refusals (used by --smoke)',
     'tool_tabs': '110x30 and 160x45 (--size picks one): Tab and Shift+Tab keep the list that is open, marks only where something needs a look',
     'icons': '110x30 (--size picks one): --icons, MAMEMOP_ICONS and the terminal decide the icons, and the layout stays',

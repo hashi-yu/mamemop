@@ -8,11 +8,13 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { getJson, setJson } from './json-edit.mjs'
+import { addItem, dropItem, getJson, setJson } from './json-edit.mjs'
 import { editCodexSkills } from './codex-app.mjs'
 
 /**
- * @typedef {{ via: 'json', file: string, path: string[], before: any, after: any }} JsonChange       undefined: the key is not there
+ * What a change to settings can also have: agent, the tool that they belong to.
+ * @typedef {{ via: 'json', file: string, path: string[], before: any, after: any, jsonc?: boolean }} JsonChange   undefined: the key is not there. jsonc: comments and trailing commas are allowed
+ * @typedef {{ via: 'opencode-rule', file: string, rule: { action: string, resource: string, effect: string }, before: number, after: number }} OpenCodeRuleChange   how often this rule is in the list: one more goes to the end, one less is the last one
  * @typedef {{ via: 'codex-skill', file: string, skill: string, before: boolean, after: boolean, cwd?: string }} CodexSkillChange   skill: a SKILL.md
  * @typedef {{ via: 'toml-table', file: string, header: string, block: string }} TomlTableChange      takes this table out
  * @typedef {{ via: 'codex-rule', file: string, block: string }} CodexRuleChange                     takes every [[skills.config]] table that reads like this out
@@ -297,35 +299,59 @@ function putRuleBack(text, block, old) {
   return bom + out
 }
 
+// ---- the list of rules in the settings of OpenCode 2 ----
+const RULES = ['permissions'], JSONC = { jsonc: true }
+const placesOfRule = (list, rule) => list.flatMap((r, i) => r && Object.keys(r).length === 3 && Object.keys(rule).every(k => r[k] === rule[k]) ? [i] : [])
+export const countRules = (list, rule) => placesOfRule(list, rule).length
+/** Where a rule that `old` has goes back to in `now`: the last rule that covers a skill counts, so it must be between the same ones as before. */
+function placeAgain(now, old, rule) {
+  const was = placesOfRule(old, rule).at(-1), all = (list, x) => list.flatMap((r, i) => same(r, x) ? [i] : [])
+  const again = i => { const then = all(old, old[i]), there = all(now, old[i]); return then.length === there.length ? there[then.indexOf(i)] : undefined }
+  const near = old.map((_, i) => i).filter(i => i !== was), before = near.filter(i => i < was).reverse().map(again).find(i => i !== undefined), after = near.filter(i => i > was).map(again).find(i => i !== undefined)
+  if (before === undefined && after === undefined && now.length || before >= after) throw new Error('was edited after this change, and the place of a rule is not known any more')
+  return before === undefined ? after ?? 0 : before + 1
+}
+
 // ---- the places a change can be in ----
 // read: what is there now. write: the text with something else there; `old` is the whole text from before the change, for whoever needs to know where it was.
-// writeAll: the same for several changes at once. was / becomes: what the change went from and to. `asked` remembers what Codex said, because every question starts it.
+// toml: the file is TOML, and has to stay one that can be read. writeAll: the same for several changes at once. was / becomes: what the change went from and to. `asked` remembers what Codex said, because every question starts it.
 const VIA = {
   json: {
     was: c => c.before, becomes: c => c.after,
-    read: (text, c) => getJson(text, c.path),
+    read: (text, c) => getJson(text, c.path, c),
     write(text, c, value, old) {
-      let next = setJson(text, c.path, value)
+      let next = setJson(text, c.path, value, c)
       // Objects that the change had to create go away with it, once they are empty.
       if (old !== undefined && value === undefined) for (let n = c.path.length - 1; n > 0; n--) {
         const outer = c.path.slice(0, n)
-        if (JSON.stringify(getJson(next, outer)) !== '{}' || getJson(old ?? '', outer) !== undefined) break
-        next = setJson(next, outer, undefined)
+        if (JSON.stringify(getJson(next, outer, c)) !== '{}' || getJson(old ?? '', outer, c) !== undefined) break
+        next = setJson(next, outer, undefined, c)
       }
       return next
     },
   },
+  'opencode-rule': {
+    was: c => c.before, becomes: c => c.after,
+    read(text, c) { const list = getJson(text, RULES, JSONC); return Array.isArray(list) ? countRules(list, c.rule) : undefined },
+    write(text, c, value, old) {
+      const list = getJson(text, RULES, JSONC), at = placesOfRule(list, c.rule)
+      return value < at.length ? dropItem(text, RULES, at.at(-1)) : addItem(text, RULES, c.rule, old === undefined ? undefined : placeAgain(list, getJson(old ?? '', RULES, JSONC) ?? [], c.rule))
+    },
+  },
   'toml-table': {
+    toml: true,
     was: c => c.block.trimEnd(), becomes: () => undefined,
     read(text, c) { const toml = tomlSections(text), at = tableAt(toml, c.header); return at && toml.block(at) },
     write: (text, c, value, old) => value === undefined ? removeTable(text, c.header) : putTableBack(text, c.header, old),
   },
   'codex-rule': {
+    toml: true,
     was: c => c.block, becomes: () => undefined,
     read: (text, c) => codexRules(text).includes(c.block) ? c.block : undefined,
     write: (text, c, value, old) => value === undefined ? withoutRule(text, c.block) : putRuleBack(text, c.block, old),
   },
   'codex-skill': {
+    toml: true,
     was: c => c.before, becomes: c => c.after,
     read(text, c, asked) {
       if (!asked.has(text)) askCodex(text, [], c, asked)
@@ -334,6 +360,8 @@ const VIA = {
     writeAll: (text, run, valueOf, asked) => askCodex(text, run.map(c => ({ skill: c.skill, enabled: valueOf(c) })), run[0], asked),
   },
 }
+/** What a text is after one change that needs no answer from Codex. */
+export const changedText = (text, c) => VIA[c.via].write(text, c, VIA[c.via].becomes(c))
 /** Changes to one file in the runs that are written in one go. Codex is started for every write, so skills that follow each other share one. */
 function runsOf(changes) {
   const runs = []
@@ -517,7 +545,7 @@ function unitsOf(changes) {
 }
 
 // ---- applying ----
-const inToml = unit => unit.changes.some(c => c.via !== 'json')
+const inToml = unit => unit.changes.some(c => VIA[c.via].toml)
 const mustReadToml = (file, text) => { if (!isToml(text ?? '')) refuse(file, UNREADABLE_TOML) }
 /** What every unit will be, computed and checked. Nothing is written. */
 function prepare(unit, asked, root) {
@@ -599,7 +627,7 @@ function save(units, { label, homeDir, root }) {
     const changes = units.flatMap(u => {
       const created = missingFolders(u.path ?? u.at.real), lands = landingOf(u.path ?? u.file, !u.path)
       // file: for whoever only wants to know what a change is about. skill: whether an undo has to give back a skill that can be read.
-      if (u.tree) return [{ via: 'tree', file: u.path, from: u.path, to: `data/tree-${n++}`, identity: u.change.identity, skill: canBeRead(path.join(u.path, 'SKILL.md')), created, lands }]
+      if (u.tree) return [{ via: 'tree', agent: u.change.agent, file: u.path, from: u.path, to: `data/tree-${n++}`, identity: u.change.identity, skill: canBeRead(path.join(u.path, 'SKILL.md')), created, lands }]
       if (!u.path) {
         const old = u.at.bytes === null ? null : keep(u.at.bytes, u.at.mode), now = keep(u.to, u.at.mode ?? 0o600)
         return u.changes.map(c => ({ ...c, old, new: now, created, lands }))

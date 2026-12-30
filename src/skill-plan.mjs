@@ -12,17 +12,19 @@ import { backupRootOf, codexRules, entryOf, identityOf, isToml, refusalOf, UNREA
 import { codexCommand, editCodexSkills } from './codex-app.mjs'
 import { tomlBool, tomlGet } from './mcp.mjs'
 import { isBlockedCredentialFile, safeReadPreview } from './redact.mjs'
+import { hasOpenCode, isPattern, openCodeAgainst, openCodeFile, openCodeLayers, openCodePlaces, openCodeState, openCodeTurn } from './opencode-skills.mjs'
+import { readSafely } from './safe-read.mjs'
 import { claudeLayers, claudeState, claudeStateIf, dirsBetween, hasRelativeSkillRule, isOwnRoot, readOverrides, skillPlaces, usersOf, within } from './skill-state.mjs'
 
 /**
- * @typedef {{ action: 'on'|'off'|'delete', scope: 'user'|'repo', who: 'both'|'claude-code'|'codex', folder: string, real?: string }} Request   folder: the name on disk, letter by letter. real: where the skill that was chosen really is, when others can have its name
- * @typedef {{ action: 'on'|'off', scope: 'user'|'repo', who: 'both'|'claude-code'|'codex', items: { name: string, real: string }[] }} BulkRequest   name: how it is called on the screen
+ * @typedef {{ action: 'on'|'off'|'delete', scope: 'user'|'repo', who: 'all'|'claude-code'|'codex'|'opencode', folder: string, real?: string }} Request   folder: the name on disk, letter by letter. real: where the skill that was chosen really is, when others can have its name
+ * @typedef {{ action: 'on'|'off', scope: 'user'|'repo', who: 'all'|'claude-code'|'codex'|'opencode', items: { name: string, real: string }[] }} BulkRequest   name: how it is called on the screen
  * @typedef {{ name: string, real: string, state: 'change'|'already'|'skipped', why: string|null, agents: string[] }} BulkItem   agents: where it changes. why: null when it is skipped because it is in none of these tools
  * @typedef {{ ok: true, label: string, changes: object[], notes: { kind: string }[], seen: any, codex: object|null }} Plan   changes: for applyChanges. codex: pass it on as `known`
  * @typedef {{ ok: false, why: string, file: string|null, elsewhere?: boolean, turnOff?: boolean, breaks?: string[] }} Refused   elsewhere: the skill is there, but in the other scope. turnOff: turning it off is the way. breaks: places that need what was to be deleted
  */
 
-const NAMES = { 'claude-code': 'Claude Code', codex: 'Codex' }
+const NAMES = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'opencode' }
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
 const isFile = p => { try { return fs.statSync(p).isFile() } catch { return false } } // a named pipe would never answer a read
 const isSame = (a, b) => { try { const x = fs.statSync(a, { bigint: true }), y = fs.statSync(b, { bigint: true }); return x.dev === y.dev && x.ino === y.ino } catch { return false } } // also when a link spells the name differently
@@ -38,17 +40,20 @@ function contextOf({ action, scope, folder, who, real }, { home = os.homedir(), 
   const refuse = (file, why, more) => { throw new Refusal(file, `${show(file)} ${why}`, more) }, refuseFile = (file, why) => { throw new FileRefusal(file, `${show(file)} ${why}`) }
   const memo = new Map(), once = (key, make) => { if (!memo.has(key)) memo.set(key, make()); return memo.get(key) } // what is the same for every skill of one plan
   // Where the chosen skill is, for these tools if they have it: a place in the other scope when it has none in this one, and then a skill of the same name here is not the one that was meant.
-  const own = real ? places.filter(p => p.real === realOf(real)) : [], theirs = own.filter(p => who === 'both' || p.agent === who), chosen = theirs.length ? theirs : own
+  // Those of OpenCode are kept apart, because a deletion is not about them. In a project they only count when they are asked for: what is on there is not changed.
+  const openPlaces = action !== 'delete' && ['all', 'opencode'].includes(who) && hasOpenCode(home) ? openCodePlaces(where) : [], pool = scope === 'repo' && who === 'all' ? places : [...places, ...openPlaces]
+  const own = real ? pool.filter(p => p.real === realOf(real)) : [], theirs = own.filter(p => who === 'all' || p.agent === who), chosen = theirs.length ? theirs : own
   const astray = chosen.some(p => p.scope === scope) ? null : chosen[0] ?? null
-  return named({ action, scope, known, astray, picked: real ? realOf(real) : null, home, cwd: at, project, where, places, show, refuse, refuseFile, once }, folder)
+  return named({ action, scope, known, astray, picked: real ? realOf(real) : null, home, cwd: at, project, where, places, openPlaces, show, refuse, refuseFile, once }, folder)
 }
 /** The same for the skills with this folder name. */
-const named = (c, folder) => ({ ...c, folder, of: agent => c.places.filter(p => p.agent === agent && p.scope === c.scope && p.folder === folder) })
+const named = (c, folder) => ({ ...c, folder, of: agent => (agent === 'opencode' ? c.openPlaces : c.places).filter(p => p.agent === agent && p.scope === c.scope && p.folder === folder) })
 
 /** The undo copy of a file holds every private value that is in it. */
-function privateNote(c, file) {
+function privateNote(c, file, { always = false } = {}) { // always: it is a file that can have keys in it, so that is said even when none was found
   const seen = c.once(`private ${file}`, () => isThere(file) && safeReadPreview(file, { maxLines: Infinity }))
-  return seen && (!seen.ok || seen.blocked || seen.truncated || seen.redactedCount) ? [{ kind: 'private', file: c.show(file) }] : []
+  const found = seen && (!seen.ok || seen.blocked || seen.truncated || seen.redactedCount)
+  return found ? [{ kind: 'private', file: c.show(file) }] : seen && always ? [{ kind: 'private', file: c.show(file), maybe: true }] : []
 }
 
 /** The shared settings of this project that `file` really is, or null. A link is followed when it is written, and what others share must not change through it. */
@@ -84,7 +89,7 @@ function planClaude(c) {
   const after = action === 'off' ? ['off'] : before === undefined ? ['on'] : scope === 'user' ? [undefined] : [undefined, 'on']
   const works = after.findIndex(value => isOff(claudeStateIf(layers, layer, folder, value)) === (action === 'off'))
   if (works < 0) stronger(claudeStateIf(layers, layer, folder, after.at(-1)))
-  const change = { via: 'json', file, path: ['skillOverrides', folder], before, after: after[works] }, why = refusalOf(change)
+  const change = { via: 'json', agent: 'claude-code', file, path: ['skillOverrides', folder], before, after: after[works] }, why = refusalOf(change)
   if (why) throw new FileRefusal(file, why)
   return { changes: [change], notes: [...claudeNotes(c, change), ...privateNote(c, file)] }
 }
@@ -161,7 +166,7 @@ function planCodex(c) {
   if (!said.ok) refuse(file, `could not be changed by Codex: ${said.why}${/^another rule/.test(said.why) ? BY_NAME : ''}`)
   return { changes: codexChanges(c, file, skills), notes: codexNotes(c, file, skills, said.comments), said }
 }
-const codexChanges = (c, file, skills) => skills.map(skill => ({ via: 'codex-skill', file, skill, before: c.action !== 'on', after: c.action === 'on', cwd: c.cwd }))
+const codexChanges = (c, file, skills) => skills.map(skill => ({ via: 'codex-skill', agent: 'codex', file, skill, before: c.action !== 'on', after: c.action === 'on', cwd: c.cwd }))
 function codexNotes(c, file, skills, comments) {
   const { scope } = c, notes = [], root = realOf(c.project.root) + path.sep, outside = skills.filter(p => !p.startsWith(root))
   if (scope === 'repo') notes.push({ kind: 'user-file', file: c.show(file) })
@@ -172,6 +177,62 @@ function codexNotes(c, file, skills, comments) {
   if (profiles.length) notes.push({ kind: 'profile', files: profiles.map(c.show) })
   notes.push(...privateNote(c, file))
   return notes
+}
+
+// ---- OpenCode: a permission for the folder name, always in the settings for all projects ----
+/** The settings of OpenCode, once it is sure what they say and that they can be changed: { layers, file, text }. */
+const openCodeToChange = c => c.once('opencode', () => {
+  const { show, refuseFile } = c, layers = openCodeLayers(c.where), bad = layers.find(l => l.status === 'unknown'), file = openCodeFile(c.home)
+  if (bad) throw new FileRefusal(bad.file, `It is not known what opencode does here${bad.file ? `. ${show(bad.file)}` : ''}: ${bad.why}`)
+  const shared = layers.find(l => l.scope === 'repo' && l.file !== file && isSame(l.file, file))
+  if (shared) refuseFile(file, `is the same file as ${show(shared.file)}, which everyone in this project shares. Please make it a file of its own first`)
+  const why = refusalOf({ via: 'path', path: realOf(file), after: { kind: 'absent' } })
+  if (why) throw new FileRefusal(file, why)
+  let bytes = null
+  if (isThere(file)) try { bytes = readSafely(file) ?? refuseFile(file, 'cannot be read') } catch (err) { if (err instanceof Refusal) throw err; refuseFile(file, err.code === 'ENOENT' ? 'is a link to a file that is not there' : 'cannot be read') }
+  return { layers, file, text: bytes ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) : '' }
+})
+function planOpenCode(c) {
+  const { action, folder, refuse, show } = c, config = openCodeToChange(c), { layers, file } = config
+  if (isPattern(folder)) refuse(file, 'cannot hold this folder name: opencode would take it for more than one skill')
+  const isWanted = some => openCodeState(some, folder).value === action
+  if (isWanted(layers) && isWanted(layers.filter(l => l.scope === 'user'))) return null
+  const { change, layers: then, against } = openCodeTurn(config, folder, action)
+  if (!change) {
+    const by = against.by ?? file, own = by === file, v1 = against.v1 ? ' in version 1 of opencode' : ''
+    refuse(by, `${own ? 'has another rule that is stronger' : 'is stronger'}${v1}, and has this skill ${against.value}. This change would have no effect ${v1 ? 'there' : 'here'}`)
+  }
+  const wrong = refusalOf(change)
+  if (wrong) throw new FileRefusal(file, wrong)
+  return { changes: [change], notes: [...openCodeNotes(c, change, openCodeState(then, folder).agents), ...privateNote(c, file, { always: true })] }
+}
+function openCodeNotes(c, change, agents) {
+  const { folder, show, openPlaces, picked } = c, notes = [], mine = c.of('opencode'), real = mine.some(p => p.real === picked) ? picked : mine[0].real, twins = openPlaces.filter(p => p.folder === folder && p.real !== real)
+  if (change.before === 'ask' && change.path.at(-1) === folder) notes.push({ kind: 'opencode-value-lost', value: change.before })
+  if (twins.length) notes.push({ kind: 'opencode-same-name', paths: twins.map(p => show(p.entry)) })
+  const others = unique(openPlaces.filter(p => p.folder !== folder && p.scope === c.scope && mine.some(m => m.real === p.real)).map(p => p.folder))
+  if (others.length) notes.push({ kind: 'opencode-other-name', names: others })
+  if (agents.length) notes.push({ kind: 'opencode-agent', names: agents })
+  const called = unique(mine.map(nameOf).filter(name => name && name !== folder))
+  if (change.via === 'json' && called.length) notes.push({ kind: 'opencode-v1-name', names: called })
+  return notes
+}
+/** The name that a SKILL.md gives itself, or undefined. */
+const nameOf = p => /^name:\s*["']?(.*?)["']?\s*$/m.exec(headOf(p))?.[1]
+const SHARED_BY_ALL = 'In a project, opencode reads this from opencode.json, which everyone in the project shares. So this app does not change it here'
+/** Is this about a skill that OpenCode has in the project, and nothing else? */
+function isOnlyShared({ action, scope, astray, places, openPlaces, picked }, who, found) {
+  if (action === 'delete') return false
+  if (who === 'opencode') return scope === 'repo' ? astray?.scope !== 'user' : astray?.scope === 'repo'
+  if (who !== 'all') return false
+  const inProject = openPlaces.some(p => p.scope === 'repo' && p.real === picked) && !places.some(p => p.real === picked)
+  return inProject && (scope === 'repo' || !!astray)
+}
+/** What becomes of a skill in OpenCode when the others change in a project: nothing, and that is said when it is not as wanted there. */
+function openCodeLeft(c) {
+  if (c.scope !== 'repo' || !c.of('opencode').length) return []
+  const { value } = openCodeState(c.once('opencode layers', () => openCodeLayers(c.where)), c.folder)
+  return value === c.action ? [] : [{ kind: 'opencode-project', state: value }]
 }
 
 // ---- deleting: the folder or the link goes into the undo copy, and with it the settings that were only about it ----
@@ -197,7 +258,7 @@ function rulesFor(c) {
 }
 /** Would a rule that stays turn the skill off again, if it came back? Without asking Codex. */
 function staysOff(c, rest, mds) {
-  const rules = codexRules(rest).map(b => b.split('\n')).filter(l => tomlBool(l, 'enabled') === false), names = c.of('codex').filter(p => mds.includes(mdOf(p))).flatMap(p => [path.basename(path.dirname(mdOf(p))), /^name:\s*["']?(.*?)["']?\s*$/m.exec(headOf(p))?.[1]])
+  const rules = codexRules(rest).map(b => b.split('\n')).filter(l => tomlBool(l, 'enabled') === false), names = c.of('codex').filter(p => mds.includes(mdOf(p))).flatMap(p => [path.basename(path.dirname(mdOf(p))), nameOf(p)])
   const inline = /^\s*(skills\s*\.\s*)?config\s*=/m.test(rest) && mds.some(md => rest.includes(JSON.stringify(md)) || rest.includes(`'${md}'`))
   return inline || rules.some(l => { const p = tomlGet(l, 'path'), name = tomlGet(l, 'name'); return typeof p === 'string' && p.startsWith('~') ? mds.includes(realOf(path.join(c.home, p.slice(1)))) : name !== null && names.includes(name) })
 }
@@ -209,7 +270,7 @@ function headOf(p) {
 }
 
 function deleteRules(c) {
-  const { refuse, show } = c, { file, text, mds, rest, blocks, shared } = rulesFor(c), changes = blocks.map(block => ({ via: 'codex-rule', file, block })), notes = []
+  const { refuse, show } = c, { file, text, mds, rest, blocks, shared } = rulesFor(c), changes = blocks.map(block => ({ via: 'codex-rule', agent: 'codex', file, block })), notes = []
   let said = null
   if (blocks.length) {
     if (!codexCommand()) refuse(file, 'has a rule for this skill. Only Codex can tell whether it can go, and the codex command was not found')
@@ -237,7 +298,7 @@ function deleteOverride(c, twins) {
   if (folder === '__proto__' || !Object.hasOwn(overrides, folder)) return { changes: [], notes: twins.length ? [] : others }
   if (twins.length) return { changes: [], notes: overrides[folder] === 'off' ? [{ kind: 'setting-kept', file: show(file) }] : [] }
   if (shared) return { changes: [], notes: overrides[folder] === 'off' ? [{ kind: 'setting-stays', file: show(shared) }] : [] }
-  const change = { via: 'json', file, path: ['skillOverrides', folder], before: overrides[folder], after: undefined }, wrong = refusalOf(change)
+  const change = { via: 'json', agent: 'claude-code', file, path: ['skillOverrides', folder], before: overrides[folder], after: undefined }, wrong = refusalOf(change)
   if (wrong) throw new Refusal(file, wrong)
   return { changes: [change], notes: [...others, ...privateNote(c, file)] }
 }
@@ -252,8 +313,8 @@ function planDelete(c, agents) {
   // What is reached through a link above it is not a copy of ours: moving it would take it away from wherever that leads.
   const away = targets.find(t => !isOwnRoot(path.dirname(t.entry), c.where))
   if (away) refuse(away.entry, `is really ${show(away.at)}, because a folder above it is a link that leads out of the skill folders. Deleting it would take away the original. You can turn it off instead`, { turnOff: true })
-  const changes = targets.map(({ entry }) => {
-    try { return { via: 'tree', from: entry, identity: identityOf(entry) } } catch (err) { if (!err.code) throw err; return refuse(entry, 'cannot be read completely, so it cannot be moved safely') }
+  const changes = targets.map(({ agent, entry }) => {
+    try { return { via: 'tree', agent, from: entry, identity: identityOf(entry) } } catch (err) { if (!err.code) throw err; return refuse(entry, 'cannot be read completely, so it cannot be moved safely') }
   })
   // What must not be hurt by it
   const folders = targets.filter((_, i) => changes[i].identity.kind === 'dir')
@@ -281,6 +342,9 @@ function planDelete(c, agents) {
   }
   const rules = agents.includes('codex') ? deleteRules(c) : { changes: [], notes: [], said: null }
   changes.push(...rules.changes); notes.push(...rules.notes)
+  // OpenCode goes by the name too, and what it has set for it is not looked after here.
+  const open = hasOpenCode(c.home) && openCodeState(openCodeLayers(c.where), folder)
+  if (open && open.value === 'off') notes.push({ kind: 'opencode-stays', file: show(open.by) })
   const broken = users.filter(p => p.scope === 'other')
   if (broken.length) notes.push({ kind: 'breaks', places: broken.map(p => ({ agent: p.agent, path: show(p.entry) })) })
   if (scope === 'repo' && project.inRepo && hasWorktrees(project)) notes.push({ kind: 'one-worktree' })
@@ -294,7 +358,7 @@ function planDelete(c, agents) {
 const hasCodex = home => !!codexCommand() || isThere(path.join(codexHome(home), 'config.toml'))
 /** Does this plan need an answer from Codex? Then it takes a while, and planLater() is the one to call from a screen. */
 export function asksCodex(request, where = {}) {
-  if (request.who === 'claude-code' || !codexCommand()) return false
+  if (['claude-code', 'opencode'].includes(request.who) || !codexCommand()) return false
   const c = contextOf(request, where)
   if (c.astray) return false
   if (request.action !== 'delete') return c.of('codex').length > 0
@@ -314,23 +378,29 @@ export const isQuick = plan => plan.ok && plan.notes.every(n => QUIET.has(n.kind
 function agentsFor(c, who) {
   const { action, scope, project, home, refuse } = c
   if (scope === 'repo' && realOf(project.root) === realOf(home)) refuse(project.root, 'is your home folder, so there is no project here with settings of its own')
-  const asked = who === 'both' ? Object.keys(NAMES) : [who], codexIsHere = hasCodex(home)
-  if (who === 'codex' && !codexIsHere && action !== 'delete') throw new Refusal(null, 'Codex is not set up on this Mac')
-  return asked.filter(agent => agent !== 'codex' || codexIsHere || action === 'delete')
+  const isHere = { 'claude-code': true, codex: action === 'delete' || hasCodex(home), opencode: action !== 'delete' && hasOpenCode(home) }
+  if (who === 'opencode' && action === 'delete') throw new Refusal(null, 'This app does not delete skills for opencode alone')
+  if (who !== 'all' && !isHere[who]) throw new Refusal(null, `${NAMES[who]} is not set up on this Mac`)
+  if (who === 'all') return Object.keys(NAMES).filter(agent => isHere[agent] && !(agent === 'opencode' && scope === 'repo'))
+  return [who]
 }
 
+const PLANS = { 'claude-code': planClaude, codex: planCodex, opencode: planOpenCode }
+const listed = names => names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]
 /** The plan for one skill folder, or why there is none. Only reads. @returns {Plan | Refused} */
 export function planSkill(request, where = {}) {
   const c = contextOf(request, where), { action, scope, folder, refuse } = c
   try {
     const agents = agentsFor(c, request.who), found = agents.filter(agent => c.of(agent).length)
     const inOtherScope = p => refuse(p.entry, scope === 'user' ? 'belongs to this project, not to all projects' : 'is there for all projects, and not a skill of this one', { elsewhere: true })
+    // What is only in the project can be turned on or off in opencode nowhere, and what is there for all projects can be on This Mac.
+    if (isOnlyShared(c, request.who, found)) throw new Refusal(null, SHARED_BY_ALL)
     if (found.length && c.astray) inOtherScope(c.astray)
     if (!found.length) {
-      const near = c.places.filter(p => agents.includes(p.agent)), other = near.find(p => p.folder === folder), spelled = near.find(p => p.scope === scope && p.folder.toLowerCase() === folder.toLowerCase())
+      const near = [...c.places, ...c.openPlaces].filter(p => agents.includes(p.agent)), other = near.find(p => p.folder === folder), spelled = near.find(p => p.scope === scope && p.folder.toLowerCase() === folder.toLowerCase())
       if (other) inOtherScope(other)
       if (spelled) refuse(spelled.entry, `is spelled differently from "${folder}", and the spelling counts`)
-      throw new Refusal(null, `${agents.map(a => NAMES[a]).join(' and ')} ${agents.length > 1 ? 'have' : 'has'} no skill folder with the name "${folder}" here`)
+      throw new Refusal(null, `${listed(agents.map(a => NAMES[a]))} ${agents.length > 1 ? 'have' : 'has'} no skill folder with the name "${folder}" here`)
     }
     const changes = [], notes = copiesNote(c, found)
     let said = null
@@ -339,16 +409,32 @@ export function planSkill(request, where = {}) {
       changes.push(...part.changes); notes.push(...agents.filter(a => !found.includes(a)).map(agent => ({ kind: 'not-there', agent })), ...part.notes); said = part.said
     } else for (const agent of agents) {
       if (!found.includes(agent)) { notes.push({ kind: 'not-there', agent }); continue }
-      const part = agent === 'codex' ? planCodex(c) : planClaude(c)
+      const part = PLANS[agent](c)
       if (!part) { notes.push({ kind: 'already', agent, action }); continue }
       changes.push(...part.changes); notes.push(...part.notes); said = part.said ?? said
     }
-    if (!changes.length) throw new Refusal(null, `This skill is ${action} already`)
+    const left = request.who === 'all' && action !== 'delete' ? openCodeLeft(c) : []
+    if (!changes.length) throw new Refusal(null, `This skill is ${action} already${left.length ? `, apart from opencode. ${SHARED_BY_ALL}` : ''}`)
+    notes.push(...left)
     return { ok: true, label: `skill-${action}`, changes, notes, seen: JSON.parse(JSON.stringify([changes, notes])), codex: said }
   } catch (err) { if (err instanceof Refusal) return err.answer; throw err }
 }
 
 // ---- many skills in one plan ----
+/** The changes for many skills, each to what the one before it leaves. The first one can turn a word for all skills into a list, which then has the others in it too. */
+function openCodeChanges(c, ids) {
+  if (!ids.length) return []
+  const changes = [], { action } = c
+  let now = openCodeToChange(c)
+  for (const id of ids) {
+    const { change, text, layers } = openCodeTurn(now, id, action), first = changes[0]
+    if (first && typeof first.after === 'object' && change.via === 'json') first.after = { ...first.after, [id]: change.after }
+    else changes.push(change)
+    now = { ...now, text, layers }
+  }
+  if (ids.some(id => openCodeAgainst(now.layers, id, action))) c.refuseFile(now.file, 'cannot be changed for all of these skills at once')
+  return changes
+}
 /** One note of each kind for each file, with what all of them name. */
 function mergeNotes(notes) {
   const out = new Map()
@@ -368,11 +454,12 @@ export function planSkills(request, where = {}) {
   try {
     const agents = agentsFor(c, request.who), reals = new Map(request.items.map(({ name, real }) => [realOf(real), name]))
     const items = [...reals].map(([real, name]) => {
-      const all = c.places.filter(p => p.real === real && agents.includes(p.agent)), mine = all.filter(p => p.scope === scope), of = agent => mine.filter(p => p.agent === agent)
-      const names = unique(of('claude-code').map(p => p.folder)), mds = unique(of('codex').map(mdOf))
-      return { name, real, names, mds, away: !mine.length && all.length > 0, why: null, parts: [] }
+      const all = [...c.places, ...c.openPlaces].filter(p => p.real === real && agents.includes(p.agent)), mine = all.filter(p => p.scope === scope), of = agent => mine.filter(p => p.agent === agent)
+      const names = unique(of('claude-code').map(p => p.folder)), mds = unique(of('codex').map(mdOf)), ids = unique(of('opencode').map(p => p.folder))
+      return { name, real, names, mds, ids, away: !mine.length && all.length > 0, why: null, parts: [] }
     })
-    const isHere = it => it.names.length + it.mds.length > 0, elsewhere = scope === 'user' ? 'this project, not to all projects' : 'all projects, not only to this one'
+    if (request.who === 'opencode' && scope === 'repo') throw new Refusal(null, SHARED_BY_ALL)
+    const isHere = it => it.names.length + it.mds.length + it.ids.length > 0, elsewhere = scope === 'user' ? 'this project, not to all projects' : 'all projects, not only to this one'
     if (!items.some(isHere) && items.some(it => it.away)) throw new Refusal(null, `These skills belong to ${elsewhere}`, { elsewhere: true })
     for (const it of items) if (it.away) it.why = `It belongs to ${elsewhere}`
 
@@ -380,6 +467,10 @@ export function planSkills(request, where = {}) {
       for (const folder of it.names) {
         const part = planClaude(named(c, folder))
         if (part) it.parts.push({ agent: 'claude-code', folder, ...part })
+      }
+      for (const id of it.ids) {
+        const part = planOpenCode(named({ ...c, picked: it.real }, id))
+        if (part) it.parts.push({ agent: 'opencode', id, ...part })
       }
     } catch (err) { if (!(err instanceof Refusal) || err instanceof FileRefusal) throw err; it.why = err.message }
 
@@ -398,7 +489,7 @@ export function planSkills(request, where = {}) {
       }
     }
     // One setting can be about several skills. When one of them stays as it is, so do the others.
-    const holds = it => [...it.names.map(n => `name ${n}`), ...it.mds]
+    const holds = it => [...it.names.map(n => `name ${n}`), ...it.mds, ...it.ids.map(id => `opencode ${id}`)]
     for (let stuck = items.filter(it => it.why); stuck.length;) {
       const held = new Set(stuck.flatMap(holds))
       stuck = items.filter(it => !it.why && holds(it).some(h => held.has(h)))
@@ -410,15 +501,18 @@ export function planSkills(request, where = {}) {
       return { name: it.name, real: it.real, state, why: it.why, agents: state === 'change' ? agents.filter(a => it.parts.some(p => p.agent === a)) : [] }
     })
     if (!turned.length) throw new Refusal(null, told.every(it => it.state === 'already') ? `These skills are ${action} already` : `None of these skills can be turned ${action} here`, { items: told })
-    const parts = turned.flatMap(it => it.parts.map(p => ({ ...p, name: it.name }))), claude = [...new Map(parts.filter(p => p.folder !== undefined).map(p => [p.folder, p])).values()], mds = unique(parts.flatMap(p => p.md ?? []))
+    const parts = turned.flatMap(it => it.parts.map(p => ({ ...p, name: it.name }))), claude = [...new Map(parts.filter(p => p.folder !== undefined).map(p => [p.folder, p])).values()], mds = unique(parts.flatMap(p => p.md ?? [])), open = [...new Map(parts.filter(p => p.id !== undefined).map(p => [p.id, p])).values()]
     // Names that are in use for something else too. All names of a skill change here, so its own are none of them.
-    const own = p => p.scope === scope && turned.some(it => it.real === p.real), twins = c.places.filter(p => p.agent === 'claude-code' && !own(p) && claude.some(x => x.folder === p.folder))
+    const own = p => p.scope === scope && turned.some(it => it.real === p.real), twins = c.places.filter(p => p.agent === 'claude-code' && !own(p) && claude.some(x => x.folder === p.folder)), openTwins = c.openPlaces.filter(p => !own(p) && open.some(x => x.id === p.folder))
     const notes = mergeNotes([
       ...claude.flatMap(p => p.notes.filter(n => !['same-name', 'other-name'].includes(n.kind)).map(n => n.kind === 'value-lost' ? { kind: n.kind, values: [`${p.name} ("${n.value}")`] } : n)),
       ...(twins.length ? [{ kind: 'same-name', paths: twins.map(p => show(p.entry)) }] : []),
       ...(mds.length ? codexNotes(c, config, mds, said.comments) : []),
+      ...open.flatMap(p => p.notes.filter(n => !['opencode-same-name', 'opencode-other-name'].includes(n.kind)).map(n => n.kind === 'opencode-value-lost' ? { kind: n.kind, values: [p.name] } : n)),
+      ...(openTwins.length ? [{ kind: 'opencode-same-name', paths: openTwins.map(p => show(p.entry)) }] : []),
+      ...(request.who === 'all' ? unique(c.openPlaces.filter(own).map(p => p.folder)).flatMap(folder => openCodeLeft(named(c, folder))) : []),
     ])
-    const changes = [...claude.flatMap(p => p.changes), ...(mds.length ? codexChanges(c, config, mds) : [])]
+    const changes = [...claude.flatMap(p => p.changes), ...(mds.length ? codexChanges(c, config, mds) : []), ...openCodeChanges(c, open.map(p => p.id))]
     return { ok: true, label: `skills-${action}`, changes, notes, items: told, seen: JSON.parse(JSON.stringify([changes, notes, told])), codex: said }
   } catch (err) { if (err instanceof Refusal) return err.answer; throw err }
 }

@@ -208,7 +208,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   /**
    * One row of a list: { id, name, title, facts, mark, note, state, dim, size, tool, find, go, read, fix, view, todo }.
    * mark: 'secret' or 'attention' (note says what for). state: 'on' or 'off', for what can be either. title: its name where there is more room. size: [text, share of the biggest]. tool: what its heading says, for the search. find: more words the search may match.
-   * keep: its facts tell it from the next one, so its name gives way. apart: only what does that, for the search. go: { tab, sub, sel } or read: a file is where Enter leads. fix: what f would fix. toggle: the skill that o would turn on or off, and d delete. globalToo: a skill that is there for all projects as well.
+   * keep: its facts tell it from the next one, so its name gives way. apart: only what does that, for the search. go: { tab, sub, sel } or read: a file is where Enter leads. fix: what f would fix. toggle: the skill that o would turn on or off. gone: the one that d would delete. globalToo: a skill that is there for all projects as well.
    * view() gives the blocks beside it, todo() what can only be done by hand.
    * group: what it belongs to, see gather() in tui-groups.mjs. fold: only on the row that stands for a group, the group itself. bulk: { id, name, paths } of a group that o would turn on or off as one.
    */
@@ -251,11 +251,15 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     }
     return out.map(text => ({ text, quiet: true }))
   }
-  const WHO = ['both', 'claude-code', 'codex'] // whom o is about: the tools whose rules for on and off are known
+  const DELETES = ['claude-code', 'codex'] // whose skills d deletes. OpenCode reads them too, and has hardly any of its own
+  /** Whom o or, when it is about gone, d can be about: 'all', and each tool whose rules for on and off are known. */
+  const whoList = (gone = false) => ['all', ...DELETES, ...(!gone && tools().includes('opencode') ? ['opencode'] : [])]
   const homeIsProject = attempt(() => fs.realpathSync(state.project.root) === fs.realpathSync(os.homedir())) // then there is no project apart from the user's own settings
-  const toolsOf = who => who === 'both' ? WHO.slice(1) : [who]
-  const placesOf = (k, who) => k.places.all.filter(p => p.scope === (here() ? 'repo' : 'user') && toolsOf(who).includes(p.agent))
-  const togglable = (k, tab) => (tab === 'all' || WHO.includes(tab)) && !(here() && homeIsProject) && k.places.all.some(p => toolsOf(tab === 'all' ? 'both' : tab).includes(p.agent))
+  /** The tools that a request changes. In a project OpenCode is only asked for by itself, to say why it is not: what it has set there is shared. */
+  const toolsOf = (who, gone = false) => who === 'all' ? whoList(gone || here()).slice(1) : [who]
+  const placesOf = (k, who, gone) => k.places.all.filter(p => p.scope === (here() ? 'repo' : 'user') && toolsOf(who, gone).includes(p.agent))
+  const isFor = (k, tab, who) => who.includes(tab) && !(here() && homeIsProject) && k.places.all.some(p => (tab === 'all' ? who : [tab]).includes(p.agent))
+  const togglable = (k, tab) => isFor(k, tab, whoList()), deletable = (k, tab) => isFor(k, tab, whoList(true))
   const skillBadges = k => tools().flatMap(t => isOn(k, t) ? [{ tool: t }] : isOff(k, t) ? [{ tool: t, off: true }] : [])
   /** Does this tool have a skill of this name for all projects too: the same folder, or a copy of it? */
   const isGlobalToo = (k, tab) => cached(`global skills ${tab}`, () => new Set(state.skills.filter(s => s.scope !== 'repo' && s.linked[tab]).map(s => s.name))).has(k.name)
@@ -265,7 +269,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const copies = copiesTag(k)
     const V = T.VALUE, F = T.FACT, id = 'skill:' + k.path, size = measuredItem('skill', k.path), own = here() ? false : k.scope === 'repo'
     const from = V.origin[k.source.kind]?.(k.source.ref), at = tab === 'all' ? tools() : [tab], state = at.some(t => isOn(k, t)) ? 'on' : at.some(t => isOff(k, t)) ? 'off' : null, unsure = !state && at.some(t => isUnsure(k, t))
-    return row(id, k.name, join(facts, copies), { copies, state, dim: state !== 'on', read: `file:${k.skillFile}`, find: k.description, toggle: togglable(k, tab) ? k.path : undefined, globalToo: isGlobalToo(k, tab), ...more, view: () => [
+    return row(id, k.name, join(facts, copies), { copies, state, dim: state !== 'on', read: `file:${k.skillFile}`, find: k.description, toggle: togglable(k, tab) ? k.path : undefined, gone: deletable(k, tab) ? k.path : undefined, globalToo: isGlobalToo(k, tab), ...more, view: () => [
       ...ownBadges(tab, skillBadges(k)),
       ...(k.description ? [{ text: k.description, most: 4, description: true }] : []),
       { facts: [[F.status, state ? T.TAG[state] : unsure ? T.SETTING.unchecked : tab === 'all' ? T.TAG.notInAny : T.LABEL.notIn(agentName(tab))], [F.starts, k.mode !== 'user' ? V.auto : k.loaded.codex && isOn(k, 'codex') ? V.manualInCodex : V.manual], ...T.skillUse({ uses: k.uses, lastUsedAt: k.lastUsedAt, last30: recentUses(k), inClaude: inClaude(k) }, widths().detail - PAD * 2 - VALUE),
@@ -314,7 +318,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const strong = strongest(rows)
     return row(g.id, pathEnd(g.label, widths().items - 7 - sw(facts) - 2), facts, { title: clean(g.label), mark: strong, dim: !on, fold: g, bulk: !not && rows.some(r => r.toggle) ? { id: g.id, name: clean(g.label), paths: rows.map(r => r.id.slice('skill:'.length)) } : undefined, view: () => [
       ...badges(agents.filter(a => a.on).map(a => ({ tool: a.tool }))),
-      { facts: [[F.groupedBy, G.by[g.sort](g.label)], [F.items, G.count(total, kind)], ...(not ? [] : [[F.status, status(on, off, other)]]), ...(agents.length > 1 ? agents.filter(a => WHO.includes(a.tool) && a.on + a.off).map(a => [agentName(a.tool), status(a.on, a.off, 0)]) : []),
+      { facts: [[F.groupedBy, G.by[g.sort](g.label)], [F.items, G.count(total, kind)], ...(not ? [] : [[F.status, status(on, off, other)]]), ...(agents.length > 1 ? agents.filter(a => whoList().includes(a.tool) && a.on + a.off).map(a => [agentName(a.tool), status(a.on, a.off, 0)]) : []),
         ...(event.length ? [[F.event, [...new Set(event)].map(e => G.times(e, count(event, x => x === e))).join(', ')]] : []),
         ...(kind === 'skill' ? [[F.memory, bytes ? T.diskSize(bytes) : state.memory ? G.noMemory : state.loading.memory ? T.VALUE.checking : T.MEMORY.notMeasured]] : [])] },
       { facts: [...scopeFact(own || here()), ...spots.slice(0, 3).map((p, i) => [i ? '' : F.where, p]), ...(spots.length > 3 ? [['', T.LABEL.more(spots.length - 3)]] : [])] },
@@ -777,17 +781,17 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   // ── o: a skill or a group on or off, d: delete a skill ── { toggle: { path, name, who, gone: true for d } or { bulk, name, who }, request, plan: what skill-plan.mjs says, null while it is made }
   const where = () => ({ home: os.homedir(), cwd: state.cwd })
   let stopPlanning = () => {}
-  const whoNow = () => tab === 'all' ? 'both' : tab
+  const whoNow = () => tab
   /** What o would ask for: on when it is off in all of these tools, else off. */
   function toggleOf(path, who = whoNow(), gone = false) {
-    const k = scoped().skills.find(k => k.path === path), places = placesOf(k, who), agents = [...new Set(places.map(p => p.agent))]
+    const k = scoped().skills.find(k => k.path === path), places = placesOf(k, who, gone), agents = [...new Set(places.map(p => p.agent))]
     const names = agents.map(a => places.filter(p => p.agent === a).map(p => p.folder)), shared = [k.name, ...names.flat()].find(n => names.length && names.every(l => l.includes(n)))
-    return { action: gone ? 'delete' : agents.some(t => isOn(k, t)) || !agents.length && toolsOf(who).some(t => isOn(k, t)) ? 'off' : 'on', scope: here() ? 'repo' : 'user', who, folder: shared ?? names.flat()[0] ?? k.name, real: fromTilde(k.path) }
+    return { action: gone ? 'delete' : agents.some(t => isOn(k, t)) || !agents.length && (who === 'all' ? whoList(gone).slice(1) : [who]).some(t => isOn(k, t)) ? 'off' : 'on', scope: here() ? 'repo' : 'user', who, folder: shared ?? names.flat()[0] ?? k.name, real: fromTilde(k.path) }
   }
   /** The same for a group: always about all of it, whatever is folded. null when o is not for it. */
   function bulkOf({ id, paths }, who = whoNow()) {
     const all = paths.flatMap(p => skillById().get('skill:' + p) ?? [])
-    return bulkRequest(id, { who, scope: here() ? 'repo' : 'user', items: all.map(k => ({ name: k.name, real: fromTilde(k.path), here: placesOf(k, 'both').map(p => p.agent), on: tools().filter(t => isOn(k, t)) })) })
+    return bulkRequest(id, { who, scope: here() ? 'repo' : 'user', items: all.map(k => ({ name: k.name, real: fromTilde(k.path), here: k.places.all.filter(p => p.scope === (here() ? 'repo' : 'user')).map(p => p.agent), on: tools().filter(t => isOn(k, t)) })) })
   }
   const requestOf = r => r.bulk ? bulkOf(r.bulk) : r.toggle ? toggleOf(r.toggle) : null
   function previewToggle(toggle, note = '') {
@@ -839,9 +843,10 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       return
     }
     reload(last.from.id)
-    if (toggle.gone) return finish(true, `${last.title} (${T.TOGGLE.who[request.who]})`, [T.TOGGLE.deletedChats, T.RESULT.undoHint, T.TOGGLE.copyKept(last.path), now.notes.some(n => n.kind === 'private') && T.RESULT.privateKept], { undo: last, toggle })
-    finish(true, `${last.title} (${T.TOGGLE.who[request.who]})`, [now.changes.some(x => x.via === 'codex-skill') && T.TOGGLE.newChats, T.RESULT.undoHint, now.notes.some(n => n.kind === 'private') && T.RESULT.privateKept], { undo: last, toggle })
+    if (toggle.gone) return finish(true, `${last.title} (${whoText(request)})`, [T.TOGGLE.deletedChats, T.RESULT.undoHint, T.TOGGLE.copyKept(last.path), now.notes.some(n => n.kind === 'private' && !n.maybe) && T.RESULT.privateKept], { undo: last, toggle })
+    finish(true, `${last.title} (${whoText(request)})`, [now.changes.some(x => x.via === 'codex-skill') && T.TOGGLE.newChats, T.RESULT.undoHint, now.notes.some(n => n.kind === 'private' && !n.maybe) && T.RESULT.privateKept], { undo: last, toggle })
   }
+  const whoText = ({ who, action }) => T.TOGGLE.who(toolsOf(who, action === 'delete').map(agentName))
   const copiesIn = c => c.plan?.ok && c.plan.notes.find(n => n.kind === 'copies')?.places || []
   const pairOf = (c, p) => pairKey(tilde(c.request.real), tilde(p.real))
   /** Paths, each with how its copy compares to the selected one. Without copies: as they are. */
@@ -874,7 +879,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   }
   function toggleLines(c, { say, facts, warn, gap }) {
     const P = T.PREVIEW_CHANGE, W = T.TOGGLE, { request, plan } = c
-    const about = [[W.target, [W.who[request.who]]], [T.FACT.scope, [scopeName()]]]
+    const about = [[W.target, [whoText(request)]], [T.FACT.scope, [scopeName()]]]
     if (c.toggle.bulk) return bulkLines(c, { say, facts, warn, gap, about })
     say(W.title(request.action, c.toggle.name), 'body', true)
     if (!plan || c.applying) { facts(about); gap(); say(plan ? W.applying : W.checking); return }
@@ -885,15 +890,15 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       return
     }
     if (request.action === 'delete') {
-      const gone = plan.changes.filter(x => x.via === 'tree').map(x => tilde(x.from)), files = [...new Set(plan.changes.filter(x => x.file).map(x => x.file))], also = [...new Set(gone.flatMap(toolsReading))].filter(t => !WHO.includes(t))
+      const gone = plan.changes.filter(x => x.via === 'tree').map(x => tilde(x.from)), files = [...new Set(plan.changes.filter(x => x.file).map(x => x.file))], also = [...new Set(gone.flatMap(toolsReading))].filter(t => !DELETES.includes(t))
       facts([...about, [W.moves, withCopies(c, gone)], ...files.map(f => [P.file, [tilde(f), ...new Set(plan.changes.filter(x => x.file === f).map(x => x.via === 'json' ? W.value(x.path.join('.'), x.before, x.after) : W.noRule))]]), ...(also.length ? [[W.also, [also.map(agentName).join(', ')]]] : []), [P.savedTo, ['~/.mamemop-backups']]])
-      return warn(plan.notes.filter(n => n.kind !== 'copies').flatMap(n => n.kind === 'private' ? [P.privateFile(n.file)] : W.note[n.kind] ? [W.note[n.kind](n)] : []))
+      return warn(plan.notes.filter(n => n.kind !== 'copies').flatMap(n => n.kind === 'private' ? [P.privateFile(n.file, n.maybe)] : W.note[n.kind] ? [W.note[n.kind](n)] : []))
     }
-    const mine = agent => plan.changes.filter(x => (x.via === 'json') === (agent === 'claude-code'))
-    facts([...about, ...WHO.slice(1).filter(a => mine(a).length).map(a => [agentName(a), [tilde(mine(a)[0].file), ...mine(a).map(x => x.via === 'json' ? W.value(x.path.join('.'), x.before, x.after) : W.rule(tilde(x.skill), x.after))]]), ...(copiesIn(c).length ? [[W.copies, withCopies(c, copiesIn(c).map(p => p.path))]] : []), [P.savedTo, ['~/.mamemop-backups']]])
+    const mine = agent => plan.changes.filter(x => x.agent === agent), said = x => x.via === 'json' ? W.value(x.path.join('.'), x.before, x.after) : x.via === 'opencode-rule' ? W.openCodeRule(x.rule, x.after > x.before) : W.rule(tilde(x.skill), x.after)
+    facts([...about, ...whoList().slice(1).filter(a => mine(a).length).map(a => [agentName(a), [tilde(mine(a)[0].file), ...mine(a).map(said)]]), ...(copiesIn(c).length ? [[W.copies, withCopies(c, copiesIn(c).map(p => p.path))]] : []), [P.savedTo, ['~/.mamemop-backups']]])
     const far = plan.notes.find(n => n.kind === 'user-file')
     if (far) { gap(); say(W.userFile(far.file), 'good', true) }
-    warn(plan.notes.flatMap(n => n.kind === 'private' ? [P.privateFile(n.file)] : W.note[n.kind] ? [W.note[n.kind](n)] : []))
+    warn(plan.notes.flatMap(n => n.kind === 'private' ? [P.privateFile(n.file, n.maybe)] : W.note[n.kind] ? [W.note[n.kind](n)] : []))
   }
   /** The same for a group: how many change and where, then everything that does not, and at the end every skill that does. */
   function bulkLines(c, { say, facts, warn, gap, about }) {
@@ -912,11 +917,11 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       gap(); say(plan.elsewhere ? W.pickScope : W.pickTab, 'muted')
       return
     }
-    const fileOf = agent => tilde(plan.changes.find(x => (x.via === 'json') === (agent === 'claude-code')).file)
-    facts([...about, ...WHO.slice(1).map(a => [a, count(turned, i => i.agents.includes(a))]).filter(([, n]) => n).map(([a, n]) => [agentName(a), [B.file(fileOf(a), n)]]), [P.savedTo, [B.copy('~/.mamemop-backups')]]])
-    const far = plan.notes.find(n => n.kind === 'user-file'), others = action === 'off' ? tools().filter(t => turned.some(i => { const k = skillById().get('skill:' + tilde(i.real)); return k && !i.agents.includes(t) && isOn(k, t) })) : []
+    const fileOf = agent => tilde(plan.changes.find(x => x.agent === agent).file)
+    facts([...about, ...whoList().slice(1).map(a => [a, count(turned, i => i.agents.includes(a))]).filter(([, n]) => n).map(([a, n]) => [agentName(a), [B.file(fileOf(a), n)]]), [P.savedTo, [B.copy('~/.mamemop-backups')]]])
+    const far = plan.notes.find(n => n.kind === 'user-file'), others = action === 'off' ? tools().filter(t => turned.some(i => { const k = skillById().get('skill:' + tilde(i.real)); return k && !i.agents.includes(t) && isOn(k, t) }) && !(t === 'opencode' && plan.notes.some(n => n.kind === 'opencode-project'))) : []
     if (far) { gap(); say(W.userFile(far.file), 'good', true) }
-    warn([...left, ...(others.length ? [B.staysOn(others.map(agentName))] : []), ...plan.notes.flatMap(n => n.kind === 'private' ? [P.privateFile(n.file)] : B.note[n.kind] ? [B.note[n.kind](n)] : [])])
+    warn([...left, ...(others.length ? [B.staysOn(others.map(agentName))] : []), ...plan.notes.flatMap(n => n.kind === 'private' ? [P.privateFile(n.file, n.maybe)] : B.note[n.kind] ? [B.note[n.kind](n)] : [])])
     facts([[B.skills, [turned.map(i => i.name).join(', ')]]])
   }
   /** Once, right after the first screen: a mamemop that was stopped in the middle of a change left a record of it. */
@@ -1046,6 +1051,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   const fixable = r => !!(r?.fix && canStart() && fixFor(r.fix))
   const canFix = () => { const r = current(); return (focus === 1 || !kindNow().list) && fixable(r) }
   const canToggle = () => focus === 1 && canStart() && !!(current() && requestOf(current()))
+  const canDelete = () => focus === 1 && canStart() && !!current()?.gone
 
   // ---- rendering ----
   let theme = startTheme(wanted)
@@ -1212,7 +1218,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         ...(find ? [['Esc', 'clear']] : focus ? [['←', drill ? 'back' : 'column']] : k.list ? [['→', 'column']] : k.item.read ? [['Enter', 'read']] : []),
         ...(!focus || v.items.length > 1 ? [['↑↓', 'move']] : []),
         ...(focus && r?.fold ? [['Enter', isOpen(r.fold) ? 'fold' : 'unfold']] : focus && r?.go ? [['Enter', 'open']] : focus && r?.read ? [['Enter', 'read']] : []),
-        ...(canFix() ? [['f', 'fix']] : []), ...(canToggle() ? [['o', requestOf(current()).action === 'on' ? 'turnOn' : 'turnOff'], ...(current().toggle ? [['d', 'delete']] : [])] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
+        ...(canFix() ? [['f', 'fix']] : []), ...(canToggle() ? [['o', requestOf(current()).action === 'on' ? 'turnOn' : 'turnOff']] : []), ...(canDelete() ? [['d', 'delete']] : []), ...(undo.length && canStart() ? [['u', 'undo']] : []),
         ...(tools().length ? [['Tab', 'agent']] : []), ['/', tab === 'all' && (find ? find.all : !focus) ? 'searchAll' : 'search'], ['?', 'keys'], ['q', 'quit'],
       ])
     }
@@ -1595,7 +1601,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     else if (k === '\x1b' || k === '\x7f' || nav === 'left' || c.phase === 'result' && k === '\r' || c.phase === 'help' && k === '?') { stopPlanning(); change = { phase: 'idle' } }
     else if (c.phase === 'help' && k === 't') switchTheme()
     else if (c.phase === 'preview' && yes && c.seen && confirmable()) c.toggle ? confirmToggle() : c.undo ? applyUndo(c.undo, c.expect) : applyFix()
-    else if (c.phase === 'preview' && c.toggle && k === '\t' && !c.applying) previewToggle({ ...c.toggle, who: WHO[(WHO.indexOf(c.toggle.who) + 1) % WHO.length] })
+    else if (c.phase === 'preview' && c.toggle && k === '\t' && !c.applying) { const all = whoList(c.toggle.gone); previewToggle({ ...c.toggle, who: all[(all.indexOf(c.toggle.who) + 1) % all.length] }) }
     else if (c.phase === 'result' && k === 'u' && c.undo && c.seen) startUndo(c.undo, true)
   }
   /** While Codex is asked about what o wants, the list can be looked at. Every other key would be meant for a screen that may be another one by then. */
@@ -1650,7 +1656,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       if (resting) { if (resting === 'timed') rest(); said = saidBefore } // it is still held down
       else if (canToggle()) r.bulk ? startBulk(r.bulk) : toggleAtOnce(r.toggle)
     }
-    else if (k === 'd') { if (canToggle() && current().toggle) previewToggle(skillToggle(current().toggle, true)) }
+    else if (k === 'd') { if (canDelete()) previewToggle(skillToggle(current().gone, true)) }
     else if (k === 'u' && canStart() && undo.length) startUndo(undo.at(-1), !!undo.at(-1).quick)
   }
 

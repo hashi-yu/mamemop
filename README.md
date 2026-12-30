@@ -48,7 +48,7 @@ A little pixel bean sits below the list of kinds and watches your setup with you
 - Shows the real on/off state Claude Code and Codex actually load, and what your OpenCode settings turn off, including which file turned a skill off.
 - Folds skills and hooks that belong together into one row, and points out copies of the same skill that differ.
 - Turns a whole group of skills on or off with `o`, after a preview, and takes it all back with one `u`.
-- Turns a single skill on or off at once with `o`, and back with `u`. When there is something to know first, such as another copy with the same name, it shows a preview instead.
+- Turns a single skill on or off at once with `o`, in Claude Code, Codex, and OpenCode, and back with `u`. When there is something to know first, such as another copy with the same name, it shows a preview instead.
 - Previews every delete before writing, stops if a change would break another setup, and keeps your later edits when you undo.
 - Flags exposed keys, bloated chat memory, and unpushed Git work.
 - Runs on plain Node.js with zero dependencies.

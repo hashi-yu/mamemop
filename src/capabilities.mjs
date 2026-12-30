@@ -6,19 +6,21 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { isBlockedCredentialFile, redactInline } from './redact.mjs'
 import { fileReader, jsonReader, parseTomlSections, tomlGet, tomlKeyNames } from './mcp.mjs'
-import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
+import { claudeConfigDir, codexHome, opencodeConfigDir, piAgentDir } from './config-roots.mjs'
 
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const globalPath = (home, rel) => {
   if (rel === '.claude' || rel.startsWith('.claude/')) return rel === '.claude' ? claudeConfigDir(home) : path.join(claudeConfigDir(home), rel.slice('.claude/'.length))
   if (rel === '.codex' || rel.startsWith('.codex/')) return rel === '.codex' ? codexHome(home) : path.join(codexHome(home), rel.slice('.codex/'.length))
   if (rel === '.pi/agent' || rel.startsWith('.pi/agent/')) return rel === '.pi/agent' ? piAgentDir(home) : path.join(piAgentDir(home), rel.slice('.pi/agent/'.length))
+  if (rel === '.config/opencode' || rel.startsWith('.config/opencode/')) return path.join(opencodeConfigDir(home), rel.slice('.config/opencode'.length))
   return path.join(home, rel)
 }
 const toolFolderPath = (home, tool, folder) => {
   if (tool === 'claude-code' && folder === '.claude') return claudeConfigDir(home)
   if (tool === 'codex' && folder === '.codex') return codexHome(home)
   if (tool === 'pi' && folder === '.pi') return piAgentDir(home)
+  if (tool === 'opencode') return opencodeConfigDir(home)
   return path.join(home, folder)
 }
 

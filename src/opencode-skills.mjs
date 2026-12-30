@@ -1,8 +1,9 @@
-// Where OpenCode looks for skills, and which of them its settings turn off. File reads only: OpenCode is never started, and nothing is written.
+// Where OpenCode looks for skills, which of them its settings turn off, and which change to them would turn one on or off. File reads only: OpenCode is never started, and nothing is written.
 // Kept apart from skillRoots() in skill-state.mjs: what is there decides which copies and links a deletion is about.
 // A settings file can hold keys of providers, so what is in one is never part of a message, and {env:...} and {file:...} are never filled in.
 import fs from 'node:fs'
 import path from 'node:path'
+import { changedText, countRules } from './changes.mjs'
 import { opencodeConfigDir } from './config-roots.mjs'
 import { parseJsonc } from './json-edit.mjs'
 import { readSafely } from './safe-read.mjs'
@@ -42,7 +43,6 @@ export function openCodePlaces(where) {
   })
 }
 
-// ---- files ----
 // ---- rules ----
 /** Does a pattern with * and ? cover all of `text`? In as many steps as they are long at most multiplied, whatever the pattern. */
 export function globMatches(pattern, text) {
@@ -75,12 +75,15 @@ function rulesOf({ permission, permissions, tools }) {
   }
   return rules
 }
-/** What one settings file says: { status: ok, absent or unknown, why, rules, agentRules: { [agent]: rules, or null when they are not clear } }. */
-function readLayer(file) {
-  const nothing = { why: null, rules: [], agentRules: {} }, unknown = why => ({ ...nothing, status: 'unknown', why })
-  let bytes, doc
-  try { bytes = readSafely(file, { maxBytes: MAX_BYTES }) } catch (e) { return missing(e) ? { ...nothing, status: 'absent' } : unknown('it cannot be read') }
-  if (!bytes) return unknown('it cannot be read')
+/**
+ * What one settings file says: { status: ok, absent or unknown, why, rules, agentRules: { [agent]: rules, or null when they are not clear }, permission, isV2 }. permission: only what is about
+ * skills, as it is written, because OpenCode 1 puts files together by their keys. isV2: it has `permissions`, which OpenCode 1 does not take. text: read this instead of the file.
+ */
+function readLayer(file, text) {
+  const nothing = { why: null, rules: [], agentRules: {}, permission: [], isV2: false }, unknown = why => ({ ...nothing, status: 'unknown', why })
+  let bytes = text, doc
+  if (text === undefined) try { bytes = readSafely(file, { maxBytes: MAX_BYTES }) } catch (e) { return missing(e) ? { ...nothing, status: 'absent' } : unknown('it cannot be read') }
+  if (bytes === null) return unknown('it cannot be read')
   try { doc = parseJsonc(bytes) } catch (e) { return unknown(`it ${e.message}`) }
   try {
     const agentRules = Object.create(null), rules = rulesOf(doc)
@@ -88,7 +91,7 @@ function readLayer(file) {
       if (!isObject(agent) || agentRules[name] === null) continue
       try { agentRules[name] = [...(agentRules[name] ?? []), ...rulesOf(agent)] } catch (e) { if (!(e instanceof Unclear)) throw e; agentRules[name] = null }
     }
-    return { status: 'ok', why: null, rules, agentRules }
+    return { status: 'ok', why: null, rules, agentRules, permission: Object.entries(doc.permission ?? {}).filter(([action]) => globMatches(action, 'skill')), isV2: doc.permissions !== undefined }
   } catch (e) { return unknown(e instanceof Unclear ? e.message : 'it cannot be read') }
 }
 
@@ -101,7 +104,7 @@ export function openCodeLayers(where) {
   const files = [{ dir: own, scope: 'user' }, ...dirs, ...dirs.map(({ dir, scope }) => ({ dir: path.join(dir, '.opencode'), scope }))].flatMap(({ dir, scope }) => NAMES.map(name => ({ file: path.join(dir, name), scope })))
   return [
     ...files.map(f => ({ ...f, ...readLayer(f.file) })),
-    ...ENV.filter(name => process.env[name]).map(name => ({ file: null, scope: 'user', status: 'unknown', why: `${name} is set`, rules: [], agentRules: {} })),
+    ...ENV.filter(name => process.env[name]).map(name => ({ file: null, scope: 'user', status: 'unknown', why: `${name} is set`, rules: [], agentRules: {}, permission: [], isV2: false })),
   ]
 }
 
@@ -126,3 +129,60 @@ export function openCodeState(layers, id) {
 }
 /** The same for one skill with all of its places, null when OpenCode does not have it. */
 export const openCodeStateOf = (places, layers) => strongest(places.filter(p => p.agent === 'opencode').map(p => openCodeState(layers, p.folder)))
+
+// ---- turning a skill on or off ----
+/** Is OpenCode on this Mac? It makes the folder for its settings when it is started. */
+export const hasOpenCode = home => { try { return fs.statSync(opencodeConfigDir(home)).isDirectory() } catch { return false } }
+const isThere = p => { try { fs.lstatSync(p); return true } catch { return false } }
+/** The one file that is ever changed: the stronger one of those for all projects that are there, or a new one. */
+export const openCodeFile = home => { const all = NAMES.map(name => path.join(opencodeConfigDir(home), name)); return all.findLast(isThere) ?? all[0] }
+/** A name with one of these would be about other skills too, or about whatever stands in for it. */
+export const isPattern = id => /[*?]/.test(id) || isFilledIn(id) || id === '__proto__'
+
+const spotOf = file => { const dir = path.dirname(file); return realOf(file) ?? path.join(realOf(dir) ?? dir, path.basename(file)) }
+/** The same layers, if `file` had this text. */
+export const openCodeLayersIf = (layers, file, text) => layers.map(l => l.file && spotOf(l.file) === spotOf(file) ? { ...l, ...readLayer(l.file, text) } : l)
+
+/** What OpenCode 1 makes of the same files. It has one object for all of them: a key that is there already gets the new value and keeps its place. null when one of them stops it from starting. */
+function stateInV1(layers, id) {
+  if (layers.some(l => l.isV2)) return null
+  const all = Object.create(null) // an object, so that keys that are numbers come first, as they do there
+  for (const { file, permission } of layers) for (const [action, said] of permission) {
+    if (!isObject(said)) { all[action] = { effect: said, file }; continue }
+    const at = all[action] && typeof all[action].effect !== 'string' ? all[action] : all[action] = Object.create(null)
+    for (const [resource, effect] of Object.entries(said)) at[resource] = { effect, file }
+  }
+  const rules = Object.values(all).flatMap(at => typeof at.effect === 'string' ? [{ resource: '*', ...at }] : Object.entries(at).map(([resource, rule]) => ({ resource, ...rule })))
+  return judge(rules, id)
+}
+/** Why a skill is not as wanted ('on' or 'off') with these settings, in both versions of OpenCode: { by, value, v1 }, or null when it is. It has to be so for all projects and in this one. */
+export function openCodeAgainst(layers, id, want) {
+  for (const some of [layers.filter(l => l.scope === 'user'), layers]) {
+    const now = openCodeState(some, id), old = stateInV1(some, id)
+    if (now.value !== want) return { ...now, v1: false }
+    if (old && old.value !== want) return { ...old, v1: true }
+  }
+  return null
+}
+/** What could be done to this text to turn a skill on or off, the smallest first. A file that has the list of rules of OpenCode 2 gets a rule, any other one a key, which both versions know. */
+function waysTo(text, file, id, want) {
+  const about = { agent: 'opencode', file }, doc = parseJsonc(text), word = want === 'off' ? 'deny' : 'allow'
+  if (doc.permissions !== undefined) {
+    const change = (effect, by) => { const rule = { action: 'skill', resource: id, effect }, before = countRules(doc.permissions, rule); return { via: 'opencode-rule', ...about, rule, before, after: before + by } }
+    return [...(want === 'on' ? [change('deny', -1)].filter(c => c.before) : []), change(word, 1)]
+  }
+  const key = ['permission', 'skill'], skill = doc.permission?.skill, json = { via: 'json', jsonc: true, ...about }
+  if (typeof skill === 'string') return [{ ...json, path: key, before: skill, after: { '*': skill, [id]: word } }]
+  const before = skill && Object.hasOwn(skill, id) ? skill[id] : undefined
+  return [...(want === 'on' && before !== undefined ? [undefined] : []), word].filter(after => after !== before).map(after => ({ ...json, path: [...key, id], before, after }))
+}
+/** The change to `file` that turns one skill on or off: { change, text, layers: as they are then }, or { against } when none would take effect. */
+export function openCodeTurn({ layers, file, text }, id, want) {
+  let against = openCodeAgainst(layers, id, want)
+  for (const change of waysTo(text, file, id, want)) {
+    const next = changedText(text, change), then = openCodeLayersIf(layers, file, next)
+    against = openCodeAgainst(then, id, want)
+    if (!against) return { change, text: next, layers: then }
+  }
+  return { against }
+}
