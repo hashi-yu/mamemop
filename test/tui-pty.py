@@ -31,6 +31,7 @@ atexit.register(lambda: os.getpid() == OWNER and shutil.rmtree(TMP, ignore_error
 SHIM, CODEX_LOG, GREP_LOG, LIST_LOG = os.path.join(TMP, 'bin'), os.path.join(TMP, 'codex-calls.log'), os.path.join(TMP, 'grep-calls.log'), os.path.join(TMP, 'codex-lists.log')
 # CI, TF_BUILD and TEAMCITY_VERSION: with these Node takes every terminal for one with many colours, also TERM=xterm
 CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR', 'COLORTERM', 'CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'TERM_PROGRAM', 'TMUX', 'STY', 'ZELLIJ', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR') and not k.startswith(('MAMEMOP_', 'GIT_'))}
+COUNTERS = ('f', 'taken')  # what the app counts for the tests: frames, and keys and answers it handled. Two states can be the same without them
 DARWIN = sys.platform == 'darwin'
 REAL_HOME_BEFORE = None
 EXPECTED_CODEX_CALLS = 0
@@ -1137,11 +1138,11 @@ def too_small(cols, rows):
     for name, env, told in looks:
         t_ = name + ': '
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), env={**utf, **env}, ambiguous=told, images=name in ('one cell', 'two cells')) as a:
-            a.ready(); t, was = a.text(), {k: v for k, v in a.st.items() if k != 'f'}; snapshot(a, 'small-' + name.replace(' ', '-'))
+            a.ready(); t, was = a.text(), {k: v for k, v in a.st.items() if k not in COUNTERS}; snapshot(a, 'small-' + name.replace(' ', '-'))
             first.append(a.first_ms)
             for k in (DOWN, ENTER, SPACE, b'f', b'y', ENTER, b'u', b'y', ESC, b't', b'r', TAB, BACKTAB, b'p', b'/', b'x', b'v', b'?', LEFT, RIGHT, UP, PGDN, PGUP, BKSP):
                 a.key(k)
-                if a.text() != t or {x: v for x, v in a.st.items() if x != 'f'} != was:
+                if a.text() != t or {x: v for x, v in a.st.items() if x not in COUNTERS} != was:
                     ok(f'{t_}{k!r} does nothing', False, a.st); break
             else:
                 ok(t_ + 'no key does anything', True)
@@ -1163,7 +1164,7 @@ def too_small_live():
     home, tmp, secrets = build_mock(os.path.join(TMP, 'mock-small-live'))
     before, config, big = contents(home), os.path.join(home, '.codex/config.toml'), (160, 45)
     session = lambda size: App(*size, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), ambiguous=1, images=True)
-    state = lambda a: {k: v for k, v in a.st.items() if k != 'f'}
+    state = lambda a: {k: v for k, v in a.st.items() if k not in COUNTERS}
     KEPT = ('filter', 'typing', 'theme', 'scope', 'phase')
 
     with session(big) as a:
@@ -3320,7 +3321,7 @@ def themes(cols, rows):
     for name, env, told in (('one cell', None, 1), ('two cells, Nerd Font', {'MAMEMOP_ICONS': 'nerd'}, 2), ('light', {'MAMEMOP_BACKGROUND': 'light'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
         t_, config = name + ': ', os.path.join(TMP, f'config-{cols}-{re.sub("[ ,]+", "-", name)}')
         with session({**(env or {}), 'XDG_CONFIG_HOME': config}, told=told, images=True) as a:
-            a.ready(); shape = lambda: {k: v for k, v in a.st.items() if k not in ('f', 'theme', 'speech', 'icons', 'picture')}
+            a.ready(); shape = lambda: {k: v for k, v in a.st.items() if k not in (*COUNTERS, 'theme', 'speech', 'icons', 'picture')}
 
             def words_():
                 """All the words but those of the bean, and the name of the theme in the help."""
