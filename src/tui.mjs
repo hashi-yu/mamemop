@@ -256,10 +256,10 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const V = T.VALUE, F = T.FACT, id = 'skill:' + k.path, size = measuredItem('skill', k.path), own = here() ? false : k.scope === 'repo'
     const from = V.origin[k.source.kind]?.(k.source.ref), at = tab === 'all' ? tools() : [tab], state = at.some(t => isOn(k, t)) ? 'on' : at.some(t => isOff(k, t)) ? 'off' : null, unsure = !state && at.some(t => isUnsure(k, t))
     return row(id, k.name, join(facts, copies), { copies, state, dim: state !== 'on', read: `file:${k.skillFile}`, find: k.description, toggle: togglable(k, tab) ? k.path : undefined, globalToo: isGlobalToo(k, tab), ...more, view: () => [
-      ...badges(skillBadges(k).sort((a, b) => (b.tool === tab) - (a.tool === tab))),
+      ...ownBadges(tab, skillBadges(k)),
       ...(k.description ? [{ text: k.description, most: 4, description: true }] : []),
       { facts: [[F.status, state ? T.TAG[state] : unsure ? T.SETTING.unchecked : tab === 'all' ? T.TAG.notInAny : T.LABEL.notIn(agentName(tab))], [F.starts, k.mode !== 'user' ? V.auto : k.loaded.codex && isOn(k, 'codex') ? V.manualInCodex : V.manual], ...(k.uses ? [[F.used, V.times(k.uses, k.lastUsedAt)]] : []),
-        ...(size ? [[F.memory, T.diskSize(size.bytes)]] : []), ...(from ? [[F.source, from]] : []), ...scopeFact(own || here()), [F.where, k.path]] },
+        ...(size ? [[F.memory, T.diskSize(size.bytes)]] : []), ...T.skillDates(k), ...(from ? [[F.source, from]] : []), ...scopeFact(own || here()), [F.where, k.path]] },
       ...stateNotes(k, tab),
       ...copiesView(k),
       ...(more.fix && fixFor(more.fix) ? [{ text: T.SKILL.notLinked, quiet: true }] : []),
@@ -361,7 +361,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       view: () => [...ownBadges(tab, [...seen.values()]), ...(keys.length ? [{ alert: 'secret', say: W.say(told), why: W.why(told) }] : []),
         { facts: [...statusFact(status), ...(m.target ? [[F.connects, m.target]] : []), ...(m.envKeys.length ? [[F.envNames, m.envKeys.join(', ')]] : []), ...scopeFact(m.scope === 'repo'), [F.where, m.file]] },
         ...(m.canOpen ? [] : [{ text: T.MCP.neverOpened, quiet: true }]),
-        ...(m.others.length ? names(T.MCP.heading, places.map(p => ({ name: agentName(p.agent), val: p.target,
+        ...(m.others.some(o => o.differs.length) ? names(T.MCP.heading, places.map(p => ({ name: agentName(p.agent), val: p.target,
           sub: join(T.MCP.where(base(p.file), p.scope === 'repo', state.project.inRepo), !p.different ? '' : p.different.length ? T.MCP.different(p.different.map(x => T.MCP.parts[x]).join(', ')) : T.MCP.same) }))) : []),
       ] })
   }
@@ -379,12 +379,12 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   const goneApp = app => state.apps.find(a => a.app === app)?.state === 'missing'
   const hooksPart = h => h.agent === 'antigravity' ? '' : '#hooks' // its hooks.json holds nothing else, and has no such key
   function hookRow(h, tab) {
-    const F = T.FACT, gone = goneApp(h.by), moment = T.hookMoment(h.event, h.unused), script = h.event === 'script' ? h.file : scriptOf(h), file = script && script !== h.file && readable(script) ? script : h.file
-    return row('hook:' + h.id, h.script, join(h.unused ? T.TAG.notUsed : moment || T.HOOK_KIND[h.event] || h.event, !here() && h.scope === 'repo' && projectName()), { ...(gone ? { mark: 'attention', note: T.TAG.leftover } : {}), state: h.unused ? 'off' : 'on', dim: !!h.unused, tool: agentName(h.agent), fix: 'hook:' + h.id, find: `${h.by || ''} ${h.file} ${h.event} ${moment}`,
+    const F = T.FACT, gone = goneApp(h.by), moment = T.hookMoment(h.event, h.unused), runs = h.event === 'script' ? moment : T.hookRuns(h), script = h.event === 'script' ? h.file : scriptOf(h), file = script && script !== h.file && readable(script) ? script : h.file
+    return row('hook:' + h.id, h.script, join(h.unused ? T.TAG.notUsed : moment || T.HOOK_KIND[h.event] || h.event, !here() && h.scope === 'repo' && projectName()), { ...(gone ? { mark: 'attention', note: T.TAG.leftover } : {}), state: h.unused ? 'off' : 'on', dim: !!h.unused, tool: agentName(h.agent), fix: 'hook:' + h.id, find: `${h.by || ''} ${h.file} ${h.event} ${moment} ${h.matcher || ''}`,
       read: readable(file) ? `file:${file}${file === h.file && h.event !== 'script' ? hooksPart(h) : ''}` : undefined,
       todo: () => gone && !fixFor('hook:' + h.id) ? T.FINDINGS.hook.todo() : null,
       view: () => [...ownBadges(tab, [{ tool: h.agent }]), ...(gone ? [leftoverAlert(h.by, [h])] : []),
-        { facts: [...statusFact(h.unused ? 'off' : 'on'), ...(h.event === 'script' ? [[F.runs, moment]] : [[F.event, h.event]]), ...(script ? [[F.script, script]] : []), ...(h.by ? [[F.addedBy, h.by]] : []), ...scopeFact(h.scope === 'repo'), ...(script === h.file ? [] : [[F.writtenIn, h.file]])] }] })
+        { facts: [...statusFact(h.unused ? 'off' : 'on'), ...(runs ? [[F.runs, runs]] : []), ...(h.event === 'script' ? [] : [[F.event, h.event]]), ...(script ? [[F.script, script]] : []), ...(h.by ? [[F.addedBy, h.by]] : []), ...scopeFact(h.scope === 'repo'), ...(script === h.file ? [] : [[F.writtenIn, h.file]])] }] })
   }
   const leftoverAlert = (app, wrote) => ({ alert: 'attention', say: T.FINDINGS.hook.say({ app }), why: T.FINDINGS.hook.why({ unused: wrote.every(h => h.unused) }) })
   function pluginRow(p, tab) {
@@ -418,9 +418,9 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const bad = keys.length ? { mark: 'secret', note: T.TAG.plainKeys(keys.length) } : broken ? { mark: 'attention', note: T.TAG.unreadable } : {}
     const told = keys.length ? T.FINDINGS.secret : broken ? T.FINDINGS.broken : null, data = { keys, project: own }
     return row(id, pathEnd(own && inProject(path) || path, room), bad.note ? '' : T.fileKind(path), { ...bad, find: path, read: readable(path) ? `file:${path}` : undefined, fix: dead.length ? 'folders' : undefined, todo: () => told?.todo(data), view: () => {
-      const size = measuredItem('instruction', path), p = readable(path) && preview('file:' + path)
+      const size = measuredItem('instruction', path)
       return [...ownBadges(tab, agentsOf(path).map(tool => ({ tool }))), ...(told ? [{ alert: bad.mark, say: told.say(data), why: told.why(data) }] : []),
-        { facts: [...(size ? [[F.memory, T.diskSize(size.bytes)]] : []), ...(p?.ok && !p.blocked ? [[F.length, T.VIEW.length(T.VIEW.lines(p.totalLines), p.redactedCount)]] : []), ...scopeFact(own), [F.where, path]] },
+        { facts: [...(size ? [[F.memory, T.diskSize(size.bytes)]] : []), ...scopeFact(own), [F.where, path]] },
         ...names(T.LABEL.remembered, dead.map(d => ({ name: d })))]
     } })
   }
@@ -599,13 +599,12 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   const pending = () => state.loading.codex ? T.LABEL.checkingCodex : state.loading.worktrees ? T.LABEL.checkingFolders : state.loading.codexStates ? T.LABEL.checkingCodex : ''
 
   function firstKind() {
-    const { keys, check } = totals(), F = T.FACT, scoping = here() ? T.SCOPE.short(state.project) : T.SCOPE.mac
+    const F = T.FACT, scoping = here() ? T.SCOPE.short(state.project) : T.SCOPE.mac
     return alone('mac', row('mac', scoping, '', { title: clean(scopeName()), view: () => {
       const s = scoped(), p = state.project, tree = state.worktrees.find(w => w.path === p.path), sets = [[s.skills.length, 'skill'], [s.mcp.length, 'MCP server'], [s.hooks.length, 'hook'], [s.plugins.length, 'plugin'], [filesOf(null).length, 'file']].filter(([x]) => x)
       const facts = here() ? [[F.folder, p.path], ...(tree ? [[F.branch, tree.branch]] : []), [T.SCOPE.setHere, sets.length ? T.VALUE.counts(sets) : T.SCOPE.emptyHere]]
         : tools().map(t => t === 'cursor' ? [agentName(t), T.TAG.servers(count(s.mcp, m => m.agent === t)), true] : [agentName(t), keySettings(t) || T.SETTING.absent, !keySettings(t)])
-      const found = [...(keys ? [[F.keys, String(keys)]] : []), ...(check ? [[F.check, String(check)]] : [])]
-      return [...(facts.length ? [{ facts, short: true }] : []), ...(found.length ? [{ facts: found }] : [])]
+      return facts.length ? [{ facts, short: true }] : []
     } }))
   }
   function allKinds() {
@@ -1157,7 +1156,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       const facts = r.facts.split(DOT), at = facts[0] === r.tool ? 1 : 0
       if (r.mark || r.state !== 'on' || facts[at] !== T.TAG.on) return r.facts
       const more = facts.slice(at + 1).map(f => f === T.MCP.differs ? T.MCP.setupsDiffer : f), own = cached(r.view, () => r.view().some(b => b.facts?.some(f => f[0] === T.FACT.scope)))
-      return join(...facts.slice(0, at), ...(more.length && !(own && more.length === 1 && more[0] === projectName()) ? more : [!own ? T.TAG.allProjects : r.globalToo ? T.TAG.alsoProject : T.TAG.onlyProject]))
+      return join(...facts.slice(0, at), ...(more.length && !(own && more.length === 1 && more[0] === projectName()) ? more : [!own ? '' : r.globalToo ? T.TAG.alsoProject : T.TAG.onlyProject]))
     }
     function itemList(x, room) {
       const end = x + W.items - 2, nameX = x + 2 + SLOT, w = end - nameX, all = v.all.filter(r => !r.gap), list = v.rows.filter(r => !r.gap)
@@ -1219,7 +1218,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       const title = r.title || r.name, col = Math.max(VALUE, ...view.flatMap(b => b.facts || []).map(f => sw(clean(f[0])) + 2)) // one column for the values of an item, further right when one of its labels is long
       info.title = title
       const line = (...parts) => parts // [cells from the left, words, colour, bold, { icon } or { badge } or { share }]
-      const cutAt = (all, n, w) => all.length <= n ? all : [...all.slice(0, n - 1), cut(all[n - 1] + ELL.repeat(w), w)]
+      const cutAt = (all, n, w) => all.length <= n ? all : [...all.slice(0, n - 1), sw(all[n - 1] + ELL) <= w ? all[n - 1] + ELL : cut(all[n - 1] + ELL, w)]
       function build(most, each) { // most: lines of a description. each: lines of one value
         const out = [], names = cutAt(wrap(clean(title), w), 2, w).map(l => line([0, l, 'body', true]))
         const [first, ...rest] = view[0]?.badges ? view : [null, ...view]

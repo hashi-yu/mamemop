@@ -7,7 +7,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { safeReadPreview, redactArgs, redactInline, isBlockedCredentialFile, stripAnsiControls, REDACTED } from '../src/redact.mjs'
+import { safeReadPreview, redactArgs, redactInline, redactRule, isBlockedCredentialFile, stripAnsiControls, REDACTED } from '../src/redact.mjs'
 import { FINDINGS } from '../src/tui-copy.mjs'
 
 const modeOf = p => fs.lstatSync(p).mode & 0o777
@@ -1979,4 +1979,87 @@ test('redactArgs recognizes dotted secret flags with separate and attached value
     assert.deepEqual(redactArgs([flag, 'first secret', flag + '=second secret', '-v']), [flag, REDACTED, flag + '=' + REDACTED, '-v'])
     assert.deepEqual(redactArgs(['first secret'], 'node ' + flag), [REDACTED])
   }
+})
+
+test('flags with dots in their names, values with spaces in quotes, and the bracket around a command', () => {
+  for (const [text, says] of [
+    ['deploy --auth.token MatchCanary', 'deploy --auth.token <REDACTED>'],
+    ['deploy --auth.token=MatchCanary next', 'deploy --auth.token=<REDACTED> next'],
+    ['deploy --auth.token "Match Canary" next', 'deploy --auth.token <REDACTED> next'],
+    ['["--auth.token", "MatchCanary"]', '["--auth.token", "<REDACTED>"]'],
+    ['deploy --token a\\ Canary next', 'deploy --token <REDACTED> next'],
+    ['API_KEY=a\\ Canary next', 'API_KEY=<REDACTED> next'],
+    ['curl -u "bob:a Canary" x', 'curl -u <REDACTED> x'],
+    ['curl -u bob:a\\ TailCanary', 'curl -u <REDACTED>'],
+    ['curl -u bob:"a TailCanary" x', 'curl -u <REDACTED> x'],
+    ['sh -c "curl --user=bob:a\\ TailCanary" x', 'sh -c "curl --user=<REDACTED>" x'],
+    ['curl -u bob https://example.com', 'curl -u bob https://example.com'],
+    ['Bash(deploy --token FlagCanary)', 'Bash(deploy --token <REDACTED>)'],
+    ['Bash(deploy --token "Flag Canary")', 'Bash(deploy --token <REDACTED>)'],
+    ['((deploy --token FlagCanary))', '((deploy --token <REDACTED>))'],
+    ['deploy --token Flag)Canary)', 'deploy --token <REDACTED>'], // nothing was opened, so the brackets are part of the value
+    ['Use --token. Then stop.', 'Use --token. Then stop.'],
+    ['deploy --log.level debug', 'deploy --log.level debug'],
+  ]) { assert.equal(redactInline(text), says); assert.equal(redactInline(says), says) }
+})
+
+test('redactRule: what a hook reacts to holds no part of a secret, however it is quoted', () => {
+  for (const [rule, says] of [
+    ['Bash(deploy -p "abc RuleCanary")', 'Bash(deploy -p <REDACTED>)'],
+    ["Bash(deploy -p 'abc RuleCanary' *)", 'Bash(deploy -p <REDACTED> *)'],
+    ['Bash(deploy --token "a RuleCanary")', 'Bash(deploy --token <REDACTED>)'],
+    ['Bash(deploy --token FlagCanary)', 'Bash(deploy --token <REDACTED>)'],
+    ['deploy --auth.token MatchCanary', 'deploy --auth.token <REDACTED>'],
+    ['deploy -p "abc RuleCanary"', 'deploy -p <REDACTED>'],
+    ['Bash(sh -c "deploy -p \\"abc RuleCanary\\" x" *)', 'Bash(sh -c "deploy -p <REDACTED> x" *)'],
+    ['Bash(deploy -p "never closed RuleCanary)', 'Bash(<REDACTED>)'],
+    ...['Bash', 'Edit|Write', '^(Edit|Write)$', 'mcp__memory__.*', 'startup|resume', 'Bash(git *)', 'Edit(src/**)', 'Bash(npm run build:*)', 'Bash(git commit -m "it\'s fine" *)', 'Bash(echo "a \\$b" *)'].map(same => [same, same]),
+  ]) assert.equal(redactRule(rule), says)
+  for (const [arg, says] of [
+    ['"-pQuotedCanary"', '-p<REDACTED>'], ["'-pQuotedCanary'", '-p<REDACTED>'], ['-p"QuotedCanary"', '-p<REDACTED>'], ['"-uuser:UserCanary"', '-u<REDACTED>'], ['"-p" "QuotedCanary"', '"-p" <REDACTED>'],
+    ['"--token=QuotedCanary"', '--token=<REDACTED>'], ['"--token" "QuotedCanary"', '"--token" <REDACTED>'], ['"--auth.token" "QuotedCanary"', '"--auth.token" <REDACTED>'], ['"API_KEY=QuotedCanary"', 'API_KEY=<REDACTED>'],
+    ['-p \\\n QuotedCanary', '-p \\\n <REDACTED>'], ['ARGS="-p QuotedCanary"', 'ARGS=-p<REDACTED>'],
+  ]) for (const [before, after] of [['', ''], ['deploy ', ''], ['deploy ', ' *']]) assert.equal(redactRule(`Bash(${before}${arg}${after})`), `Bash(${before}${says}${after})`)
+
+  // Every way to quote a flag, its value, or both, in every place where a command can stand.
+  const whole = [x => `"${x}"`, x => `'${x}'`, x => `$'${x}'`, x => [...x].map(c => '\\' + c).join('')]
+  const quotes = [x => x, ...whole, x => `${x[0]}"${x.slice(1)}"`, x => `${x.slice(0, 2)}'${x.slice(2)}'`, x => `"${x.slice(0, 3)}"${x.slice(3)}`, x => `${x.slice(0, -3)}""${x.slice(-3)}`]
+  const args = ['-pCanary', '-P=Canary', '-ubob:Canary', '--user=bob:Canary', '--token=Canary', '--auth.token=Canary', 'API_KEY=Canary'].flatMap(x => [...quotes.map(q => q(x)), ...whole.map(q => q(x.replace('Can', 'a Can')))])
+  for (const [flag, value] of [['-p', ''], ['-H', 'X: '], ['--token', ''], ['--auth.token', ''], ['-u', 'bob:'], ['--user', 'bob:']]) for (const q of quotes) args.push(...quotes.map(v => `${q(flag)} ${v(value.trim() + 'Canary')}`), ...whole.map(v => `${q(flag)}  ${v(value + 'a Canary')}`))
+  const escaped = x => x.replace(/["\\$`]/g, '\\$&')
+  const around = [x => x, x => `Bash(${x})`, x => `Bash(deploy ${x} *)`, x => `Bash((cd a; deploy ${x}))`, x => `Bash(x=$(deploy ${x}))`, x => `Bash(sh -c "deploy ${escaped(x)}" *)`, x => `Bash(sh -c 'deploy ${x.replaceAll("'", `'\\''`)}')`, x => `Bash(sh -c "sh -c \\"deploy ${escaped(escaped(x))}\\"")`, x => `Bash(ARGS="${escaped(x)}" run)`, x => `Bash(x ${x})|Edit`, x => `Bash(deploy ${x} "never closed)`, x => `Bash(say 'a\\' ${x})`]
+  for (const wrap of around) for (const arg of args) {
+    const rule = wrap(arg), shown = redactInline(`before the AI uses Bash, only for ${redactRule(rule)}`)
+    assert.doesNotMatch(shown.replace(/["'\\$]/g, ''), /anary/, rule)
+  }
+  const long = part => part.repeat(20000 / part.length), started = performance.now()
+  for (const part of ['"', "'", '\\', '"\\', '(', '--token )', '-u "a:', "-p 'a ", '--a.']) redactRule(`Bash(${long(part)})`)
+  assert.ok(performance.now() - started < 5000, 'long rules must not hang the screen')
+})
+
+test('a comma and a dash inside a value are a part of it, and between the entries of a list they are not', () => {
+  for (const [text, says] of [
+    ['curl -u bob:a,-TailCanary https://example.com', 'curl -u <REDACTED> https://example.com'],
+    ['curl --user=bob:a,--TailCanary x', 'curl --user=<REDACTED> x'],
+    ['curl -u bob:a,-Tail=Canary x', 'curl -u <REDACTED> x'],
+    ['curl -u bob:a;-TailCanary x', 'curl -u <REDACTED> x'],
+    ['curl -u bob:"a",-TailCanary x', 'curl -u <REDACTED> x'],
+    ['(cd x; curl -u bob:a,-TailCanary)', '(cd x; curl -u <REDACTED>)'],
+    ['sh -c "curl -u bob:a,-TailCanary" x', 'sh -c "curl -u <REDACTED>" x'],
+    ['curl -u bob:Canary; ls', 'curl -u <REDACTED>; ls'],
+    ["'-u bob:,token=',Canary x'", "'-u <REDACTED>"],
+    ['curl -u bob:a,secretCanary= x', 'curl -u <REDACTED> x'],
+    ['run --token a,-TailCanary y', 'run --token <REDACTED> y'],
+    ['run --token=a,--TailCanary y', 'run --token=<REDACTED> y'],
+    ['run --token a,--Tail=Canary y', 'run --token <REDACTED> y'],
+    ['run --password a|-TailCanary y', 'run --password <REDACTED> y'],
+    ['API_KEY=a,-TailCanary run', 'API_KEY=<REDACTED> run'],
+    ['(--a=1,--token ,-a.Canary x', '(--a=1,--token <REDACTED> x'],
+    ['(--token=Canary,--b=2)', '(--token=<REDACTED>,--b=2)'],
+    ['(--a=1,--token=Canary,--b=2)', '(--a=1,--token=<REDACTED>,--b=2)'],
+    ['[--token=Canary,--b=2]', '[--token=<REDACTED>,--b=2]'],
+    ['["--token=Canary","--b=2"]', '["--token=<REDACTED>","--b=2"]'],
+    ['run --token=Canary,--password=Canary', 'run --token=<REDACTED>,--password=<REDACTED>'],
+  ]) assert.equal(redactInline(text), says)
+  for (const rule of ['-u bob:a,-TailCanary', '"-ubob:a,-TailCanary"', '-p a,-TailCanary', '--token a,-TailCanary']) assert.doesNotMatch(redactInline(redactRule(`Bash(curl ${rule} x)`)), /Canary/, rule)
 })

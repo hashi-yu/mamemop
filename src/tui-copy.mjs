@@ -391,7 +391,7 @@ export const TAG = {
   synced: 'synced',
   on: 'on',
   off: 'off',
-  allProjects: 'all projects', onlyProject: 'this project only', alsoProject: 'this project and all others',
+  onlyProject: 'this project only', alsoProject: 'this project and all others',
   offTag: name => `${name}: off`,
   notStated: 'on or off not stated',
   leftover: 'leftover',
@@ -441,24 +441,47 @@ export const HOOK_MOMENT = {
   Interrupt: 'when you stop the AI',
 }
 export const HOOK_KIND = { script: 'script file', extension: 'extension', plugin: 'plugin' } // what is not run by a setting
-export const hookMoment = (event, unused) => event === 'script' ? (unused ? 'no setting uses it' : 'when a setting calls it') : HOOK_MOMENT[event] || ''
+export const hookMoment = (event, unused) => event === 'script' ? (unused ? 'no setting uses it' : 'when a setting calls it') : Object.hasOwn(HOOK_MOMENT, event) ? HOOK_MOMENT[event] : ''
+
+// The moments at which the AI uses a tool, for a hook that waits for some of them.
+const TOOL_MOMENT = {
+  PreToolUse: what => `before the AI uses ${what}`,
+  PostToolUse: what => `after the AI uses ${what}`,
+  PostToolUseFailure: what => `after ${what} fails`,
+  PermissionRequest: what => `when the AI asks permission to use ${what}`,
+}
+/** The names in a matcher that is nothing but names: Bash, ^Bash$, Edit|Write, ^(Edit|Write)$. Of any other pattern null. */
+function namesIn(matcher) {
+  const list = /^\^\(([\w|-]+)\)\$$/.exec(matcher)?.[1] ?? /^\^([\w-]+)\$$/.exec(matcher)?.[1] ?? (/^[\w\s,|-]+$/.test(matcher) ? matcher : '')
+  const names = [...new Set(list.split(/[|,]/).map(n => n.trim()).filter(Boolean))]
+  return names.length ? names : null
+}
+/** When a hook runs, with what it waits for. matcher, only: from the loader, already redacted. '' for a moment that has no words here. */
+export function hookRuns({ event, matcher, only }) {
+  const moment = hookMoment(event)
+  if (!moment) return ''
+  const names = matcher && namesIn(matcher), tool = TOOL_MOMENT[event]
+  const runs = !matcher ? moment
+    : tool ? tool(names ? [names.slice(0, -1).join(', '), names.at(-1)].filter(Boolean).join(' or ') : `a tool matching ${matcher}`)
+    : `${moment} (${names ? names.join(', ') : `matching ${matcher}`})`
+  return only ? `${runs}, only for ${only}` : runs
+}
 
 export const FACT = {
-  groupedBy: 'Grouped by', items: 'Items', status: 'Status', starts: 'Starts', used: 'Used', memory: 'Chat memory', source: 'Source', scope: 'Scope', where: 'Where', event: 'Event', runs: 'Runs', script: 'Script', addedBy: 'Added by', writtenIn: 'Written in', version: 'Version', project: 'Project',
-  connects: 'Connects to', envNames: 'Env names', length: 'Length', folder: 'Folder', branch: 'Branch', edits: 'Unsaved edits', online: 'Online copy', lastEdit: 'Last edit', copyOf: 'Copy of', keys: 'Keys in plain text', check: 'To check', pointsTo: 'Points to', listedIn: 'Listed in',
+  groupedBy: 'Grouped by', items: 'Items', status: 'Status', starts: 'Starts', used: 'Used', memory: 'Chat memory', added: 'Added', updated: 'Updated', source: 'Source', scope: 'Scope', where: 'Where', event: 'Event', runs: 'Runs', script: 'Script', addedBy: 'Added by', writtenIn: 'Written in', version: 'Version', project: 'Project',
+  connects: 'Connects to', envNames: 'Env names', folder: 'Folder', branch: 'Branch', edits: 'Unsaved edits', online: 'Online copy', lastEdit: 'Last edit', copyOf: 'Copy of', pointsTo: 'Points to', listedIn: 'Listed in',
 }
 export const VALUE = {
   manual: 'only when you ask',
   manualInCodex: 'only when you ask (Codex loads it in every chat)',
   auto: 'when you ask or the AI decides',
-  // where a skill came from, by source.kind
+  // where a skill came from, by source.kind. One that was added by hand has nothing to tell
   origin: {
     'skills-cli': ref => `skills command${ref ? ` (${ref})` : ''}`,
     package: ref => `package (${ref})`,
     git: ref => `Git (${ref})`,
     'app-bundle': ref => `app (${ref})`,
     'plugin-copy': () => 'copied from plugin',
-    local: () => 'added directly',
   },
   times: (n, ms) => plural(n, 'time') + (ms ? `, last ${longAge(ms)}` : ''),
   // commits: unsent ones, or all of them when there is no online copy
@@ -468,6 +491,14 @@ export const VALUE = {
   checking: 'checking…',
   filesChanged: n => (n == null ? 'could not check' : n ? plural(n, 'file') : 'None'),
   counts: parts => parts.map(([n, one, many]) => plural(n, one, many)).join(', '),
+}
+/** A day where this Mac is, such as "Sep 2, 2026". '' when the time is not known. */
+export const dateOf = ms => ms > 0 && ms <= 8.64e15 ? (days ||= new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' })).format(ms) : ''
+let days // made once: toLocaleDateString() makes a new one for every date, and a list asks for the dates of all its skills
+/** The days of a skill, as facts. The second one only when it is another day. */
+export function skillDates({ addedMs, updatedMs }) {
+  const added = dateOf(addedMs), updated = dateOf(updatedMs)
+  return [...(added ? [[FACT.added, added]] : []), ...(updated && updated !== added ? [[FACT.updated, updated]] : [])]
 }
 export const SKILL = {
   notLinked: 'It is in ~/.agents/skills/, where Claude Code does not look.',
@@ -487,12 +518,6 @@ export const PREVIEW = {
   hidden: n => `${plural(n, 'private value')} hidden`,
   short: n => `Only the first ${n} lines are shown.`,
   missing: 'This file cannot be read.',
-}
-
-// ── How long a file is ──
-export const VIEW = {
-  lines: n => plural(n, 'line'),
-  length: (lines, hidden) => `${lines}${hidden ? `, ${plural(hidden, 'private value')} hidden` : ''}`,
 }
 
 /** One or two words for what a file holds, beside its path. */

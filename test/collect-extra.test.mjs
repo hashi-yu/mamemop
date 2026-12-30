@@ -1804,3 +1804,74 @@ test('the TUI loader names no app from a secret in a hook of any tool', t => {
   assert.deepEqual(phase1.hooks.map(h => h.by), [null, 'GoneTestApp', null, 'GoneTestApp'])
   assert.doesNotMatch(JSON.stringify(phase1), /abcdefgh/)
 })
+
+test('the TUI loader keeps what a hook waits for, where its tool looks at that, and never a secret in it', t => {
+  const fx = configFixture(t, 'matchers')
+  const hook = (name, more = {}) => ({ type: 'command', command: `/opt/${name}.sh`, ...more }), group = (name, matcher, more) => ({ matcher, hooks: [hook(name, more)] })
+  const planted = { token: 'ghp_' + 'Q7w8E9r0T1y2U3i4O5p6A7s8D9f0G1h2J3k4', api: 'sk-ant-api03-' + 'Zx9Cv8Bn7Mq6Wl5Er4Ty3Ui2', url: 'Hq8mVr2kLw5z', assign: 'Bt4nXc7pJd9s', flag: 'Fy6gRk3wNe1v', header: 'Lp2sDz8hTa5u', short: 'Uo9jMi4bVq7x', matcher: 'Ws5eKg1cPf8y' }
+  const claude = {
+    PreToolUse: [
+      group('plain', 'Bash', { if: 'Bash(git *)' }), group('all', '*'), group('dots', '.*'), group('empty', ''), group('odd', 7, { if: ['Bash'] }), { hooks: [hook('none')] },
+      group('s-token', `Bash|${planted.token}`, { if: `Bash(${planted.token} *)` }), group('s-api', planted.api, { if: `Bash(run ${planted.api})` }), group('s-url', `x.*https://me:${planted.url}@example.com`, { if: `WebFetch(https://me:${planted.url}@example.com/*)` }),
+      group('s-assign', `API_KEY=${planted.matcher}`, { if: `Bash(DEPLOY_TOKEN=${planted.assign} npm *)` }), group('s-flag', 'Bash', { if: `Bash(deploy --password ${planted.flag})` }),
+      group('s-header', 'Bash', { if: `Bash(curl -H "Authorization: Bearer ${planted.header}" *)` }), group('s-short', 'Bash', { if: `Bash(mysql -p${planted.short} *)` }),
+    ],
+    SessionStart: [group('start', 'startup|resume', { if: 'Bash(git *)' })],
+    ...Object.fromEntries(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'TeammateIdle', 'TaskCreated', 'TaskCompleted', 'WorktreeCreate', 'WorktreeRemove', 'MessageDisplay', 'CwdChanged'].map(e => [e, [group('ignored', 'Bash', { if: 'Bash(git *)' })]])),
+  }
+  fx.write('.claude/settings.json', { hooks: claude })
+  fx.write('.codex/hooks.json', { hooks: { PreToolUse: [group('codex', '^Bash$', { if: 'Bash(git *)' })], ...Object.fromEntries(['UserPromptSubmit', 'Stop', 'Interrupt'].map(e => [e, [group('ignored', 'Bash')]])) } })
+  fx.write('.gemini/config/hooks.json', { mine: { PreToolUse: [group('gravity', 'run_command')], PostToolUse: [group('gravity', `run|${planted.token}`)], PreInvocation: [{ ...hook('ignored'), matcher: 'run_command' }], Stop: [group('ignored', 'run_command')] } })
+  const { phase1, hooks: cli } = fx.run(), of = (agent, script, event = 'PreToolUse') => { const { matcher, only } = phase1.hooks.find(h => h.agent === agent && h.script === `${script}.sh` && h.event === event); return [matcher, only] }
+  assert.deepEqual(of('claude-code', 'plain'), ['Bash', 'Bash(git *)'])
+  for (const name of ['all', 'dots', 'empty', 'odd', 'none']) assert.deepEqual(of('claude-code', name), [null, null], name)
+  assert.deepEqual(of('claude-code', 'start', 'SessionStart'), ['startup|resume', null])
+  assert.deepEqual(of('codex', 'codex'), ['^Bash$', null])
+  assert.deepEqual(of('antigravity', 'gravity'), ['run_command', null])
+  const ignored = phase1.hooks.filter(h => h.script === 'ignored.sh')
+  assert.equal(ignored.length, 10 + 3 + 2)
+  assert.ok(ignored.every(h => h.matcher === null && h.only === null), JSON.stringify(ignored))
+  assert.deepEqual(of('claude-code', 's-token'), ['Bash|<REDACTED>', 'Bash(<REDACTED> *)'])
+  assert.deepEqual(of('claude-code', 's-assign'), ['API_KEY=<REDACTED>', 'Bash(DEPLOY_TOKEN=<REDACTED> npm *)'])
+  assert.deepEqual(of('claude-code', 's-flag')[1], 'Bash(deploy --password <REDACTED>)')
+  const told = JSON.stringify([phase1, cli])
+  for (const [name, value] of Object.entries(planted)) for (let i = 0; i + 6 <= value.length; i++) {
+    const part = value.slice(i, i + 6)
+    if (!'sk-ant-api03-'.includes(part)) assert.ok(!told.includes(part), `${name}: ${part}`)
+  }
+})
+
+test('the TUI loader has the times of a skill, and null for what a file system does not know', t => {
+  const fx = configFixture(t, 'times'), dir = path.dirname(fx.write('.agents/skills/sample/SKILL.md', skillFile('sample')))
+  fs.utimesSync(path.join(dir, 'SKILL.md'), 1.9e9, 1.9e9)
+  const skill = out => out.skills.find(s => s.name === 'sample')
+  const now = skill(fx.run().phase1)
+  assert.equal(now.updatedMs, 1.9e12)
+  assert.ok(!('created' in now) && (now.addedMs === null || Math.abs(now.addedMs - fs.statSync(dir).birthtimeMs) < 1), JSON.stringify(now))
+  for (const bad of ['0', 'NaN', '-1', 'undefined']) {
+    const code = `import fs from 'node:fs'; const real = fs.statSync; fs.statSync = (...a) => { const s = real(...a); if (s) Object.defineProperty(s, 'birthtimeMs', { value: ${bad} }); return s }
+      const { loadPhase1 } = await import(${JSON.stringify(LOADER)}); console.log(JSON.stringify(loadPhase1()))`
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: fx.repo, env: { HOME: fx.home, TMPDIR: fx.tmp, PATH: '/usr/bin:/bin' }, encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(skill(JSON.parse(r.stdout)).addedMs, null, bad)
+  }
+})
+
+test('the TUI loader redacts dotted flags, quoted values with spaces, and keeps the bracket of a rule', t => {
+  const fx = configFixture(t, 'rules'), hook = (name, rule) => ({ type: 'command', command: `${name}.sh`, if: rule })
+  fx.write('.claude/settings.json', { hooks: { PreToolUse: [{ matcher: 'deploy --auth.token MatchCanary', hooks: [hook('probe', 'Bash(deploy -p "abc RuleCanary")'), hook('single', "Bash(deploy --token 'abc RuleCanary')"), hook('flag', 'Bash(deploy --token FlagCanary)')] }] } })
+  const { phase1 } = fx.run()
+  assert.deepEqual(phase1.hooks.map(h => [h.script, h.matcher, h.only]), [
+    ['probe.sh', 'deploy --auth.token <REDACTED>', 'Bash(deploy -p <REDACTED>)'], ['single.sh', 'deploy --auth.token <REDACTED>', 'Bash(deploy --token <REDACTED>)'], ['flag.sh', 'deploy --auth.token <REDACTED>', 'Bash(deploy --token <REDACTED>)'],
+  ])
+  assert.doesNotMatch(JSON.stringify(phase1), /Canary/)
+})
+
+test('hooks --json hides a login whose password holds a comma and a dash', t => {
+  const fx = configFixture(t, 'login')
+  fx.write('.claude/settings.json', { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'curl -u bob:a,-TailCanary https://example.com', if: 'Bash(curl -u bob:a,-TailCanary *)' }] }] } })
+  assert.deepEqual(inventoryCommand(fx, 'hooks').map(r => r.what), ['PreToolUse: curl -u <REDACTED> https://example.com'])
+  const { phase1 } = fx.run()
+  assert.equal(phase1.hooks[0].only, 'Bash(curl -u <REDACTED> *)')
+  assert.doesNotMatch(JSON.stringify(phase1), /TailCanary/)
+})
