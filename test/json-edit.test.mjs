@@ -1,7 +1,7 @@
 // One value in a settings file changes, and every other byte stays.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { getJson, parseJsonc, setJson } from '../src/json-edit.mjs'
+import { addItem, dropItem, getJson, parseJsonc, setJson } from '../src/json-edit.mjs'
 
 const ALPHA = ['skillOverrides', 'alpha'], off = text => setJson(text, ALPHA, 'off')
 
@@ -140,6 +140,32 @@ test('jsonc: what is not clear is refused, and never quoted', () => {
   }
   for (const [message, texts] of Object.entries(bad)) for (const text of texts) for (const run of [() => parseJsonc(text), () => getJson(text, ['a'], C), () => setJson(text, ['z'], 1, C), () => drop(text, ['a'])]) assert.throws(run, { message }, String(text).slice(0, 60))
   assert.throws(() => deny('{ "permission": "ask" /* x */ }'), { message: 'has something else than an object at "permission"' })
+})
+
+// ---- one thing of a list ----
+const LIST = ['permissions'], RULE = { action: 'skill', resource: 'a', effect: 'deny' }, LINE = '{ "action": "skill", "resource": "a", "effect": "deny" }'
+test('a list: one more or one less, written like the one beside it', () => {
+  const text = '{\n  "permissions": [\n    { "action": "x" }, // one\n    // two\n    { "action": "y" } // three\n    // end\n  ]\n}\n'
+  assert.equal(addItem(text, LIST, RULE), text.replace('"y" } // three', `"y" }, // three\n    ${LINE}`))
+  assert.equal(addItem(text, LIST, RULE, 1), text.replace('// one', `// one\n    ${LINE},`))
+  assert.equal(addItem(text, LIST, RULE, 0), text.replace('{ "action": "x"', `${LINE},\n    { "action": "x"`))
+  assert.equal(addItem('{"permissions":[{"action":"x"}]}', LIST, RULE), `{"permissions":[{"action":"x"},${JSON.stringify(RULE)}]}`)
+  assert.equal(addItem('{ "permissions": [], }', LIST, RULE), `{ "permissions": [${LINE}], }`)
+  assert.equal(addItem('{\r\n  "permissions": [\r\n    {\r\n      "action": "x"\r\n    },\r\n  ],\r\n}', LIST, { action: 'y' }), '{\r\n  "permissions": [\r\n    {\r\n      "action": "x"\r\n    },\r\n    {\r\n      "action": "y"\r\n    },\r\n  ],\r\n}')
+  assert.equal(dropItem(text, LIST, 1), text.replace('"x" }, // one', '"x" } // one').replace('{ "action": "y" } ', ' ').replace('     // three', '     // three'))
+  for (const i of [0, 1, 2]) assert.equal(dropItem(addItem(text, LIST, RULE, i), LIST, i), text)
+  for (const bad of ['{}', '{"permissions":{}}', '{"permissions":"TOP-SECRET"}']) assert.throws(() => addItem(bad, LIST, RULE), { message: 'has no list at "permissions"' })
+})
+test('a list: 5,000 random ones, and every change is only that change', () => {
+  for (let seed = 1; seed <= 5000; seed++) {
+    const roll = dice(seed), pick = list => list[Math.floor(roll() * list.length)], eol = pick(['\n', '\r\n']), gap = () => pick(['', ' ', eol, `// c ] , "${eol}`, '/* ], */', '', `${eol}  `])
+    const list = Array.from({ length: Math.floor(roll() * 4) }, () => pick([{}, RULE, { a: [1, { b: ']' }] }, 7, 'x,]', null, []]))
+    const text = `{${gap()}"p"${gap()}:${gap()}{ "permissions":${gap()}[${gap()}${list.map(v => JSON.stringify(v) + gap()).join(`,${gap()}`)}${list.length && roll() < 0.4 ? `,${gap()}` : ''}]${gap()}}${gap()}}`, at = ['p', ...LIST], note = `seed ${seed}: ${JSON.stringify(text)}`
+    const i = Math.floor(roll() * (list.length + 1)), more = addItem(text, at, RULE, i)
+    assert.deepEqual([getJson(more, at, C), commentsOf(more)], [list.toSpliced(i, 0, RULE), commentsOf(text)], note)
+    assert.equal(sameButSpace(dropItem(more, at, i)), sameButSpace(text), note)
+    if (i < list.length) { const less = dropItem(text, at, i); assert.deepEqual([getJson(less, at, C), commentsOf(less)], [list.toSpliced(i, 1), commentsOf(text)], note) }
+  }
 })
 
 /** Numbers from a seed, so that a failure can be made again. */

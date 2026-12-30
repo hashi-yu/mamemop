@@ -84,7 +84,7 @@ function scan(text) {
   const string = () => { const from = i++; while (text[i] !== '"') i += text[i] === '\\' ? 2 : 1; return JSON.parse(text.slice(from, ++i)) }
   function value() {
     space()
-    const node = { start: i, end: 0, members: null, children: [] }, open = text[i]
+    const node = { start: i, end: 0, members: null, items: null, children: [] }, open = text[i]
     if (open === '"') string()
     else if (open !== '{' && open !== '[') while (i < text.length && !/[\s,\]}]/.test(text[i])) i++
     else {
@@ -98,7 +98,7 @@ function scan(text) {
       }
       i++
       node.children = members.map(m => m.value)
-      if (open === '{') node.members = members
+      if (open === '{') node.members = members; else node.items = members
     }
     node.end = i
     return node
@@ -116,13 +116,25 @@ export function setJson(text, path, value, { jsonc = false } = {}) {
   if (JSON.stringify(getJson(next, path)) !== JSON.stringify(value)) fail(`${TWICE}, so this change would not take effect`)
   return next
 }
+/** `text`, with comments and trailing commas allowed, with one more value in the list at `path`: in front of number `at`, or at the end. A list that is not there is an error. */
+export const addItem = (text, path, value, at) => bounded(() => changeList(text, path, list => { const i = at ?? list.length; return { at: i, value, list: list.toSpliced(i, 0, value) } }))
+/** The same without the value that is number `at` in it. Every comment stays. */
+export const dropItem = (text, path, at) => bounded(() => changeList(text, path, list => ({ at, value: undefined, list: list.toSpliced(at, 1) })))
+function changeList(source, path, change) {
+  const doc = readJsonc(source), list = valueAt(doc.value, path)
+  if (!Array.isArray(list)) fail(`has no list at "${path.join('.')}"`)
+  const to = change(list), eol = doc.body.includes('\r\n') ? '\r\n' : '\n'
+  return checked(doc, doc.bom + edit(doc, [...path, to.at], to.value, eol), withValue(doc.value, path, to.list))
+}
 function setJsonc(source, path, value) {
   const old = readJsonc(source), { bom } = old, eol = old.body.includes('\r\n') ? '\r\n' : '\n'
   const doc = old.body.trim() ? old : { ...old, body: `{}${eol}`, plain: `{}${eol}` }
-  const next = bom + edit(doc, path, value, eol)
-  // Looked at once more as a whole: this one value is different, in the order of the keys too, and every comment is there as it was.
+  return checked(doc, bom + edit(doc, path, value, eol), withValue(doc.value, path, value))
+}
+/** Looked at once more as a whole: this one value is different, in the order of the keys too, and every comment is there as it was. */
+function checked(doc, next, want) {
   const now = readJsonc(next), said = ({ body, comments }) => JSON.stringify(comments.map(c => body.slice(c.start, c.end)))
-  if (JSON.stringify(now.value) !== JSON.stringify(withValue(doc.value, path, value)) || said(now) !== said(doc)) fail('could not be changed without touching something else')
+  if (JSON.stringify(now.value) !== JSON.stringify(want) || said(now) !== said(doc)) fail('could not be changed without touching something else')
   return next
 }
 /** A copy of `root` with `value` at `path`. */
@@ -135,24 +147,25 @@ function withValue(root, path, value) {
   return copy
 }
 
-/** plain: `body` as plain JSON of the same length. comments: where they are in it. */
+/** plain: `body` as plain JSON of the same length. comments: where they are in it. A number at the end of `path` is a place in a list: a value goes in front of what is there, and undefined takes that out. */
 function edit({ body, plain, comments }, path, value, eol) {
   const root = scan(plain), within = (from, to) => comments.filter(c => c.start >= from && c.end <= to)
   /** Where the comma after a value is, past any space and comments, or -1. */
   const commaAfter = i => {
     for (let c; ; i = c ? c.end : i + 1) { c = comments.find(c => c.start === i); if (!c && !/\s/.test(body[i])) return body[i] === ',' ? i : -1 }
   }
+  const cutOut = ({ start, end, members, items }, at) => {
+    const list = members ?? items, member = list[at], [from, to] = at < list.length - 1 ? [member.start, list[at + 1].start] : at ? [list[at - 1].value.end, member.value.end] : [start + 1, end - 1]
+    return within(from, to).length ? removeBeside(member, list[at - 1]) : body.slice(0, from) + body.slice(to)
+  }
   let node = root, depth = 0
   for (; depth < path.length; depth++) {
+    if (node.items && typeof path[depth] === 'number') { if (value === undefined) return cutOut(node, path[depth]); break }
     if (!node.members) fail(`has something else than an object at "${path.slice(0, depth).join('.')}"`)
     const at = node.members.findLastIndex(m => m.key === path[depth])
     if (at < 0) break
-    const { members } = node, member = members[at]
-    if (depth === path.length - 1 && value === undefined) {
-      const [from, to] = at < members.length - 1 ? [member.start, members[at + 1].start] : at ? [members[at - 1].value.end, member.value.end] : [node.start + 1, node.end - 1]
-      return within(from, to).length ? removeBeside(member, members[at - 1]) : body.slice(0, from) + body.slice(to)
-    }
-    node = member.value
+    if (depth === path.length - 1 && value === undefined) return cutOut(node, at)
+    node = node.members[at].value
   }
   if (value === undefined) return body
 
@@ -177,18 +190,26 @@ function edit({ body, plain, comments }, path, value, eol) {
     return body.slice(0, node.start) + (oneLine(body.trim()) ? JSON.stringify(value) : print(value, lineIndent(node.start))) + body.slice(node.end)
   }
 
-  const { members } = node, last = members.at(-1), key = JSON.stringify(path[depth])
-  const missing = path.slice(depth + 1).reduceRight((inner, name) => ({ [name]: inner }), value)
+  const inList = !!node.items, members = node.members ?? node.items, place = inList ? path[depth] : members.length, last = members[place - 1], next = members[place], beside = last ?? next
+  const missing = path.slice(depth + 1).reduceRight((inner, name) => ({ [name]: inner }), value), label = space => inList ? '' : `${JSON.stringify(path[depth])}:${space}`
+  const spaced = space => !space ? JSON.stringify(missing) : `{ ${Object.entries(missing).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')} }` // one thing of a list, as the one beside it
+  const written = (indent, space) => inList && (!beside || oneLine(body.slice(beside.start, beside.value.end))) ? spaced(space) : print(missing, indent)
+  const small = members.length ? oneLine(body.slice(node.start, node.end)) : oneLine(body.trim()) && root.members.length
+  const listSpace = inList && (!beside || !/^\{"/.test(body.slice(beside.start))) ? ' ' : ''
+  if (!last && next) { // in front of everything in a list
+    const indent = lineIndent(next.start)
+    return `${body.slice(0, next.start)}${small ? spaced(listSpace) : written(indent, listSpace)},${small ? ' ' : eol + indent}${body.slice(next.start)}`
+  }
   // The new member goes after the last one, its comma if it has one, and the comments that belong to it: those on the same line. In an object without members, after all comments.
-  const end = last ? last.value.end : node.start + 1, comma = last ? commaAfter(end) : -1, after = within(comma < 0 ? end : comma + 1, node.end)
+  const end = last ? last.value.end : node.start + 1, comma = last ? commaAfter(end) : -1, after = within(comma < 0 ? end : comma + 1, next ? next.start : node.end)
   let at = comma < 0 ? end : comma + 1
   for (const c of after) if (!last || oneLine(body.slice(at, c.start))) at = c.end
   const before = body.slice(0, end) + (last && comma < 0 ? ',' : '') + body.slice(end, at), close = comma < 0 ? '' : ','
   const bare = !last && !after.length // nothing in it but space, which goes
-  if (members.length ? oneLine(body.slice(node.start, node.end)) : oneLine(body.trim()) && root.members.length) {
-    const space = /^"(?:[^"\\]|\\.)*"\s*:\s/.test(body.slice((last ?? root.members[0]).start)) ? ' ' : ''
-    return `${before}${last ? space : ''}${key}:${space}${JSON.stringify(missing)}${close}${body.slice(bare ? node.end - 1 : at)}`
+  if (small) {
+    const space = inList ? listSpace : /^"(?:[^"\\]|\\.)*"\s*:\s/.test(body.slice((last ?? root.members[0]).start)) ? ' ' : ''
+    return `${before}${last ? space : ''}${label(space)}${inList ? spaced(space) : JSON.stringify(missing)}${close}${body.slice(bare ? node.end - 1 : at)}`
   }
-  const outer = lineIndent(node.start), indent = last ? lineIndent(last.start) : outer + unit, added = `${eol}${indent}${key}: ${print(missing, indent)}${close}`
+  const outer = lineIndent(node.start), indent = last ? lineIndent(last.start) : outer + unit, added = `${eol}${indent}${label(' ')}${written(indent, listSpace)}${close}`
   return before + added + (last || !bare && !oneLine(body.slice(at, node.end)) ? body.slice(at) : eol + outer + body.slice(node.end - 1))
 }
