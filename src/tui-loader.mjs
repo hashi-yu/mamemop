@@ -11,8 +11,9 @@ import { collectBloat, plaintextKeys } from './collect-extra.mjs'
 import { isBlockedCredentialFile, redactInline, redactRule } from './redact.mjs'
 import { readOverview } from './capabilities.mjs'
 import { readMcp, fileReader, jsonReader, codexProjects, parseTomlSections, tomlBool } from './mcp.mjs'
-import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
+import { claudeConfigDir, codexHome, opencodeConfigDir, piAgentDir } from './config-roots.mjs'
 import { claudeState, dirsBetween, skillPlaces, skillStates, within } from './skill-state.mjs'
+import { openCodeLayers, openCodePlaces, openCodeRoots, openCodeStateOf } from './opencode-skills.mjs'
 import { codexList } from './codex-app.mjs'
 import { compareCopies, copyPairs, isComparable, pairKey } from './skill-copies.mjs'
 import { countSkillUses } from './skill-usage.mjs'
@@ -47,7 +48,7 @@ const skillDirSpecs = () => [
   { rel: '.claude/skills', at: path.join(claudeDir(), 'skills') },
   { rel: '.codex/skills', at: path.join(codexDir(), 'skills') },
   { rel: '.pi/agent/skills', at: path.join(piDir(), 'skills') },
-  { rel: '.config/opencode/skills', at: home('.config/opencode/skills') },
+  ...['skills', 'skill'].map(name => ({ rel: `.config/opencode/${name}`, at: path.join(opencodeConfigDir(HOME), name) })),
   { rel: '.gemini/skills', at: home('.gemini/skills') },
   { rel: '.gemini/config/skills', at: home('.gemini/config/skills') },
 ]
@@ -56,17 +57,17 @@ export const TOOL_SKILL_DIRS = {
   'claude-code': ['.claude/skills'],
   codex: ['.agents/skills', '.codex/skills'],
   pi: ['.agents/skills', '.pi/agent/skills'],
-  opencode: ['.agents/skills', '.claude/skills', '.config/opencode/skills'],
+  opencode: ['.agents/skills', '.claude/skills', '.config/opencode/skills', '.config/opencode/skill', '.opencode/skills'],
   antigravity: ['.agents/skills', '.gemini/skills', '.gemini/config/skills'],
 }
-const STATE_TOOLS = ['claude-code', 'codex'] // the ones whose own rules for on and off are known
+const STATE_TOOLS = ['claude-code', 'codex', 'opencode'] // the ones whose own rules for on and off are known
 // Files a tool runs by itself, like hooks, but which are plugins to that tool: [agent, folder, what it calls them]
 const addOnDirs = () => [
   ['pi', path.join(piDir(), 'extensions'), 'extension'],
   ['opencode', home('.config/opencode/plugins'), 'plugin'],
 ]
-const REPO_SKILL_DIRS = ['.claude/skills', '.agents/skills', '.codex/skills', '.gemini/skills']
-const NESTED_SKILL_DIRS = REPO_SKILL_DIRS.slice(0, 3) // Claude Code and Codex also read these in every folder between the project and where they start
+const NESTED_SKILL_DIRS = ['.claude/skills', '.agents/skills', '.codex/skills', '.opencode/skills'] // Claude Code, Codex and OpenCode also read theirs in every folder between the project and where they start
+const REPO_SKILL_DIRS = [...NESTED_SKILL_DIRS, '.gemini/skills']
 const REPO_FILES = [
   ['CLAUDE.md', 'claude-code'], ['.claude/CLAUDE.md', 'claude-code'], ['.claude/settings.json', 'claude-code'], ['.claude/settings.local.json', 'claude-code'], ['.mcp.json', 'claude-code'],
   ['AGENTS.md', 'shared'], ['.codex/AGENTS.md', 'codex'], ['.codex/config.toml', 'codex'], ['GEMINI.md', 'antigravity'],
@@ -153,6 +154,8 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const byReal = new Map()
   const brokenLinks = []
   const visited = new Set()
+  const where = { home: HOME, cwd: path.resolve(cwd), project: found }
+  const openCodeDirs = new Set(openCodeRoots(where).map(({ dir }) => realOf(dir))) // not by name: a moved Claude Code folder is not one of them
   const skillDirs = [...skillDirSpecs().map(({ rel, at }) => ({ dir: rel, at, scope: 'global' })), ...REPO_SKILL_DIRS.map(dir => ({ dir, at: repo(dir), scope: 'repo' })),
     ...dirsBetween(cwd, project.root).slice(1).flatMap(folder => NESTED_SKILL_DIRS.map(dir => ({ dir, at: path.join(folder, dir), scope: 'repo', nested: true })))]
   // What says that skills belong together: tui-groups.mjs makes groups of it.
@@ -209,25 +212,25 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
           loaded: {}, // asked and answered; null = never asked
           linked: {}, // found in a folder this tool reads
           disabledIn: {},
-          states: {}, // what skill-state.mjs says for Claude Code and Codex, null where that tool does not have it
+          states: {}, // what skill-state.mjs and opencode-skills.mjs say for Claude Code, Codex and OpenCode, null where that tool does not have it
           shared: false,
         })
       }
       const skill = byReal.get(real)
       const place = scope === 'repo' ? skill.inProject ||= { linked: {}, disabledIn: {}, states: {} } : skill
       if (scope === 'global' && dir === '.agents/skills') skill.shared = true
-      const readers = Object.keys(TOOL_SKILL_DIRS).filter(tool => TOOL_SKILL_DIRS[tool].includes(dir) && (!nested || STATE_TOOLS.includes(tool))), link = lst.isSymbolicLink()
+      const readers = Object.keys(TOOL_SKILL_DIRS).filter(tool => tool === 'opencode' ? openCodeDirs.has(realOf(at)) : TOOL_SKILL_DIRS[tool].includes(dir) && (!nested || STATE_TOOLS.includes(tool))), link = lst.isSymbolicLink()
       for (const tool of readers) place.linked[tool] = true
       skill.entries.push({ path: tilde(p), folder: name, scope, link, tools: readers })
       if (link && scope === skill.scope && !standardDirs.has(path.dirname(real))) skill.cues.folder = tilde(path.dirname(real))
     }
   }
   const skills = [...byReal.values()].sort((a, b) => a.name.localeCompare(b.name))
-  const where = { home: HOME, cwd: path.resolve(cwd), project: found }
   const layers = claudeFacts(where), places = new Map()
   // Outside of this project only the user's own settings count.
   const ownLayers = layers.filter(l => l.kind === 'user' || globalReal.has(realOf(fromTilde(l.file))))
-  for (const p of skillPlaces(where)) places.set(p.real, [...(places.get(p.real) || []), p])
+  const openCode = openCodeLayers(where).map(l => ({ ...l, file: l.file && tilde(l.file) })), ownOpenCode = openCode.filter(l => l.scope === 'user')
+  for (const p of [...skillPlaces(where), ...openCodePlaces(where)]) places.set(p.real, [...(places.get(p.real) || []), p])
   for (const s of skills) {
     const all = places.get(realOf(fromTilde(s.path))) || []
     s.places = { own: all.filter(p => p.scope === 'user'), all }
@@ -390,7 +393,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     codexCheckedAt: null,
     codexNative: null, // { names, checkedAt }: the last answer to r, as it was given
     codexUnconfirmed: null, // why Codex could not say which skills are on
-    skillFacts: { layers, ownLayers, codex: codexFacts() },
+    skillFacts: { layers, ownLayers, codex: codexFacts(), openCode, ownOpenCode },
     project,
     skills,
     missingClaudeSkills: [],
@@ -418,12 +421,13 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
 
 /** It is in a folder of Codex, and Codex says it has no such skill. */
 const refused = ({ states: { codex } }) => codex?.checked === 'agent' && codex.value === 'unknown'
-/** Works out what Claude Code and Codex make of every skill, everywhere and in this project. Again when Codex has answered. */
+/** Works out what Claude Code, Codex and OpenCode make of every skill, everywhere and in this project. Again when Codex has answered. */
 function applyStates(state) {
-  const { layers, ownLayers, codex } = state.skillFacts
+  const { layers, ownLayers, codex, openCode, ownOpenCode } = state.skillFacts
+  const statesOf = (places, claude, own) => ({ ...skillStates(places, claude, codex), opencode: openCodeStateOf(places, own) })
   for (const s of state.skills) {
-    const set = (place, places, from) => {
-      place.states = skillStates(places, from, codex)
+    const set = (place, places, from, own) => {
+      place.states = statesOf(places, from, own)
       if (!place.states['claude-code'] && s.shared) { // not in Claude Code, but its settings can already say what will happen there
         const later = claudeState(from, s.name)
         if (later.value === 'off') place.states['claude-code'] = later
@@ -431,10 +435,10 @@ function applyStates(state) {
       place.disabledIn = Object.fromEntries(STATE_TOOLS.filter(t => place.states[t]?.value === 'off').map(t => [t, true]))
       if (refused(place)) place.linked.codex = false
     }
-    if (s.scope !== 'repo') set(s, s.places.own, ownLayers)
-    if (s.inProject) set(s.inProject, s.places.all, layers)
+    if (s.scope !== 'repo') set(s, s.places.own, ownLayers, ownOpenCode)
+    if (s.inProject) set(s.inProject, s.places.all, layers, openCode)
     if (s.scope === 'repo') Object.assign(s, s.inProject) // it exists nowhere else
-    s.statesHere = s.scope === 'repo' ? s.states : skillStates(s.places.all, layers, codex)
+    s.statesHere = s.scope === 'repo' ? s.states : statesOf(s.places.all, layers, openCode)
   }
 }
 
