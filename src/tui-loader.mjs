@@ -14,6 +14,7 @@ import { readMcp, fileReader, jsonReader, codexProjects, parseTomlSections, toml
 import { claudeConfigDir, codexHome, opencodeConfigDir, piAgentDir } from './config-roots.mjs'
 import { claudeState, dirsBetween, skillPlaces, skillStates, within } from './skill-state.mjs'
 import { openCodeLayers, openCodePlaces, openCodeRoots, openCodeStateOf } from './opencode-skills.mjs'
+import { readSafely } from './safe-read.mjs'
 import { codexList } from './codex-app.mjs'
 import { compareCopies, copyPairs, isComparable, pairKey } from './skill-copies.mjs'
 import { countSkillUses } from './skill-usage.mjs'
@@ -183,7 +184,12 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
       if (!exists(md)) continue
       const real = fs.realpathSync(p)
       if (!byReal.has(real)) {
-        const text = readText(md)
+        let text = ''
+        try {
+          const bytes = readSafely(md, { skill: true })
+          if (!bytes) continue // a link to something that may hold a key, or no file: not a skill, and nothing in its folder is looked at
+          text = bytes.toString('utf8')
+        } catch {} // it is there, but cannot be read
         const fm = parseFrontmatter(text)
         const mode = fm['disable-model-invocation'] === 'true' ? 'user' : 'auto'
         let source = { kind: 'unknown', ref: null, record: null }

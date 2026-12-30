@@ -248,3 +248,55 @@ test('the list: a file that cannot be used is no answer, and OpenCode does not f
   assert.deepEqual([s.alpha.states.opencode.value, s.alpha.linked.opencode, s.alpha.disabledIn], ['unknown', true, {}])
   assert.deepEqual([s.moved.linked['claude-code'], s.moved.linked.opencode, s.moved.states.opencode], [true, false, null])
 })
+
+/** What the list says, and which files of this lab were opened for it. */
+function loadNoting(l) {
+  const script = `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'
+    const files = [], { openSync, readFileSync, readdirSync } = fs
+    fs.openSync = (p, ...rest) => { files.push(fs.realpathSync(p)); return openSync(p, ...rest) }
+    fs.readFileSync = (p, ...rest) => { if (typeof p === 'string') try { files.push(fs.realpathSync(p)) } catch {}; return readFileSync(p, ...rest) }
+    fs.readdirSync = (p, ...rest) => { try { files.push(fs.realpathSync(p)) } catch {}; return readdirSync(p, ...rest) }
+    syncBuiltinESMExports()
+    const { loadPhase1, measureMemory } = await import(${LOADER}); const state = loadPhase1(); measureMemory(state)
+    console.log(JSON.stringify({ all: JSON.stringify(state, (k, v) => v instanceof Map ? [...v] : v), skills: state.skills, files }))`
+  return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: l.at('home/work/repo'), env: { HOME: l.home, TMPDIR: l.root, PATH: l.at('bin') }, encoding: 'utf8', timeout: 20000 }))
+}
+const KEYFILE = `---\nname: demo\ndescription: ${CANARY}\n---\n`
+// [name, the file that must stay closed, what demo/SKILL.md or demo is a link to, and any link in between]
+const SKILL_LINKS = [
+  ['to auth.json', 'home/auth.json', 'home/auth.json'],
+  ['to a hidden .auth.json', 'home/.auth.json', 'home/.auth.json'],
+  ['into a hidden folder of tokens', 'home/.session-token/a.md', 'home/.session-token/a.md'],
+  ['through a folder link into one', 'home/.session-token/a.md', 'home/notes/a.md', l => l.link('.session-token', 'home/notes')],
+  ['through a link with such a name to a plain file', 'home/plain.md', 'home/.auth.json', l => l.link('plain.md', 'home/.auth.json')],
+  ['through a link folder with such a name to a plain folder', 'home/plain/a.md', 'home/.session-token/a.md', l => l.link('plain', 'home/.session-token')],
+  ['through a link folder called after secrets', 'home/plain/a.md', 'home/team-secrets/a.md', l => l.link('plain', 'home/team-secrets')],
+]
+for (const dir of ['home/work/repo/.opencode/skills', 'home/.agents/skills', 'home/.claude/skills']) for (const [name, secret, target, more] of SKILL_LINKS) {
+  test(`never opened: SKILL.md in ${dir}, a link ${name}`, t => {
+    const l = lab(t)
+    l.write(secret, KEYFILE); more?.(l); l.link(l.at(target), `${dir}/demo/SKILL.md`); l.skill(`${dir}/fine`)
+    const { all, skills, files } = loadNoting(l)
+    assert.deepEqual(skills.map(s => s.name), ['fine'])
+    assert.ok(!all.includes(CANARY))
+    assert.ok(files.includes(l.at(dir, 'fine/SKILL.md')) || files.includes(l.at(dir, 'fine')), 'what is opened is noted')
+    assert.deepEqual(files.filter(f => f === l.at(secret) || f === l.at(dir, 'demo')), [])
+  })
+}
+test('never opened: a skill folder that is a link into a hidden folder of tokens', t => {
+  const l = lab(t), dir = 'home/work/repo/.opencode/skills'
+  l.write('home/.session-token/SKILL.md', KEYFILE); l.link(l.at('home/.session-token'), `${dir}/demo`)
+  const { skills, files } = loadNoting(l)
+  assert.deepEqual([skills, files.filter(f => f.includes('.session-token'))], [[], []])
+})
+test('a SKILL.md that is a pipe is not waited for', { timeout: 30000 }, t => {
+  const l = lab(t)
+  l.write('home/work/repo/.opencode/skills/demo/x', ''); execFileSync('mkfifo', [l.at('home/work/repo/.opencode/skills/demo/SKILL.md')])
+  assert.deepEqual(loadNoting(l).skills, [])
+})
+test('a skill about secrets is still listed, also as a link, and so is one with a linked SKILL.md', t => {
+  const l = lab(t)
+  l.skill('home/.agents/skills/secret-scanner'); l.link('../../.agents/skills/secret-scanner', 'home/.claude/skills/secret-scanner')
+  l.write('home/notes/review.md', '---\nname: review\ndescription: Reviews.\n---\n'); l.link(l.at('home/notes/review.md'), 'home/.agents/skills/review/SKILL.md')
+  assert.deepEqual(loadNoting(l).skills.map(s => [s.name, s.description, s.entries.length]), [['review', 'Reviews.', 1], ['secret-scanner', 'x', 2]])
+})
