@@ -849,22 +849,27 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const places = new Map(copiesIn(c).map(p => [p.path, p])), C = T.COPIES, col = Math.min(60, Math.max(0, ...paths.map(sw)))
     return !places.size ? paths : paths.map(path => {
       const p = places.get(path)
-      return !p ? path : `${path}${' '.repeat(Math.max(0, col - sw(path)) + 2)}${p.chosen ? C.selected : C[state.copies.get(pairOf(c, p))] || T.VALUE.checking}`
+      return !p ? path : `${path}${' '.repeat(Math.max(0, col - sw(path)) + 2)}${p.chosen ? C.selected : C[c.verdicts?.get(p.real)] || T.VALUE.checking}`
     })
   }
-  /** What is known about the copies can be old. So once a preview is on the screen they are compared again, one at a time, so that a key is answered in between. */
+  /** Does a preview still have to say how the copies compare? Until it has, there is nothing to confirm. */
+  const isComparing = c => c.phase === 'preview' && !!c.toggle && copiesIn(c).length > 0 && !c.compared
+  /**
+   * What the list knows about the copies can be old, so a preview never shows it. Once it is on the screen they are compared, one at a time, so that a key is answered in between.
+   * y works REPEAT_MS after the last answer was drawn: one that comes sooner was pressed before anybody could read it.
+   */
   function compareAgain(c) {
-    if (c.compared !== undefined || !copiesIn(c).length) return
-    c.compared = false
+    if (c.verdicts || !isComparing(c)) return
+    c.verdicts = new Map()
     const todo = [...new Map(copiesIn(c).filter(p => !p.chosen).map(p => [p.real, p])).values()], known = new Map()
     const comparable = dir => { if (!known.has(dir)) known.set(dir, isComparable(dir)); return known.get(dir) }
     setImmediate(function next() {
       if (change !== c || leaving) return
       const p = todo.shift()
-      if (p) { state.copies.set(pairOf(c, p), compareCopies(c.request.real, p.real, comparable)); memo.clear() }
-      c.compared = !todo.length
+      if (p) { const says = compareCopies(c.request.real, p.real, comparable); c.verdicts.set(p.real, says); state.copies.set(pairOf(c, p), says); memo.clear() }
       render()
-      if (!c.compared) setImmediate(next)
+      if (todo.length) return void setImmediate(next)
+      setTimeout(() => setImmediate(() => { if (change === c && !leaving) { c.compared = true; render() } }), REPEAT_MS) // keys that are waiting go first
     })
   }
   function toggleLines(c, { say, facts, warn, gap }) {
@@ -966,7 +971,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     ])
     return out
   }
-  const confirmable = () => change.phase === 'preview' && !!(change.toggle ? change.plan?.ok && !change.applying : change.undo ? change.rows && !change.blocked.length : change.actions.length)
+  const confirmable = () => change.phase === 'preview' && !!(change.toggle ? change.plan?.ok && !change.applying && !isComparing(change) : change.undo ? change.rows && !change.blocked.length : change.actions.length)
 
   // ---- files ----
   const previews = new Map() // what was read from files, and what was made of it, until the next refresh
@@ -1077,7 +1082,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (said === 'theme') return say(S.theme(themeTitle(theme), THEMES.indexOf(theme) + 1, THEMES.length))
     if (phase === 'idle' && ['turnedOn', 'turnedOff', 'undone'].includes(said)) return say(S[said])
     if (phase === 'help') return say(S.help)
-    if (phase === 'preview' && change.toggle) return !change.plan || change.applying ? say(S.waiting(change.toggle.bulk && !change.plan?.codex ? T.LABEL.checkingSkills : T.LABEL.checkingCodex)) : change.plan.ok ? say(S.preview) : say(S.cannot, null, 'attention')
+    if (phase === 'preview' && change.toggle) return !change.plan || change.applying ? say(S.waiting(change.toggle.bulk && !change.plan?.codex ? T.LABEL.checkingSkills : T.LABEL.checkingCodex)) : isComparing(change) ? say(S.waiting(T.LABEL.checkingSkills)) : change.plan.ok ? say(S.preview) : say(S.cannot, null, 'attention')
     if (phase === 'preview') return change.undo ? say(S.undoPreview) : say(S.preview)
     if (phase === 'result') return !change.ok ? say(S.failed, null, 'attention') : say(change.undo ? S.fixed : S.undone)
     if (reader) return say(preview(reader.id).redactedCount ? S.hiddenFile : S.file)
@@ -1105,7 +1110,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const { cols, rows } = size(), C = surfaces(tab, theme, mode), W = widths(), small = tooSmall({ cols, rows }), phase = change.phase, covered = !['idle', 'working'].includes(phase), ascii = !utf8
     const v = view(), k = kindNow(), split = !!(find || k.list) // split: there is a second column
     const back = Array.from({ length: rows }, () => Array(cols).fill(C.bg)), pieces = []
-    const info = { theme, set, ascii, cols, rows, ambiguous, measured, background: mode, images, cell, scope, small, mode: 'columns', phase, widths: W, tab, kind, focus, split, page: focus || find ? listKey() : `${tab}:`, sel: focus || find ? v.row?.id || null : k.id, item: v.row?.id || null, index: 0, items: 0, filter: find ? find.q : null, typing, icons: [], tabs: [], kinds: [], list: [], heads: [], facts: [], foot: [], area: null, speech: null, detail: null, density: 0, position: '', summary: null, title: '', ready: !refreshing && !Object.values(state.loading).some(Boolean) && phase !== 'working' && !(phase === 'preview' && change.toggle && (!change.plan || change.applying || copiesIn(change).length && !change.compared)), settled: !resting }
+    const info = { theme, set, ascii, cols, rows, ambiguous, measured, background: mode, images, cell, scope, small, mode: 'columns', phase, widths: W, tab, kind, focus, split, page: focus || find ? listKey() : `${tab}:`, sel: focus || find ? v.row?.id || null : k.id, item: v.row?.id || null, index: 0, items: 0, filter: find ? find.q : null, typing, icons: [], tabs: [], kinds: [], list: [], heads: [], facts: [], foot: [], area: null, speech: null, detail: null, density: 0, position: '', summary: null, title: '', ready: !refreshing && !Object.values(state.loading).some(Boolean) && phase !== 'working' && !(phase === 'preview' && change.toggle && (!change.plan || change.applying || isComparing(change))), settled: !resting }
     const fill = (x, y, w, h, c) => { for (let r = Math.max(0, y); r < Math.min(rows, y + h); r++) back[r].fill(c, Math.max(0, x), Math.min(cols, x + w)) }
     const put = (row, x, t, ink = 'body', bold = false) => { if (row >= 0 && row < rows && x < cols && t) pieces.push({ row, x, t, ink: C[ink] || ink, bold }) }
     /** Words, cut to w cells. Gives the cell after them. raw: lines of a file, which the gate has already cleaned. */
@@ -1597,8 +1602,9 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   function handleWorking(k, nav) {
     if (STEP[nav]) move(STEP[nav]())
     else if (k === 'q') quit(0)
-    else if (k === '\x1b') { stopPlanning(); change = { phase: 'idle' } }
+    else if (k === '\x1b') cancelWorking()
   }
+  function cancelWorking() { stopPlanning(); change = { phase: 'idle' }; said = null }
   function handle(k) {
     act(k)
     const last = undo.at(-1)
@@ -1606,6 +1612,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   }
   function act(k) {
     if (k === '\x03') return quit(130)
+    if (change.phase === 'working' && k === '\x1b') return cancelWorking() // also below the notice: it stops something, and nothing may be written after it
     if (tooSmall()) { if (k === 'q') quit(0); return } // no key may act on a page that nobody sees
     const saidBefore = said
     said = null

@@ -2926,6 +2926,7 @@ def skill_delete(cols, rows):
         write(at(f'{d}/sealed/.env'), 'A=1\n'); os.mkfifo(at(f'{d}/pipe/wait'))
     said = lambda n, *labels: all(a.says(f'~/{d}/{n} {label}') for d, label in zip(places, labels))
     left = lambda n: [os.path.lexists(at(f'{d}/{n}')) for d in places]
+    contents_of = lambda n: [read(at(f'{d}/{n}/SKILL.md')) for d in places] + [read(settings), read(config)]
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
         def press(n, k):
             while a.ready().st['phase'] != 'idle':
@@ -2934,6 +2935,21 @@ def skill_delete(cols, rows):
         press('tri', b'd'); snapshot(a, 'delete-copies'); ok('three copies: each says what it is', said('tri', 'selected', 'different content', 'same content') and 'y apply' in a.keys_shown(), a.text())
         a.key(b'y').ready(); ok('y deletes all three, as it says', left('tri') == [False] * 3, a.text()); a.key(b'u').ready(); ok('and u brings them back', left('tri') == [True] * 3, a.text())
         md('.codex/skills/tri', 'Edited.'); press('tri', b'd'); ok('what was known before is looked at again', said('tri', 'selected', 'different content', 'different content'), a.text())
+        def early(k):
+            """Opens the preview with k, and presses y with it, as soon as it is there, and as soon as the last answer is. Gives the frames without y, those with it, and all that was drawn."""
+            while a.ready().st['phase'] != 'idle':
+                a.key(ESC)
+            a.home().open('cat:skills').goto_first().goto('skill:~/.claude/skills/tri'); states, raw = len(a.states), len(a.raw)
+            os.write(a.m, k + b'y'); a.wait(lambda: a.st['phase'] == 'preview', 5, 'the preview'); os.write(a.m, b'y')
+            a.wait(lambda: 'checking…' not in a.pane(), 5, 'the answers'); os.write(a.m, b'y'); a.ready()
+            frames = [f for f in map(json.loads, a.states[states:].decode().splitlines()) if f['phase'] == 'preview']; has_y = lambda f: any(x['key'] == 'y' for x in f['foot'])
+            return [f for f in frames if not f['ready'] and not has_y(f)], [f for f in frames if has_y(f)], a.raw[raw:].decode()
+        for k in (b'd', b'o'):
+            md('.codex/skills/tri', 'Body.'); press('tri', b'd'); known = said('tri', 'selected', 'different content', 'same content'); md('.codex/skills/tri', 'Edited.'); now = contents_of('tri'); waits, takes, drawn = early(k)
+            ok(f'{k.decode()}: what the list knew is not shown, only that it is being checked', known and len(re.findall('skills/tri +checking…', drawn)) >= 2 and not re.search('skills/tri +same content', drawn), (known, drawn[-1500:]))
+            ok(f'{k.decode()}: y is not there before the copies were compared, and does nothing', len(waits) >= 3 and takes and all(f['ready'] for f in takes) and a.st['page'] == 'change:preview' and contents_of('tri') == now and not os.path.exists(backups), (len(waits), len(takes), a.text()))
+            ok(f'{k.decode()}: then the preview says how they compare, and y is there', said('tri', 'selected', 'different content', 'different content') and 'y apply' in a.keys_shown(), a.text())
+            a.key(b'y').ready(); ok(f'{k.decode()}: and works', a.st['page'] == 'change:result' and os.path.exists(backups), a.text()); a.key(b'u').ready(); ok(f'{k.decode()}: and u undoes it', contents_of('tri') == now and not os.path.exists(backups), a.text())
         press('tri', b'o'); snapshot(a, 'toggle-copies'); ok('o asks first, with the same words', a.st['page'] == 'change:preview' and said('tri', 'selected', 'different content', 'different content') and a.says('more than one skill with this name') and left('tri') == [True] * 3 and not os.path.exists(backups), a.text())
         a.key(TAB).ready(); ok('Tab: one tool with one copy has nothing to compare', a.says('For only Claude Code') and not a.says('different content'), a.text())
         for n in ('sealed', 'pipe'):
@@ -3029,6 +3045,8 @@ def skill_toggle(cols, rows):
         asks(); hold(); a.keys(b'o', DOWN, b''.join((b'y', ENTER, b'oduf', TAB, b'pr/?t', RIGHT, LEFT, BKSP, b'y', ENTER))); ok('no other key does anything meanwhile', a.st['phase'] == 'working' and a.st['tab'] == 'all' and a.st['scope'] == 'global' and a.st['filter'] is None, a.st); go_on(); do()
         ok('none of them is taken for an answer to the preview that opens, about the right skill', a.st['page'] == 'change:preview' and 'Turn off manual-1' in a.pane() and untouched(), a.text()); do(ESC); ok('and the cursor is back on it', a.st['sel'] == ASKS, a.st['sel'])
         both(); was = a.text(); hold(); a.keys(b'o', ESC); ok('Esc stops it, back to the same screen', a.st['phase'] == 'idle' and a.text() == was, a.text()); go_on(); time.sleep(1.2); a.keys(DOWN, UP); ok('and nothing is written later', untouched() and a.text() == was, a.text())
+        for name, k in (('Esc', [ESC]), ('Esc after other keys', [b'y', ENTER, b'o', ESC])):
+            both(); was = a.text(); hold(); a.key(b'o'); a.resize(80, 24); a.keys(*k); ok(f'{name} stops it in a window that is too small as well', a.st['small'] and a.st['phase'] == 'idle', a.st); go_on(); time.sleep(1.2); a.resize(cols, rows); ok(f'{name}: and nothing is written there', untouched() and a.text() == was, a.text())
         fake_codex(CODEX_LOADS)
 
         # u, once something is different
