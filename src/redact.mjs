@@ -155,7 +155,7 @@ function redactUrl(origin, rest, hide) {
   })
 }
 
-function firstFlagBoundary(text, from, end) {
+function firstFlagBoundary(text, from, end, listed) {
   for (let i = from; i < end; i++) {
     const ch = text[i]
     if (ch === '"' || ch === "'" || ch === '`') {
@@ -170,7 +170,7 @@ function firstFlagBoundary(text, from, end) {
       i = close - 1
       continue
     }
-    if (SEPARATOR.test(ch) && isSeparatorBoundary(text, i, '', [])) return i
+    if (SEPARATOR.test(ch) && isSeparatorBoundary(text, i, '', [], listed)) return i
   }
   return end
 }
@@ -196,14 +196,20 @@ function redactFlags(out, hide) {
     if (match[1] && match[3] !== '=' && /^[,\]](?:\s|$|["'])/.test(out.slice(from, from + 2))) continue
     FLAG_VALUE.lastIndex = from
     if (!FLAG_VALUE.test(out)) continue
-    let end = FLAG_VALUE.lastIndex
+    const word = FLAG_VALUE.lastIndex
+    let end = word
     // Keep the enclosing command or argument quote, unless the shell word continues.
     while (literal && literal.index + literal[0].length <= match.index) literal = literals.next().value
     if (literal && literal.index < match.index) {
       const close = literal.index + literal[0].length - 1
       if (close >= from && out[close] === out[literal.index] && /[\s,\]]/.test(out[close + 1] ?? ' ')) end = Math.min(end, close)
     }
-    end = Math.min(end, firstFlagBoundary(out, from, end))
+    // A login is all of its shell word: a password can hold any character. Only an operator at its end is not a part of it.
+    if (login) {
+      const next = /[,;&|]["']?-{0,2}([A-Za-z_][\w.-]{0,120})(?::=|={1,3}|:)$/.exec(out.slice(Math.max(from, end - 130), end))
+      if (next && isSecretName(next[1])) end = word // NAME= right before the quote that ends here: with the name hidden nothing would tell that a value comes behind it
+      while (end - 1 > from && SEPARATOR.test(out[end - 1]) && out[end - 2] !== '\\') end--
+    } else end = Math.min(end, firstFlagBoundary(out, from, end, isListed(out, match.index)))
     for (; counted < from; counted++) { if (out[counted] === '(') depth++; else if (out[counted] === ')' && depth) depth-- }
     end = beforeClosing(out, from, end, depth)
     const value = out.slice(from, end)
@@ -245,27 +251,32 @@ function bracketEnd(text, at) {
   return -1
 }
 
-function startsSecretAssignment(text, at) {
+/** Is what starts here an entry of a list, such as (--a=1,--b=2), and not a word of a command? */
+const isListed = (text, at) => /[([{,]\s*["']?$/.test(text.slice(Math.max(0, at - 8), at))
+
+// listed: the value before it is an entry of a list, so any flag starts the next one. In a command a value can hold ",-more" itself, so only NAME=value with the name of a secret counts there.
+function startsSecretAssignment(text, at, listed) {
   let i = at
   while (i < text.length && /[ \t([{"'`]/.test(text[i])) i++
   const head = text.slice(i, i + 150)
   const named = /^([A-Za-z_][\w.-]{0,120})\s*(?::=|={1,3}|:)/.exec(head)
   if (named && isSecretName(named[1])) return true
-  return /^--?[A-Za-z](?:[\w-]|\.(?=\w)){0,80}\s*(?:=|\s)/.test(head)
+  const flag = /^--?([A-Za-z](?:[\w-]|\.(?=\w)){0,80})\s*(=|\s)/.exec(head)
+  return !!flag && (listed && !flag[1].includes('.') || (listed || flag[2] === '=') && isSecretName(flag[1]))
 }
 
-function isSeparatorBoundary(text, pos, enclosing, brackets) {
+function isSeparatorBoundary(text, pos, enclosing, brackets, listed) {
   let i = pos
   while (i < text.length && SEPARATOR.test(text[i])) i++
   if (i >= text.length || /\s/.test(text[i]) || text[i] === enclosing) return true
   const ch = text[i]
   if (ch === ')' || ch === ']' || ch === '}') return brackets[brackets.length - 1] === ch
-  return startsSecretAssignment(text, i)
+  return startsSecretAssignment(text, i, listed)
 }
 
 // End of an assignment value, stopping at the closing delimiter of an enclosing
 // quoted or backtick span and before separators that start another assignment or flag.
-function assignmentValueEnd(text, start, enclosing, brackets) {
+function assignmentValueEnd(text, start, enclosing, brackets, listed) {
   let pos = start
   while (pos < text.length) {
     const ch = text[pos]
@@ -282,12 +293,12 @@ function assignmentValueEnd(text, start, enclosing, brackets) {
         if (/[\w]/.test(text[pos + 1] ?? '')) { pos++; continue }
         break
       }
-      if (startsSecretAssignment(text, pos + 1)) break
+      if (startsSecretAssignment(text, pos + 1, listed)) break
       pos = end + 1
       continue
     }
     if (OPEN_BRACKET[ch]) {
-      if (pos > start && startsSecretAssignment(text, pos + 1)) break
+      if (pos > start && startsSecretAssignment(text, pos + 1, listed)) break
       const end = bracketEnd(text, pos)
       pos = end < 0 ? text.length : end
       continue
@@ -297,7 +308,7 @@ function assignmentValueEnd(text, start, enclosing, brackets) {
       pos++
       continue
     }
-    if (pos > start && SEPARATOR.test(ch) && isSeparatorBoundary(text, pos, enclosing, brackets)) break
+    if (pos > start && SEPARATOR.test(ch) && isSeparatorBoundary(text, pos, enclosing, brackets, listed)) break
     pos++
   }
   return pos > start ? pos : -1
@@ -337,7 +348,7 @@ function redactAssignments(text, hide) {
       continue
     }
     const enclosing = !q && (quoteState === '"' || quoteState === "'" || quoteState === '`') ? quoteState : ''
-    const end = assignmentValueEnd(text, match.index + m.length, enclosing, brackets)
+    const end = assignmentValueEnd(text, match.index + m.length, enclosing, brackets, isListed(text, match.index))
     if (end < 0) continue
     const value = text.slice(match.index + m.length, end)
     re.lastIndex = end

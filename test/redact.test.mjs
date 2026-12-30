@@ -2036,3 +2036,30 @@ test('redactRule: what a hook reacts to holds no part of a secret, however it is
   for (const part of ['"', "'", '\\', '"\\', '(', '--token )', '-u "a:', "-p 'a ", '--a.']) redactRule(`Bash(${long(part)})`)
   assert.ok(performance.now() - started < 5000, 'long rules must not hang the screen')
 })
+
+test('a comma and a dash inside a value are a part of it, and between the entries of a list they are not', () => {
+  for (const [text, says] of [
+    ['curl -u bob:a,-TailCanary https://example.com', 'curl -u <REDACTED> https://example.com'],
+    ['curl --user=bob:a,--TailCanary x', 'curl --user=<REDACTED> x'],
+    ['curl -u bob:a,-Tail=Canary x', 'curl -u <REDACTED> x'],
+    ['curl -u bob:a;-TailCanary x', 'curl -u <REDACTED> x'],
+    ['curl -u bob:"a",-TailCanary x', 'curl -u <REDACTED> x'],
+    ['(cd x; curl -u bob:a,-TailCanary)', '(cd x; curl -u <REDACTED>)'],
+    ['sh -c "curl -u bob:a,-TailCanary" x', 'sh -c "curl -u <REDACTED>" x'],
+    ['curl -u bob:Canary; ls', 'curl -u <REDACTED>; ls'],
+    ["'-u bob:,token=',Canary x'", "'-u <REDACTED>"],
+    ['curl -u bob:a,secretCanary= x', 'curl -u <REDACTED> x'],
+    ['run --token a,-TailCanary y', 'run --token <REDACTED> y'],
+    ['run --token=a,--TailCanary y', 'run --token=<REDACTED> y'],
+    ['run --token a,--Tail=Canary y', 'run --token <REDACTED> y'],
+    ['run --password a|-TailCanary y', 'run --password <REDACTED> y'],
+    ['API_KEY=a,-TailCanary run', 'API_KEY=<REDACTED> run'],
+    ['(--a=1,--token ,-a.Canary x', '(--a=1,--token <REDACTED> x'],
+    ['(--token=Canary,--b=2)', '(--token=<REDACTED>,--b=2)'],
+    ['(--a=1,--token=Canary,--b=2)', '(--a=1,--token=<REDACTED>,--b=2)'],
+    ['[--token=Canary,--b=2]', '[--token=<REDACTED>,--b=2]'],
+    ['["--token=Canary","--b=2"]', '["--token=<REDACTED>","--b=2"]'],
+    ['run --token=Canary,--password=Canary', 'run --token=<REDACTED>,--password=<REDACTED>'],
+  ]) assert.equal(redactInline(text), says)
+  for (const rule of ['-u bob:a,-TailCanary', '"-ubob:a,-TailCanary"', '-p a,-TailCanary', '--token a,-TailCanary']) assert.doesNotMatch(redactInline(redactRule(`Bash(curl ${rule} x)`)), /Canary/, rule)
+})

@@ -1866,3 +1866,12 @@ test('the TUI loader redacts dotted flags, quoted values with spaces, and keeps 
   ])
   assert.doesNotMatch(JSON.stringify(phase1), /Canary/)
 })
+
+test('hooks --json hides a login whose password holds a comma and a dash', t => {
+  const fx = configFixture(t, 'login')
+  fx.write('.claude/settings.json', { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'curl -u bob:a,-TailCanary https://example.com', if: 'Bash(curl -u bob:a,-TailCanary *)' }] }] } })
+  assert.deepEqual(inventoryCommand(fx, 'hooks').map(r => r.what), ['PreToolUse: curl -u <REDACTED> https://example.com'])
+  const { phase1 } = fx.run()
+  assert.equal(phase1.hooks[0].only, 'Bash(curl -u <REDACTED> *)')
+  assert.doesNotMatch(JSON.stringify(phase1), /TailCanary/)
+})
