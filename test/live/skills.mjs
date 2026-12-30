@@ -1,6 +1,7 @@
-// Compares mamemop with the real Claude Code and the real Codex. Not part of `npm test`: it needs both on PATH, and macOS.
+// Compares mamemop with the real Claude Code, the real Codex and the real OpenCode. Not part of `npm test`: it needs the first two on PATH (the last one only for its own case), and macOS.
 //   node test/live/skills.mjs --case state [--only <shape>]    what is on and off, against the lists of the agents
 //   node test/live/skills.mjs --case toggle [--only <shape>]   turning a skill on or off, against the lists of the agents before, after and once undone
+//   node test/live/skills.mjs --case opencode [--only <shape>] the same with OpenCode, against the skills it tells the model about
 //   node test/live/skills.mjs --case delete [--only <shape>]   deleting a skill, against the same lists; also from another volume (a disk image that is made and detached again) and one that Git tracks
 //   node test/live/skills.mjs --case write [--only <shape>]    Codex edits config.toml for a change, and the undo gives every byte and attribute back
 //   node test/live/skills.mjs --case fuzz                      random orders of changes, deletes and installs: 2000 with Claude Code, 400 with both
@@ -23,7 +24,7 @@ const REAL_HOME = os.homedir()
 const arg = name => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1] }
 if (process.platform !== 'darwin') { console.log('skipped: this needs the macOS sandbox'); process.exit(0) }
 const CASE = arg('--case')
-if (!['state', 'toggle', 'delete', 'write', 'fuzz', 'full', 'race'].includes(CASE)) { console.error('usage: node test/live/skills.mjs --case state|toggle|delete|write|fuzz|full|race [--only <shape>]'); process.exit(2) }
+if (!['state', 'toggle', 'opencode', 'delete', 'write', 'fuzz', 'full', 'race'].includes(CASE)) { console.error('usage: node test/live/skills.mjs --case state|toggle|opencode|delete|write|fuzz|full|race [--only <shape>]'); process.exit(2) }
 
 const LAB = fs.realpathSync(fs.mkdtempSync('/private/tmp/mm-live.'))
 const PROFILE = path.join(LAB, 'sandbox.sb')
@@ -31,15 +32,23 @@ const own = (...parts) => JSON.stringify(path.join(REAL_HOME, ...parts))
 fs.writeFileSync(PROFILE, `(version 1)
 (allow default)
 (deny file-write* (subpath ${own()}))
-(deny file-read* (subpath ${own('.claude')}) (subpath ${own('.agents')}) (literal ${own('.claude.json')}) (literal ${own('.codex/auth.json')}) (literal ${own('.codex/config.toml')}) (literal ${own('.codex/hooks.json')}) (subpath ${own('Library/Keychains')}))
+(deny file-read* (subpath ${own('.claude')}) (subpath ${own('.agents')}) (subpath ${own('.config/opencode')}) (subpath ${own('.local/share/opencode')}) (literal ${own('.claude.json')}) (literal ${own('.codex/auth.json')}) (literal ${own('.codex/config.toml')}) (literal ${own('.codex/hooks.json')}) (subpath ${own('Library/Keychains')}))
 (allow process-exec (literal "/bin/ps") (with no-sandbox))
 (deny process-exec (literal "/usr/bin/security"))
 `)
 
 // ---- a model that always says "ok" ----
+const told = new Map() // for each lab, by the key it sends: everything OpenCode sent to the model
+function asOpenAI(req, res, body) {
+  const lab = req.headers.authorization?.replace('Bearer ', ''), part = (delta, more = {}) => `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'lab', choices: [{ index: 0, delta, finish_reason: null, ...more }] })}\n\n`
+  told.set(lab, [...(told.get(lab) ?? []), body])
+  res.writeHead(200, { 'content-type': 'text/event-stream' })
+  res.end(`${part({ role: 'assistant', content: 'ok' })}${part({}, { finish_reason: 'stop' })}data: [DONE]\n\n`)
+}
 const server = http.createServer((req, res) => {
   let body = ''
   req.on('data', d => { body += d }).on('end', () => {
+    if (req.url.endsWith('/chat/completions')) return asOpenAI(req, res, body)
     if (!req.url.includes('/v1/messages') || req.url.includes('count_tokens')) { res.writeHead(req.url.includes('count_tokens') ? 200 : 404, { 'content-type': 'application/json' }); return res.end('{"input_tokens":1}') }
     let asked = {}
     try { asked = JSON.parse(body) } catch {}
@@ -138,7 +147,8 @@ const find = (name, dirs = process.env.PATH.split(':')) => dirs.map(d => path.jo
 const REAL_CODEX = fs.realpathSync(find('codex') || assert.fail('codex is not on PATH')), REAL_CLAUDE = fs.realpathSync(find('claude') || assert.fail('claude is not on PATH'))
 const BIN = path.join(LAB, 'bin'), BASE_BIN = path.join(LAB, 'base-bin'), BASE_PATH = `${BASE_BIN}:/usr/bin:/bin:/usr/sbin:/sbin`, PATH = `${BIN}:${BASE_PATH}`
 link(process.execPath, path.join(BASE_BIN, 'node')); link(REAL_CLAUDE, path.join(BASE_BIN, 'claude')); link(REAL_CODEX, path.join(BIN, 'codex'))
-const envOf = (l, more = {}) => ({ HOME: l.home, PATH, TMPDIR: l.tmp, TERM: 'xterm-256color', LANG: 'en_US.UTF-8', SHELL: '/bin/bash', USER: 'lab', ANTHROPIC_API_KEY: 'lab-dummy', ANTHROPIC_BASE_URL: MODEL, OPENAI_API_KEY: 'lab-dummy', DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ...more })
+if (CASE === 'opencode') link(fs.realpathSync(find('opencode') || find('opencode', [path.join(REAL_HOME, '.opencode/bin')]) || assert.fail('opencode is not on PATH')), path.join(BIN, 'opencode'))
+const envOf = (l, more = {}) => ({ HOME: l.home, PATH, TMPDIR: l.tmp, TERM: 'xterm-256color', LANG: 'en_US.UTF-8', SHELL: '/bin/bash', USER: 'lab', ANTHROPIC_API_KEY: 'lab-dummy', ANTHROPIC_BASE_URL: MODEL, OPENAI_API_KEY: 'lab-dummy', DISABLE_AUTOUPDATER: '1', OPENCODE_DISABLE_AUTOUPDATE: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ...more })
 function run(l, cwd, env, ...command) { return runFor(60000, l, cwd, env, ...command) }
 function runFor(timeout, l, cwd, env, ...command) {
   return new Promise(resolve => {
@@ -165,6 +175,13 @@ async function codexSkills(l, cwd, env) {
   const { result } = await ask(2, 'skills/list', { cwds: [cwd], forceReload: true })
   child.kill(); await new Promise(done => child.on('close', done))
   return new Map(result.data[0].skills.filter(s => ['user', 'repo'].includes(s.scope)).map(s => [fs.realpathSync(s.path), s.enabled ? 'on' : 'off']))
+}
+/** Ids of the skills that OpenCode tells the model about, from the first message of a chat. With all of them off there is no list. */
+async function openCodeSkills(l, cwd) {
+  told.delete(path.basename(l.root))
+  const { code, out, err } = await run(l, cwd, {}, 'opencode', 'run', '--standalone', '--model', 'lab/lab', 'hi'), chat = (told.get(path.basename(l.root)) ?? []).map(text => JSON.parse(text)).find(m => m.tools?.length) // the other one is about a title
+  assert.ok(code === 0 && chat, `OpenCode ended with ${code} and did not ask the model: ${(err || out).slice(0, 300)}`)
+  return new Set([...JSON.stringify(chat.messages).matchAll(/<id>(.*?)<\/id>/g)].map(m => m[1]))
 }
 /** Every file, folder and link below these folders, with contents and modes. */
 function fingerprint(...roots) {
@@ -300,7 +317,7 @@ const TOGGLE = `const C = await import(${ENGINE}), { planSkill } = await import(
 const LATER = l => ({ [l.user]: ['"mine": 1', '"mine": 2'], [l.local]: ['"mine": 1', '"mine": 2'], [configOf(l)]: ['# mine', '# mine too'] })
 // name: { set: what is set up, as in SHAPES, folder, scope, who, action, no: why it has to be refused, note: a note it has to have }
 const TOGGLED = {}
-for (const [scope, folder] of [['user', 'alpha'], ['repo', 'rskill']]) for (const who of ['both', 'claude-code', 'codex']) for (const action of ['off', 'on']) {
+for (const [scope, folder] of [['user', 'alpha'], ['repo', 'rskill']]) for (const who of ['all', 'claude-code', 'codex']) for (const action of ['off', 'on']) {
   TOGGLED[`${scope}-${who}-${action}`] = { folder, scope, who, action, set(l) {
     if (action === 'off') return
     settings(scope === 'user' ? l.user : l.local, { [folder]: 'off', beta: 'name-only' })
@@ -349,7 +366,7 @@ Object.assign(TOGGLED, {
   'same-name': { folder: 'solo', scope: 'repo', who: 'claude-code', note: 'same-name', set: l => skill(path.join(l.repo, '.claude/skills/solo')) },
 })
 async function toggles(l, bad, name) {
-  const { set, folder = 'alpha', scope = 'user', who = 'both', action = 'off', no, note, later } = TOGGLED[name], more = set(l) || {}, cwd = [more.cwd || l.repo].flat()[0], env = more.env || {}, hasCodex = more.codex !== false
+  const { set, folder = 'alpha', scope = 'user', who = 'all', action = 'off', no, note, later } = TOGGLED[name], more = set(l) || {}, cwd = [more.cwd || l.repo].flat()[0], env = more.env || {}, hasCodex = more.codex !== false
   const claudeDir = env.CLAUDE_CONFIG_DIR || path.join(l.home, '.claude'), codexDir = env.CODEX_HOME || path.join(l.home, '.codex')
   const files = [path.join(claudeDir, 'settings.json'), path.join(codexDir, 'config.toml'), l.shared, l.local, path.join(l.root, 'wt/.claude/settings.local.json')], there = files.filter(fs.existsSync)
   for (const f of there) { fs.chmodSync(f, 0o640); sh('/usr/bin/xattr', '-w', 'com.example.tag', 'red', f); sh('/bin/chmod', '+a', 'everyone allow read', f) }
@@ -385,6 +402,62 @@ async function toggles(l, bad, name) {
   return `${plan.changes.length} change${plan.changes.length > 1 ? 's' : ''}${later ? ', undone around later edits' : ''}`
 }
 
+// ---- the same with OpenCode, whose settings have a comment and a key of a provider ----
+const openCodeDir = l => path.join(l.home, '.config/opencode'), CORE = l => `"model": "lab/lab",
+  "provider": { "lab": { "npm": "@ai-sdk/openai-compatible", "options": { "baseURL": "${MODEL}/v1", "apiKey": "${path.basename(l.root)}" }, "models": { "lab": {} } } }`
+const conf = (more = '', name = 'opencode.json') => l => write(path.join(openCodeDir(l), name), `{\n  ${CORE(l)}${more && `,\n  ${more}`}\n}\n`), inRepo = text => l => write(path.join(l.repo, 'opencode.json'), text)
+const DENY = '"permission": { "skill": { "alpha": "deny" } }', rules = (...all) => `"permissions": [${all.map(([resource, effect]) => `{ "action": "skill", "resource": "${resource}", "effect": "${effect}" }`).join(', ')}]`
+// name: { set, folder, scope, who, action, no, note } as in TOGGLED; file: the one that has to change (default opencode.json); via: how
+const OPENCODE = {
+  plain: { set: conf() },
+  'all-tools': { who: 'all', set: conf() },
+  on: { action: 'on', set: conf(DENY) },
+  'jsonc-comment': { file: 'opencode.jsonc', set: conf('// mine\n  "permission": { "bash": "allow", }, // and mine', 'opencode.jsonc') },
+  'two-files': { file: 'opencode.jsonc', set: l => { conf()(l); write(path.join(openCodeDir(l), 'opencode.jsonc'), '{\n  // mine\n}\n') } },
+  text: { set: conf('"permission": { "skill": "allow" }') },
+  'text-on': { action: 'on', set: conf('"permission": { "skill": "deny" }') },
+  'pattern-on': { action: 'on', set: conf('"permission": { "skill": { "al*": "deny" } }') },
+  ask: { note: 'opencode-value-lost', set: conf('"permission": { "skill": { "alpha": "ask" } }') },
+  rule: { via: 'opencode-rule', set: conf(rules(['beta', 'allow'])) },
+  'rule-on': { via: 'opencode-rule', action: 'on', set: conf(rules(['alpha', 'deny'], ['beta', 'allow'])) },
+  'rule-pattern-on': { via: 'opencode-rule', action: 'on', set: conf(rules(['*', 'deny'])) },
+  'claude-folder': { folder: 'solo', set: conf() },
+  'project-stronger': { no: /is stronger, and has this skill on/, set: l => { conf()(l); inRepo('{ "permission": { "skill": { "alpha": "allow" } } }')(l) } },
+  'project-says-off': { action: 'on', no: /is stronger, and has this skill off/, set: l => { conf()(l); inRepo(`{ ${DENY} }`)(l) } },
+  'project-scope': { folder: 'rskill', scope: 'repo', no: /everyone in the project shares/, set: l => { conf()(l); inRepo('{}')(l) } },
+  'project-all-tools': { folder: 'rskill', scope: 'repo', who: 'all', note: 'opencode-project', stays: true, set: l => { conf()(l); inRepo('{}')(l) } },
+}
+async function openCodeToggles(l, bad, name) {
+  const { set, folder = 'alpha', scope = 'user', who = 'opencode', action = 'off', no, note, stays, file = 'opencode.json', via = 'json' } = OPENCODE[name]
+  set(l)
+  const target = path.join(openCodeDir(l), file), files = ['opencode.json', 'opencode.jsonc'].map(n => path.join(openCodeDir(l), n)).concat(path.join(l.repo, 'opencode.json'), l.user, configOf(l)), all = () => files.map(f => fs.existsSync(f) ? everything(f) : null)
+  for (const f of files.filter(fs.existsSync)) { fs.chmodSync(f, 0o640); sh('/usr/bin/xattr', '-w', 'com.example.tag', 'red', f) }
+  const skillFiles = () => fingerprint(...['.agents', '.claude/skills'].map(d => path.join(l.home, d)), path.join(l.repo, '.agents'), path.join(l.repo, '.claude/skills')), was = all(), wasSkills = skillFiles(), before = await openCodeSkills(l, l.repo), clean = () => { const left = leftovers(l.home, l.tmp, l.repo); if (left.length) bad(`left behind: ${left}`) }
+  if (!no && !stays && before.has(folder) === (action === 'on')) return bad('the setup is wrong')
+  assert.deepEqual(all(), was, 'OpenCode changed its own settings')
+  const { out, err } = await run(l, l.repo, {}, 'node', '--input-type=module', '-e', TOGGLE, JSON.stringify({ action, scope, who, folder }), JSON.stringify(l.repo))
+  if (!out) return bad(`crashed: ${err.slice(0, 500)}`)
+  const { plan, r } = JSON.parse(out)
+  if (no) {
+    if (plan.ok || !no.test(plan.why)) bad(plan.ok ? 'was not refused' : `refused for another reason: ${plan.why}`)
+    assert.deepEqual(all(), was); clean()
+    return `refused: ${plan.why?.replaceAll(l.root, '')}`
+  }
+  if (!r?.ok) return bad(plan.why || r?.why || 'moved')
+  if (note && !plan.notes.some(n => n.kind === note)) bad(`no word about ${note}: ${plan.notes.map(n => n.kind)}`)
+  const own = plan.changes.filter(c => c.agent === 'opencode'), after = await openCodeSkills(l, l.repo)
+  if (own.length !== (stays ? 0 : 1) || own.some(c => c.file !== target || c.via !== via)) bad(`changed in another way: ${own.map(c => `${c.via} ${c.file}`)}`)
+  if (after.has(folder) !== (stays || action === 'on')) bad(`OpenCode ${after.has(folder) ? 'has' : 'does not have'} ${folder}`)
+  if (!name.includes('pattern') && name !== 'text-on') for (const n of new Set([...before, ...after])) if (n !== folder && before.has(n) !== after.has(n)) bad(`OpenCode: ${n} changed too`)
+  if (skillFiles() !== wasSkills) bad('a skill folder was touched')
+  if (was[files.indexOf(target)]?.bytes.includes('// mine') && !fs.readFileSync(target, 'utf8').includes('// mine')) bad('a comment was lost')
+  const undo = JSON.parse((await run(l, l.repo, {}, 'node', '--input-type=module', '-e', DRIVER, 'undo', r.id)).out || '{}')
+  if (!undo.ok) return bad(`undo: ${undo.why}`)
+  assert.deepEqual(all(), was); clean()
+  assert.deepEqual([...await openCodeSkills(l, l.repo)].sort(), [...before].sort())
+  return `${plan.changes.length} change${plan.changes.length > 1 ? 's' : ''}`
+}
+
 // ---- deleting: the same, and everything that was moved has to come back as the very same files ----
 const CC = { who: 'claude-code' }, CX = { who: 'codex' }, IN_REPO = { scope: 'repo' }, homeSkill = (l, at) => skill(path.join(l.home, at)), homeLink = (l, target, at) => link(target.startsWith('.') ? target : path.join(l.home, target), path.join(l.home, at))
 /** What a skill folder can hold that a copy would lose: modes, times, attributes, access rules, a read-only folder, two names of one file, a pipe, a link. */
@@ -412,7 +485,7 @@ const NO = /this would stop working: .*You can turn it off instead/
 // As in TOGGLED, and: keeps: agents that still have a skill with this name afterwards; note: one or more; command: a command takes over the name;
 // meddle: what somebody does before the undo, gives what puts it right again; set may give free, which is called at the end
 const DELETED = {}
-for (const scope of ['user', 'repo']) for (const who of ['both', 'claude-code', 'codex']) DELETED[`${scope}-${who}`] = { folder: scope === 'user' ? 'cp' : 'rskill', scope, who, set(l) {
+for (const scope of ['user', 'repo']) for (const who of ['all', 'claude-code', 'codex']) DELETED[`${scope}-${who}`] = { folder: scope === 'user' ? 'cp' : 'rskill', scope, who, set(l) {
   const base = scope === 'user' ? l.home : l.repo, dirs = ['.claude', '.agents'].map(d => path.join(base, d, 'skills', this.folder))
   for (const dir of dirs) { if (scope === 'user') skill(dir); rich(dir) }
   settings(scope === 'user' ? l.user : l.local, { [this.folder]: 'off', beta: 'name-only' }); l.rule(`path = "${path.join(dirs[1], 'SKILL.md')}"`); l.rule(`path = "${l.md('beta')}"`)
@@ -477,7 +550,7 @@ Object.assign(DELETED, {
   } },
 })
 async function deletes(l, bad, name) {
-  const shape = DELETED[name], { folder = 'alpha', scope = 'user', who = 'both', no, note = [], keeps, command, meddle, tracked } = shape, more = shape.set(l) || {}
+  const shape = DELETED[name], { folder = 'alpha', scope = 'user', who = 'all', no, note = [], keeps, command, meddle, tracked } = shape, more = shape.set(l) || {}
   try {
     const cwd = more.cwd || l.repo, env = more.env || {}, hasCodex = more.codex !== false, wt = path.join(l.root, 'wt')
     const files = [path.join(env.CLAUDE_CONFIG_DIR || path.join(l.home, '.claude'), 'settings.json'), path.join(env.CODEX_HOME || path.join(l.home, '.codex'), 'config.toml'), l.shared, l.local]
@@ -613,7 +686,7 @@ async function race() {
 const started = Date.now(), only = arg('--only')
 let summary = ''
 try {
-  const shapes = { state: SHAPES, toggle: TOGGLED, delete: DELETED, write: WRITES }[CASE]
+  const shapes = { state: SHAPES, toggle: TOGGLED, opencode: OPENCODE, delete: DELETED, write: WRITES }[CASE]
   if (shapes) {
     const queue = Object.keys(shapes).filter(name => !only || only.split(',').includes(name)), count = queue.length
     const work = async () => {
@@ -621,13 +694,13 @@ try {
         const l = lab(name), found = []
         let note
         if (CASE === 'state') { const more = SHAPES[name](l) || {}; for (const cwd of [more.cwd || l.repo].flat()) await check(l, cwd, text => found.push(`${name} in ${path.relative(l.root, cwd)}: ${text}`), more) }
-        else try { note = await ({ toggle: toggles, delete: deletes, write: writes }[CASE])(l, text => { found.push(`${name}: ${text}`) }, name) } catch (err) { found.push(`${name}: ${err.stack}`) }
+        else try { note = await ({ toggle: toggles, opencode: openCodeToggles, delete: deletes, write: writes }[CASE])(l, text => { found.push(`${name}: ${text}`) }, name) } catch (err) { found.push(`${name}: ${err.stack}`) }
         problems.push(...found)
         console.log(`${found.length ? 'FAIL' : 'ok  '} ${name}${note ? `, ${note}` : ''}${found.map(p => '\n     ' + p).join('')}`)
       }
     }
     await Promise.all(Array.from({ length: 4 }, work)) // the shapes share nothing
-    summary = CASE === 'state' ? `${compared} answers compared with the agents, ${inTui} in the TUI, ${unknown} unknown because of a relative rule` : CASE === 'toggle' ? `${count} shapes turned on or off and undone, ${compared} answers compared with the agents` : CASE === 'delete' ? `${count} shapes deleted and undone, or refused, ${compared} answers compared with the agents` : `${count} shapes changed by Codex itself and undone`
+    summary = CASE === 'state' ? `${compared} answers compared with the agents, ${inTui} in the TUI, ${unknown} unknown because of a relative rule` : CASE === 'toggle' ? `${count} shapes turned on or off and undone, ${compared} answers compared with the agents` : CASE === 'opencode' ? `${count} shapes turned on or off and undone in OpenCode, or refused` : CASE === 'delete' ? `${count} shapes deleted and undone, or refused, ${compared} answers compared with the agents` : `${count} shapes changed by Codex itself and undone`
   } else summary = await { fuzz, full, race }[CASE]()
   let running = ''
   try { running = execFileSync('pgrep', ['-fl', `codex-app-child|app-server.*${path.basename(LAB)}`], { encoding: 'utf8' }) } catch {}
@@ -636,6 +709,6 @@ try {
   server.close()
   fs.rmSync(LAB, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }
-if (!['state', 'toggle', 'delete', 'write'].includes(CASE)) for (const p of problems) console.log(`FAIL ${p}`)
+if (!['state', 'toggle', 'opencode', 'delete', 'write'].includes(CASE)) for (const p of problems) console.log(`FAIL ${p}`)
 console.log(`${summary}, ${problems.length} ${CASE === 'state' ? 'mismatches' : 'problems'}, ${Math.round((Date.now() - started) / 1000)} s`)
 process.exit(problems.length ? 1 : 0)

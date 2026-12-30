@@ -180,16 +180,20 @@ test('a hook knows the app it runs something of', t => {
 test('o on a group: off as soon as one is on for the tools that are asked, else on', () => {
   const id = 'group:skills:global:*:source:gh:acme/kit', CC = 'claude-code', CX = 'codex', both = [CC, CX], it = (name, on, here = both) => ({ name, real: `/s/${name}`, here, on })
   const asks = (who, ...items) => bulkRequest(id, { who, scope: 'user', items })?.action ?? null
-  assert.deepEqual([asks('both', it('a', both), it('b', both)), asks('both', it('a', []), it('b', [])), asks('both', it('a', []), it('b', [CX]))], ['off', 'on', 'off'])
+  assert.deepEqual([asks('all', it('a', both), it('b', both)), asks('all', it('a', []), it('b', [])), asks('all', it('a', []), it('b', [CX]))], ['off', 'on', 'off'])
   assert.deepEqual([asks(CC, it('a', [CX])), asks(CX, it('a', [CX])), asks(CC, it('a', []), it('b', [CC]))], ['on', 'off', 'off'])
-  assert.equal(asks('both', it('a', []), it('b', ['pi', 'opencode'], [])), 'on', 'other tools do not count')
-  assert.equal(asks('both', it('a', []), it('b', both, [])), 'on', 'nor does what is only in the other scope')
-  assert.equal(asks('both', it('a', both, []), it('b', [], [])), 'off', 'unless all of it is there')
+  assert.equal(asks('all', it('a', []), it('b', ['pi', 'antigravity'], [])), 'on', 'other tools do not count')
+  assert.equal(asks('all', it('a', []), it('b', both, [])), 'on', 'nor does what is only in the other scope')
+  assert.equal(asks('all', it('a', both, []), it('b', [], [])), 'off', 'unless all of it is there')
   assert.deepEqual(bulkRequest(id, { who: CC, scope: 'repo', items: [it('a', both)] }), { action: 'off', scope: 'repo', who: CC, items: [{ name: 'a', real: '/s/a' }] })
 })
 test('o is only for groups whose tools have known rules for on and off', () => {
   const items = [{ name: 'a', real: '/s/a', here: ['claude-code'], on: ['claude-code', 'pi'] }], ask = (id, who) => bulkRequest(id, { who, scope: 'user', items }), skills = 'group:skills:global:*:prefix:do'
-  for (const who of ['pi', 'opencode', 'antigravity', 'cursor']) assert.equal(ask(skills, who), null, who)
-  assert.equal(ask(`${skills}:not`, 'both'), null); assert.equal(ask('group:hooks:global:codex:event:Stop', 'both'), null); assert.equal(bulkRequest(skills, { who: 'both', scope: 'user', items: [] }), null)
-  assert.equal(togglerOf('group:hooks:global:codex:event:Stop'), null); assert.deepEqual(togglerOf(skills).agents, ['claude-code', 'codex'])
+  for (const who of ['pi', 'antigravity', 'cursor']) assert.equal(ask(skills, who), null, who)
+  assert.equal(ask(`${skills}:not`, 'all'), null); assert.equal(ask('group:hooks:global:codex:event:Stop', 'all'), null); assert.equal(bulkRequest(skills, { who: 'all', scope: 'user', items: [] }), null)
+  assert.equal(togglerOf('group:hooks:global:codex:event:Stop'), null); assert.deepEqual(togglerOf(skills).agents, ['claude-code', 'codex', 'opencode'])
+})
+test('o on a group: OpenCode counts on this Mac, and in a project only when it is asked for by itself', () => {
+  const OC = 'opencode', it = (on, here = ['claude-code', OC]) => ({ name: 'a', real: '/s/a', here, on }), ask = (who, scope, ...items) => bulkRequest('group:skills:global:*:prefix:do', { who, scope, items }).action
+  assert.deepEqual([ask('all', 'user', it([OC])), ask('all', 'repo', it([OC])), ask(OC, 'user', it([OC])), ask(OC, 'user', it(['claude-code'])), ask(OC, 'repo', it([OC])), ask('all', 'repo', it([OC], [OC]))], ['off', 'on', 'off', 'on', 'off', 'off'])
 })

@@ -56,7 +56,7 @@ function lab(t, { codex = true } = {}) {
   const read = rel => { try { return fs.readFileSync(at(rel), 'utf8') } catch { return null } }
   const calls = () => (read('calls') ?? '').split('\n').filter(Boolean).length
   const tree = () => ['home', 'repo', 'wt'].filter(d => fs.existsSync(at(d))).flatMap(d => fs.readdirSync(at(d), { recursive: true }).sort().map(f => { const p = at(d, f), s = fs.lstatSync(p); return `${d}/${f} ${s.mode} ${s.isSymbolicLink() ? fs.readlinkSync(p) : s.isFile() ? fs.readFileSync(p, 'latin1') : ''}` }))
-  const plan = (action, folder = 'alpha', { who = 'both', scope = 'user', cwd = 'repo', real, ...more } = {}) => planSkill({ action, scope, who, folder, real }, { home, cwd: at(cwd), ...more })
+  const plan = (action, folder = 'alpha', { who = 'all', scope = 'user', cwd = 'repo', real, ...more } = {}) => planSkill({ action, scope, who, folder, real }, { home, cwd: at(cwd), ...more })
   const claude = (folder, cwd = 'repo') => claudeState(claudeLayers({ home, cwd: at(cwd), project: findProject(at(cwd)) }), folder).value
   const codexSays = (folder, dir = 'home/.agents/skills') => { const p = planSkill({ action: 'off', scope: dir.startsWith('repo') ? 'repo' : 'user', who: 'codex', folder }, { home, cwd: repo }); return p.ok ? 'on' : /already/.test(p.why) ? 'off' : p.why }
   /** Refused: names the file, gives the reason, and nothing is different. */
@@ -87,7 +87,7 @@ test('claudeStateIf says what a change would do, and changes nothing', t => {
 })
 
 // ---- every scope, tool and direction ----
-for (const scope of ['user', 'repo']) for (const who of ['both', 'claude-code', 'codex']) {
+for (const scope of ['user', 'repo']) for (const who of ['all', 'claude-code', 'codex']) {
   test(`${scope}, ${who}: off and on again, each in the file it belongs in`, t => {
     const l = lab(t), folder = scope === 'user' ? 'alpha' : 'rskill', dir = scope === 'user' ? 'home/.agents/skills' : 'repo/.agents/skills', file = scope === 'user' ? USER : LOCAL
     const states = () => [l.claude(folder), l.codexSays(folder, dir)], on = ['on', 'on'], off = [who === 'codex' ? 'on' : 'off', who === 'claude-code' ? 'on' : 'off']
@@ -218,9 +218,9 @@ test('claude-config-dir, codex-home: moved settings are the ones that change', t
 })
 test('no-codex: without its settings Codex is left out, and with them they are not touched', t => {
   const l = lab(t, { codex: false })
-  assert.equal(asksCodex({ action: 'off', scope: 'user', who: 'both', folder: 'alpha' }, { home: l.home, cwd: l.repo }), false)
+  assert.equal(asksCodex({ action: 'off', scope: 'user', who: 'all', folder: 'alpha' }, { home: l.home, cwd: l.repo }), false)
   l.does(p => assert.deepEqual(p.changes.map(c => c.via), ['json']), 'off'); l.refused(null, /Codex is not set up/, 'off', 'alpha', CX)
-  l.write(CONFIG, 'model = "x"\n'); for (const who of ['both', 'codex']) l.refused(CONFIG, /the codex command was not found/, 'off', 'alpha', { who })
+  l.write(CONFIG, 'model = "x"\n'); for (const who of ['all', 'codex']) l.refused(CONFIG, /the codex command was not found/, 'off', 'alpha', { who })
   l.does(() => {}, 'off', 'alpha', CC)
 })
 test('codex-shim: a shim that needs the real HOME works', t => {
@@ -277,8 +277,8 @@ test('the scope is what was asked for: a skill of the other one is not taken ins
   execFileSync('git', ['-C', l.home, 'init', '-q']); fs.mkdirSync(l.at('home/sub')); l.refused('home', /is your home folder/, 'off', 'alpha', { ...REPO, cwd: 'home/sub' })
 })
 // Two skills with one name, as the TUI asks about them: `real` is the skill of the selected row.
-for (const action of ['delete', 'off']) for (const who of ['both', 'claude-code', 'codex']) test(`${action}, ${who}: of two skills with one name, only the selected one is ever meant`, t => {
-  const l = lab(t), dirs = who === 'codex' ? ['.agents/skills'] : who === 'both' ? ['.claude/skills', '.agents/skills'] : ['.claude/skills'], [dir] = dirs
+for (const action of ['delete', 'off']) for (const who of ['all', 'claude-code', 'codex']) test(`${action}, ${who}: of two skills with one name, only the selected one is ever meant`, t => {
+  const l = lab(t), dirs = who === 'codex' ? ['.agents/skills'] : who === 'all' ? ['.claude/skills', '.agents/skills'] : ['.claude/skills'], [dir] = dirs
   for (const root of ['home', 'repo']) for (const d of dirs) l.skill(`${root}/${d}/twin`)
   const at = root => ({ who, real: l.at(root, dir, 'twin') }), n = l.calls()
   assert.equal(l.refused(`repo/${dir}/twin`, /belongs to this project, not to all projects/, action, 'twin', at('repo')).elsewhere, true)
@@ -315,7 +315,7 @@ test('local-is-shared: a settings.local.json that leads to the shared settings i
   for (const target of ['settings.json', '../.claude/settings.json', './link.json']) {
     const l = sharedRepo(t)
     l.link('settings.json', 'repo/.claude/link.json'); l.link(target, LOCAL)
-    for (const action of ['off', 'on']) for (const who of ['claude-code', 'both']) l.refused(LOCAL, SAME, action, 'rskill', { ...REPO, who })
+    for (const action of ['off', 'on']) for (const who of ['claude-code', 'all']) l.refused(LOCAL, SAME, action, 'rskill', { ...REPO, who })
     assert.equal(l.plan('off', 'rskill', { ...REPO, ...CX }).ok, true, 'Codex does not use that file')
   }
   const both = sharedRepo(t) // the shared one is a link too, to the same place
@@ -348,7 +348,7 @@ test('fifo: a named pipe in place of settings never makes a plan wait', t => {
   for (const codex of [false, true]) {
     const l = lab(t, { codex })
     pipe(l, CONFIG)
-    for (const who of ['codex', 'both']) { const p = ask(l, who); assert.equal(p.ok, false); assert.equal(p.file, l.at(CONFIG)); assert.match(p.why, /config\.toml is not a regular file/) }
+    for (const who of ['codex', 'all']) { const p = ask(l, who); assert.equal(p.ok, false); assert.equal(p.file, l.at(CONFIG)); assert.match(p.why, /config\.toml is not a regular file/) }
     assert.equal(ask(l, 'claude-code').ok, true)
   }
   const profile = lab(t)
@@ -374,7 +374,7 @@ test('Codex is started once for a preview and once for the change, unless its se
   fs.appendFileSync(l.at(CONFIG), '# more\n'); assert.equal(l.plan('off', 'alpha', { known: p.codex }).ok, true); assert.equal(l.calls(), 3)
 })
 test('planLater says the same without blocking, and can be stopped; a Codex that hangs ends in a refusal in time', async t => {
-  const l = lab(t), request = { action: 'off', scope: 'user', who: 'both', folder: 'alpha' }, where = { home: l.home, cwd: l.repo }, later = () => new Promise(done => planLater(request, where, done))
+  const l = lab(t), request = { action: 'off', scope: 'user', who: 'all', folder: 'alpha' }, where = { home: l.home, cwd: l.repo }, later = () => new Promise(done => planLater(request, where, done))
   assert.equal(asksCodex(request, where), true); assert.equal(asksCodex({ ...request, who: 'claude-code' }, where), false)
   assert.deepEqual((await later()).seen, planSkill(request, where).seen)
   l.write('hang', ''); const before = l.tree(), start = performance.now(), p = await later(), ms = performance.now() - start
@@ -406,7 +406,7 @@ function deletes(l, look, folder, more) {
 const names = (l, p) => p.changes.map(c => `${c.via} ${path.relative(l.root, c.from ?? c.file)}`)
 const claudeHas = (l, folder, dir = 'home/.claude/skills') => fs.existsSync(l.at(dir, folder, 'SKILL.md'))
 
-for (const scope of ['user', 'repo']) for (const who of ['both', 'claude-code', 'codex']) test(`delete ${scope}, ${who}: what is in the place goes, with what was set for it, and comes back whole`, t => {
+for (const scope of ['user', 'repo']) for (const who of ['all', 'claude-code', 'codex']) test(`delete ${scope}, ${who}: what is in the place goes, with what was set for it, and comes back whole`, t => {
   const l = lab(t), folder = scope === 'user' ? 'cp' : 'rskill', at = scope === 'user' ? 'home' : 'repo', cc = `${at}/.claude/skills/${folder}`, cx = `${at}/.agents/skills/${folder}`, file = scope === 'user' ? USER : LOCAL
   if (scope === 'user') { l.skill(cc); l.skill(cx) }
   l.write(file, over({ [folder]: 'off', beta: 'off' })); l.rule(`path = "${l.at(cx, 'SKILL.md')}"`); l.rule(`path = "${l.md('beta')}"`)
@@ -479,7 +479,7 @@ test('dot: a skills folder that is really somewhere else, as in dotfiles, is not
 })
 test('a home folder and a project that are reached through a link are no reason to refuse', t => {
   const l = lab(t); l.link(l.at('home'), 'h'); l.link(l.at('repo'), 'r')
-  for (const more of [CC, { ...CC, ...REPO }]) { const p = planSkill({ action: 'delete', scope: 'user', who: 'both', folder: more.scope ? 'rskill' : 'solo', ...more }, { home: l.at('h'), cwd: l.at('r') }); assert.equal(p.ok, true, p.why) }
+  for (const more of [CC, { ...CC, ...REPO }]) { const p = planSkill({ action: 'delete', scope: 'user', who: 'all', folder: more.scope ? 'rskill' : 'solo', ...more }, { home: l.at('h'), cwd: l.at('r') }); assert.equal(p.ok, true, p.why) }
   const both = lab(t); fs.rmSync(both.at('home/.agents/skills'), { recursive: true }); both.link('../.codex/skills', 'home/.agents/skills')
   deletes(both, () => assert.deepEqual(there(both, 'home/.codex/skills/cxonly'), [false]), 'cxonly', CX)
 })
@@ -561,7 +561,7 @@ test('tilde-delete: rules with ~ or a name stay, and it is said that they will s
   for (const [rules, calls] of [[['path = "~/.agents/skills/beta/SKILL.md"'], 0], [['name = "beta"'], 0], [[mine, 'path = "~/.agents/skills/beta/SKILL.md"'], 1], [[mine], 1], [[], 0], [['name = "alpha"'], 0]]) {
     l.write(CONFIG, plain); rules.forEach(r => l.rule(r)); const n = l.calls(), p = DEL(l, 'beta')
     assert.deepEqual([!!noteOf(p, 'rule-stays'), p.changes.filter(c => c.via === 'codex-rule').length, l.calls() - n], [/~|"beta"/.test(rules.join()) , rules.includes(mine) ? 1 : 0, calls], rules.join())
-    assert.equal(asksCodex({ action: 'delete', scope: 'user', who: 'both', folder: 'beta' }, { home: l.home, cwd: l.repo }), calls === 1)
+    assert.equal(asksCodex({ action: 'delete', scope: 'user', who: 'all', folder: 'beta' }, { home: l.home, cwd: l.repo }), calls === 1)
   }
   l.write(CONFIG, `[skills]\nconfig = [ { path = "${l.md('beta')}", enabled = false } ]\n`); assert.ok(noteOf(deletes(l, () => {}, 'beta'), 'rule-stays'))
 })
@@ -608,7 +608,7 @@ test('4: off, then deleted: the delete is undone first, and then both are gone',
 /** plan: for these folders, each { name, real } as a list has them. at: where each of them is, below the lab. */
 function many(l, { cwd = 'repo' } = {}) {
   const items = (...rels) => rels.map(rel => ({ name: path.basename(rel), real: l.at(rel) })), where = { home: l.home, cwd: l.at(cwd) }
-  const plan = (action, list, { who = 'both', scope = 'user', ...more } = {}) => planSkills({ action, scope, who, items: list }, { ...where, ...more })
+  const plan = (action, list, { who = 'all', scope = 'user', ...more } = {}) => planSkills({ action, scope, who, items: list }, { ...where, ...more })
   const apply = (p, request) => applyChanges(() => planSkills(request, { ...where, known: p.codex }), { expect: p.seen, homeDir: l.home })
   const undo = r => undoRecord(r.id, { homeDir: l.home })
   return { items, where, plan, apply, undo, states: p => Object.fromEntries((p.items ?? []).map(i => [i.name, i.state])), off: () => Object.keys(JSON.parse(l.read(USER) ?? '{}').skillOverrides ?? {}), rules: () => (l.read(CONFIG) ?? '').split('[[skills.config]]').length - 1 }
@@ -619,7 +619,7 @@ test('group: all on goes off and all off goes on, as one change with one undo', 
   const l = lab(t), m = many(l), list = m.items(HUB('alpha'), HUB('beta')), before = l.tree(), p = m.plan('off', list)
   assert.equal(p.ok, true, p.why); assert.deepEqual(l.tree(), before)
   assert.deepEqual([m.states(p), p.label, p.changes.map(c => c.via), p.items.map(i => i.agents)], [{ alpha: 'change', beta: 'change' }, 'skills-off', ['json', 'json', 'codex-skill', 'codex-skill'], [['claude-code', 'codex'], ['claude-code', 'codex']]])
-  const r = m.apply(p, { action: 'off', scope: 'user', who: 'both', items: list }); assert.ok(r.ok, r.why)
+  const r = m.apply(p, { action: 'off', scope: 'user', who: 'all', items: list }); assert.ok(r.ok, r.why)
   for (const n of ['alpha', 'beta']) assert.deepEqual([l.claude(n), l.codexSays(n)], ['off', 'off'])
   const again = m.plan('off', list); assert.deepEqual([again.ok, again.why, again.file, m.states(again)], [false, 'These skills are off already', null, { alpha: 'already', beta: 'already' }])
   const mid = l.tree(), on = m.plan('on', list), q = applyChanges(on, { homeDir: l.home }); assert.ok(q.ok, q.why)
@@ -696,7 +696,7 @@ const SIXTY = Array.from({ length: 60 }, (_, i) => `kit-${String(i).padStart(2, 
 function sixty(t) {
   const l = lab(t), m = many(l); for (const n of SIXTY) { l.skill(HUB(n)); l.link(`../../.agents/skills/${n}`, `home/.claude/skills/${n}`) }
   l.write(USER, over({ 'kit-03': 'off' })); l.rule(`path = "${l.md('kit-05')}"`)
-  return { l, m, request: { action: 'off', scope: 'user', who: 'both', items: m.items(...SIXTY.map(HUB)) } }
+  return { l, m, request: { action: 'off', scope: 'user', who: 'all', items: m.items(...SIXTY.map(HUB)) } }
 }
 test('60 skills: Codex is started once for the plan and once for the change, and not for the undo', async t => {
   const { l, m, request } = sixty(t), before = l.tree(), n = l.calls(), p = await new Promise(done => planLater(request, m.where, done))
@@ -735,6 +735,6 @@ test('60 skills: a change that was stopped halfway is put back as a whole', t =>
   }
 })
 test('group: what turned up since the preview stops it, and the new plan is given back', t => {
-  const l = lab(t), m = many(l), request = { action: 'off', scope: 'user', who: 'both', items: m.items(HUB('alpha'), HUB('beta')) }, p = m.plan('off', request.items)
+  const l = lab(t), m = many(l), request = { action: 'off', scope: 'user', who: 'all', items: m.items(HUB('alpha'), HUB('beta')) }, p = m.plan('off', request.items)
   l.write(USER, over({ beta: 'off' })); const before = l.tree(), r = m.apply(p, request); assert.deepEqual([r.ok, r.moved, r.plan.ok, m.states(r.plan)], [false, true, true, { alpha: 'change', beta: 'change' }]); assert.deepEqual(l.tree(), before)
 })

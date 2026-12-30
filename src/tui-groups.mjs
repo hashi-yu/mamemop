@@ -126,21 +126,21 @@ export const sideOf = states => states.includes('on') ? 'on' : states.every(s =>
 
 // ---- turning a whole group on or off ----
 /**
- * The kinds of groups that o works on, by the second part of their id. agents: the tools whose rules for on and off are known. later(request, where, done): makes the plan
+ * The kinds of groups that o works on, by the second part of their id. agents: the tools whose rules for on and off are known. macOnly: those that are never changed in a project. later(request, where, done): makes the plan
  * without standing still, and gives back what stops it. now(request, where): the same plan at once, for the moment it is carried out.
  * A plan is { ok, label, changes, notes, items, seen, codex }, as planSkills() gives it. The preview, the change and its undo go by that alone, so another kind only needs a line here.
  */
 export const TOGGLERS = {
-  skills: { agents: ['claude-code', 'codex'], later: planLater, now: planSkills },
+  skills: { agents: ['claude-code', 'codex', 'opencode'], macOnly: ['opencode'], later: planLater, now: planSkills },
 }
 export const togglerOf = id => TOGGLERS[id.split(':')[1]] ?? null
 /**
- * What o asks for on a group: { action, scope, who, items: [{ name, real }] }, or null where it does nothing. who: one of the tools, or 'both' for all of them.
+ * What o asks for on a group: { action, scope, who, items: [{ name, real }] }, or null where it does nothing. who: one of the tools, or 'all' for every one that can be changed there.
  * items: [{ name, real, here, on }], here: the tools that have it in this scope, on: those where it is on. As for a single one: off as soon as one is on, else on.
  */
 export function bulkRequest(id, { who, scope, items }) {
-  const agents = togglerOf(id)?.agents ?? [], asked = who === 'both' ? agents : agents.filter(a => a === who)
+  const { agents = [], macOnly = [] } = togglerOf(id) ?? {}, asked = agents.filter(a => who === 'all' ? scope !== 'repo' || !macOnly.includes(a) : a === who)
   if (!asked.length || !items.length || id.endsWith(':not')) return null
-  const counts = items.some(i => i.here.some(a => asked.includes(a))) ? (i, a) => i.here.includes(a) : () => true // when all of it is in the other scope, the plan says so
-  return { action: items.some(i => i.on.some(a => asked.includes(a) && counts(i, a))) ? 'off' : 'on', scope, who, items: items.map(({ name, real }) => ({ name, real })) }
+  const areHere = items.some(i => i.here.some(a => asked.includes(a))), about = !areHere && who === 'all' ? agents : asked // when all of it is in the other scope, or only where nothing is changed, the plan says so
+  return { action: items.some(i => i.on.some(a => about.includes(a) && (!areHere || i.here.includes(a)))) ? 'off' : 'on', scope, who, items: items.map(({ name, real }) => ({ name, real })) }
 }
