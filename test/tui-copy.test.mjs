@@ -8,7 +8,7 @@ import { wrap } from '../src/tui.mjs'
 // Every way the bean can say something that depends on a number, a name or a place.
 const WAYS = {
   secrets: [[1], [2], [999]], checks: [[1], [2], [999]], group: [[2], [999]], tidy: [[true], [false]],
-  waiting: [[LABEL.checkingFolders], [LABEL.checkingCodex], [LABEL.checkingSkills]],
+  waiting: [[LABEL.checkingFolders], [LABEL.checkingCodex], [LABEL.askingCodex], [LABEL.checkingSkills]],
   theme: THEMES.map((id, i) => [themeTitle(id), i + 1, THEMES.length]),
 }
 

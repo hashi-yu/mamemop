@@ -48,14 +48,15 @@ A little pixel bean sits below the list of kinds and watches your setup with you
 - Shows the real on/off state Claude Code and Codex actually load, and what your OpenCode settings turn off, including which file turned a skill off.
 - Folds skills and hooks that belong together into one row, and points out copies of the same skill that differ.
 - Turns a whole group of skills on or off with `o`, after a preview, and takes it all back with one `u`.
-- Previews every toggle or delete before writing, stops if a change would break another setup, and keeps your later edits when you undo.
+- Turns a single skill on or off at once with `o`, and back with `u`. When there is something to know first, such as another copy with the same name, it shows a preview instead.
+- Previews every delete before writing, stops if a change would break another setup, and keeps your later edits when you undo.
 - Flags exposed keys, bloated chat memory, and unpushed Git work.
 - Runs on plain Node.js with zero dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/hashi-yu/mamemop/HEAD/assets/skills.svg" alt="mamemop Skills screen: active and sleeping skills across Claude Code and Codex, with details and the bean at the bottom left" width="100%">
   <br>
-  <sub>See which skills are awake, and toggle or delete them with a preview.</sub>
+  <sub>See which skills are awake, turn one on or off at once, or delete it after a preview.</sub>
 </p>
 
 ## License

@@ -9,8 +9,9 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { applyChanges, inspectUndo, recoverUnfinished, undoRecord } from '../src/changes.mjs'
 import { findProject } from '../src/collect.mjs'
-import { asksCodex, planLater, planSkill, planSkills } from '../src/skill-plan.mjs'
+import { asksCodex, isQuick, planLater, planSkill, planSkills } from '../src/skill-plan.mjs'
 import { claudeLayers, claudeState, claudeStateIf } from '../src/skill-state.mjs'
+import { TOGGLE } from '../src/tui-copy.mjs'
 
 const REAL = { HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR }
 for (const name of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME']) delete process.env[name]
@@ -238,6 +239,30 @@ test('command-twin, same name, other name, profile, private values, a link out o
   assert.deepEqual(note('profile', 'off', 'alpha', CX).files, ['~/.codex/work.config.toml'])
   assert.equal(note('private', 'off', 'alpha', CX), undefined); fs.appendFileSync(l.at(CONFIG), '[mcp_servers.a.env]\nDEMO_API_KEY = "abcdefgh12345678"\n'); assert.equal(note('private', 'off', 'alpha', CX).file, '~/.codex/config.toml')
   l.link(l.at('home/.agents/skills/beta'), 'repo/.agents/skills/beta'); assert.deepEqual(note('linked', 'off', 'beta', { ...CX, ...REPO }).paths, ['~/.agents/skills/beta/SKILL.md'])
+})
+test('isQuick: only notes that are known to be harmless need no preview, and a new kind of note always does', () => {
+  const quick = ['already', 'not-there', 'private', 'user-file'], kinds = new Set([...Object.keys(TOGGLE.note), 'private', 'user-file']) // the last two have words of their own
+  for (const kind of ['copies', 'same-name', 'command', 'linked', 'other-name', 'value-lost', 'comment-lost', 'profile', 'all-worktrees', 'this-worktree', 'one-folder', 'untracked']) assert.ok(kinds.has(kind), kind)
+  assert.deepEqual([...kinds].filter(kind => isQuick({ ok: true, notes: [{ kind }] })).sort(), quick)
+  for (const kind of [...kinds, 'something-new', 'constructor', undefined]) assert.equal(isQuick({ ok: true, notes: [...quick.map(kind => ({ kind })), { kind }] }), quick.includes(kind), kind)
+  assert.equal(isQuick({ ok: true, notes: [] }), true); assert.equal(isQuick({ ok: false, notes: [] }), false); assert.equal(isQuick({ ok: false, why: 'x', file: null }), false)
+})
+test('copies: said when the name stands for two or more real folders of the tools it is about, and never for links to one', t => {
+  const l = lab(t), at = rel => l.at('home', rel, 'skills/tri'), note = (action, more) => l.plan(action, 'tri', { real: at('.claude'), ...more }).notes.find(n => n.kind === 'copies')
+  for (const action of ['off', 'delete']) assert.equal(l.plan(action, 'alpha', { real: l.at('home/.agents/skills/alpha') }).notes.some(n => n.kind === 'copies'), false, action) // a folder and a link to it
+  assert.equal(isQuick(l.plan('off', 'alpha', { real: l.at('home/.agents/skills/alpha') })), true)
+  for (const d of ['.claude', '.agents', '.codex']) l.skill(`home/${d}/skills/tri`)
+  const place = (d, chosen) => ({ path: `~/${d}/skills/tri`, real: at(d), chosen })
+  for (const action of ['off', 'delete']) {
+    assert.deepEqual(note(action).places, [place('.claude', true), place('.agents', false), place('.codex', false)], action)
+    assert.deepEqual(note(action, CX).places.map(p => p.chosen), [false, false], action); assert.equal(note(action, CC), undefined, action)
+    assert.deepEqual(note(action, { ...CX, real: at('.codex') }).places, [place('.agents', false), place('.codex', true)], action)
+    assert.equal(isQuick(l.plan(action, 'tri', { real: at('.claude') })), false, action)
+  }
+  fs.rmSync(at('.agents'), { recursive: true }); l.link(at('.claude'), 'home/.agents/skills/tri')
+  assert.deepEqual(note('off').places, [place('.claude', true), { path: '~/.agents/skills/tri', real: at('.claude'), chosen: true }, place('.codex', false)])
+  fs.rmSync(at('.codex'), { recursive: true }); assert.equal(note('off'), undefined)
+  l.skill('repo/.claude/skills/tri'); assert.equal(note('off'), undefined, 'one of the project is not touched')
 })
 test('a new file in a project is announced only when Git would show it', t => {
   const l = lab(t), kinds = () => l.plan('off', 'rskill', { ...CC, ...REPO }).notes.map(n => n.kind)
