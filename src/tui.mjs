@@ -251,6 +251,8 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   const skillBadges = k => tools().flatMap(t => isOn(k, t) ? [{ tool: t }] : isOff(k, t) ? [{ tool: t, off: true }] : [])
   /** Does this tool have a skill of this name for all projects too: the same folder, or a copy of it? */
   const isGlobalToo = (k, tab) => cached(`global skills ${tab}`, () => new Set(state.skills.filter(s => s.scope !== 'repo' && s.linked[tab]).map(s => s.name))).has(k.name)
+  const inClaude = k => !!(k.linked['claude-code'] || k.loaded['claude-code'])
+  const recentUses = k => state.last30 && (state.last30.get(k.name) || 0) // null: not counted yet
   function skillRow(k, tab, facts, more = {}) {
     const copies = copiesTag(k)
     const V = T.VALUE, F = T.FACT, id = 'skill:' + k.path, size = measuredItem('skill', k.path), own = here() ? false : k.scope === 'repo'
@@ -258,7 +260,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     return row(id, k.name, join(facts, copies), { copies, state, dim: state !== 'on', read: `file:${k.skillFile}`, find: k.description, toggle: togglable(k, tab) ? k.path : undefined, globalToo: isGlobalToo(k, tab), ...more, view: () => [
       ...ownBadges(tab, skillBadges(k)),
       ...(k.description ? [{ text: k.description, most: 4, description: true }] : []),
-      { facts: [[F.status, state ? T.TAG[state] : unsure ? T.SETTING.unchecked : tab === 'all' ? T.TAG.notInAny : T.LABEL.notIn(agentName(tab))], [F.starts, k.mode !== 'user' ? V.auto : k.loaded.codex && isOn(k, 'codex') ? V.manualInCodex : V.manual], ...(k.uses ? [[F.used, V.times(k.uses, k.lastUsedAt)]] : []),
+      { facts: [[F.status, state ? T.TAG[state] : unsure ? T.SETTING.unchecked : tab === 'all' ? T.TAG.notInAny : T.LABEL.notIn(agentName(tab))], [F.starts, k.mode !== 'user' ? V.auto : k.loaded.codex && isOn(k, 'codex') ? V.manualInCodex : V.manual], ...T.skillUse({ uses: k.uses, lastUsedAt: k.lastUsedAt, last30: recentUses(k), inClaude: inClaude(k) }, widths().detail - PAD * 2 - VALUE),
         ...(size ? [[F.memory, T.diskSize(size.bytes)]] : []), ...T.skillDates(k), ...(from ? [[F.source, from]] : []), ...scopeFact(own || here()), [F.where, k.path]] },
       ...stateNotes(k, tab),
       ...copiesView(k),
@@ -340,7 +342,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       })
       return [...brokenSkills(tab), ...gatherSkills(rows, tab), ...tools().flatMap(t => extraRows(t, 'skills', tab))]
     }
-    const used = k => tab === 'claude-code' && k.uses ? T.TAG.used(k.uses, k.lastUsedAt) : T.TAG.on
+    const used = k => tab === 'claude-code' && k.uses ? T.TAG.used(Math.max(k.uses, recentUses(k) || 0), k.lastUsedAt) : T.TAG.on
     // A group has one row, also when some of it is on and some is off. Only what the tool does not have stays apart.
     const has = k => isOn(k, tab) || isOff(k, tab) || isUnsure(k, tab), sideIn = r => r.state || 'unsure'
     const there = gatherSkills(s.skills.filter(has).map(k => skillRow(k, tab, isOn(k, tab) ? used(k) : isOff(k, tab) ? T.TAG.off : T.SETTING.unchecked)), tab), states = new Map()
@@ -388,12 +390,12 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   }
   const leftoverAlert = (app, wrote) => ({ alert: 'attention', say: T.FINDINGS.hook.say({ app }), why: T.FINDINGS.hook.why({ unused: wrote.every(h => h.unused) }) })
   function pluginRow(p, tab) {
-    const F = T.FACT, gone = goneApp(p.by), off = p.enabled === false
+    const F = T.FACT, gone = goneApp(p.by), off = p.enabled === false, brings = T.brings(state.contents.get(p.id))
     const from = p.project ? shortNames(state.plugins.filter(x => x.project).map(x => x.project)).get(p.project) : p.marketplace
     return row('plugin:' + p.id, p.name, join(p.enabled === null ? T.TAG.notStated : off ? T.TAG.off : T.TAG.on, from, !here() && !p.project && p.scope === 'repo' && projectName()), { ...(off ? OFF : p.enabled ? { state: 'on' } : {}), ...(gone ? { mark: 'attention', note: T.TAG.leftover } : {}), tool: agentName(p.agent), fix: 'plugin:' + p.id, find: `${p.marketplace || ''} ${p.project || ''} ${p.by || ''}`,
       read: readable(p.configFile) ? `file:${p.configFile}` : undefined,
       view: () => [...ownBadges(tab, [{ tool: p.agent, off }]), ...(gone ? [leftoverAlert(p.by, [p])] : []),
-        { facts: [[F.status, p.enabled === null ? T.TAG.notStated : off ? T.TAG.off : T.TAG.on], ...(p.by ? [[F.addedBy, p.by]] : []), ...(p.marketplace ? [[F.source, p.marketplace]] : []), ...(p.version ? [[F.version, p.version]] : []), ...(p.project ? [[F.project, p.project]] : scopeFact(p.scope === 'repo')), [F.where, p.configFile]] }] })
+        { facts: [[F.status, p.enabled === null ? T.TAG.notStated : off ? T.TAG.off : T.TAG.on], ...(brings ? [[F.brings, brings]] : []), ...(p.by ? [[F.addedBy, p.by]] : []), ...(p.marketplace ? [[F.source, p.marketplace]] : []), ...(p.version ? [[F.version, p.version]] : []), ...(p.project ? [[F.project, p.project]] : scopeFact(p.scope === 'repo')), [F.where, p.configFile]] }] })
   }
   /** What only capabilities.mjs found of one capability: a file, or something a settings file lists. */
   function extraRows(tool, cap, tab) {
@@ -1407,9 +1409,10 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     change.seen = change.phase !== 'idle' && !info.small // only what was really on screen can be confirmed, and a notice in between takes that back
     if (stateFd) try { fs.writeSync(stateFd, JSON.stringify({ f: ++frameNo, seen: change.seen, picture: drawn?.key || null, ...info }) + '\n') } catch {}
   }
+  const QUIETLY = new Set(['usage', 'contents']) // what the bean waits for with nobody
   function update() { // something in `state` has changed
     memo.clear()
-    if (refreshing && !Object.values(state.loading).some(Boolean)) { refreshing = false; said = 'fresh' }
+    if (refreshing && !Object.entries(state.loading).some(([what, busy]) => busy && !QUIETLY.has(what))) { refreshing = false; said = 'fresh' }
     render()
   }
 
@@ -1491,7 +1494,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     stopLoading()
     const old = state
     state = withCursor(loadPhase1())
-    Object.assign(state, { worktrees: old.worktrees, memory: old.memory, copies: new Map(old.copies) }) // keep showing what we have until the new answers arrive
+    Object.assign(state, { worktrees: old.worktrees, memory: old.memory, copies: new Map(old.copies), last30: old.last30, contents: new Map(old.contents) }) // keep showing what we have until the new answers arrive
     if (!runCodex) state.codexFailed = old.codexFailed
     for (const a of old.apps) if (a.state !== 'checking') knownApps.set(a.app, a.state)
     for (const a of state.apps) if (a.state === 'checking') a.state = knownApps.get(a.app) || a.state

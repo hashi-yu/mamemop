@@ -468,7 +468,7 @@ export function hookRuns({ event, matcher, only }) {
 }
 
 export const FACT = {
-  groupedBy: 'Grouped by', items: 'Items', status: 'Status', starts: 'Starts', used: 'Used', memory: 'Chat memory', added: 'Added', updated: 'Updated', source: 'Source', scope: 'Scope', where: 'Where', event: 'Event', runs: 'Runs', script: 'Script', addedBy: 'Added by', writtenIn: 'Written in', version: 'Version', project: 'Project',
+  groupedBy: 'Grouped by', items: 'Items', status: 'Status', brings: 'Brings', starts: 'Starts', used: 'Used', memory: 'Chat memory', added: 'Added', updated: 'Updated', source: 'Source', scope: 'Scope', where: 'Where', event: 'Event', runs: 'Runs', script: 'Script', addedBy: 'Added by', writtenIn: 'Written in', version: 'Version', project: 'Project',
   connects: 'Connects to', envNames: 'Env names', folder: 'Folder', branch: 'Branch', edits: 'Unsaved edits', online: 'Online copy', lastEdit: 'Last edit', copyOf: 'Copy of', pointsTo: 'Points to', listedIn: 'Listed in',
 }
 export const VALUE = {
@@ -483,7 +483,6 @@ export const VALUE = {
     'app-bundle': ref => `app (${ref})`,
     'plugin-copy': () => 'copied from plugin',
   },
-  times: (n, ms) => plural(n, 'time') + (ms ? `, last ${longAge(ms)}` : ''),
   // commits: unsent ones, or all of them when there is no online copy
   online: (hasRemote, commits, other) => commits == null || hasRemote == null ? 'could not check' : !hasRemote ? `None (${commits ? plural(commits, 'local commit') : 'no commits yet'})`
     : !commits ? 'Up to date' : `${plural(commits, 'commit')} not sent${other === commits ? ', on other branches' : other ? `, ${other} on other branches` : ''}`,
@@ -500,6 +499,22 @@ export function skillDates({ addedMs, updatedMs }) {
   const added = dateOf(addedMs), updated = dateOf(updatedMs)
   return [...(added ? [[FACT.added, added]] : []), ...(updated && updated !== added ? [[FACT.updated, updated]] : [])]
 }
+/**
+ * How often a skill was used, as facts. uses: all that Claude Code wrote down, null when it is not known. last30: counted from its chats, null until that is done.
+ * inClaude: whether Claude Code has the skill. room: cells for the words.
+ * With a day of last use, the number of lines is the same before and after last30 arrives, so nothing below moves.
+ */
+export function skillUse({ uses, lastUsedAt, last30, inClaude }, room = Infinity) {
+  if (uses == null || !uses && !inClaude) return []
+  const total = Math.max(uses, last30 || 0), recent = n => `${n} in the last 30 days`
+  if (!total) return [[FACT.used, 'never in Claude Code']]
+  const times = plural(total, 'time'), more = last30 ? recent(last30) : lastUsedAt ? `last ${longAge(lastUsedAt)}` : ''
+  if (!more) return [[FACT.used, times]]
+  const longest = `${times}, ${recent(total)}` // when this has no room on one line, neither way of saying it gets one
+  return longest.length > room ? [[FACT.used, `${times},`], ['', more]] : [[FACT.used, `${times}, ${more}`]]
+}
+/** What a plugin brings, such as "3 skills, 1 hook". '' when that is nothing, or not known. */
+export const brings = c => !c ? '' : [[c.skills, 'skill'], [c.commands, 'command'], [c.agents, 'helper agent'], [c.hooks, 'hook'], [c.mcp, 'MCP server']].filter(([n]) => n > 0).map(([n, one]) => plural(n, one)).join(', ')
 export const SKILL = {
   notLinked: 'It is in ~/.agents/skills/, where Claude Code does not look.',
   offBy: (tool, file, main) => `Turned off for ${tool} by ${main ? '.claude/settings.local.json in the main checkout' : file}.`,

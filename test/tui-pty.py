@@ -3191,6 +3191,80 @@ def inspector(cols, rows):
     return out, {}, {}
 
 
+def background_counts(cols, rows):
+    """What is counted after the first frame: skills used in the last 30 days, from chats full of secrets, and what plugins bring."""
+    global EXPECTED_CODEX_CALLS
+    tag = f'background_counts {cols}x{rows}'; out, ok = checks(tag)
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-background-{cols}-{rows}'))
+    at, greps = lambda rel: os.path.join(home, rel), read(GREP_LOG)
+
+    def c(label):
+        secrets['background ' + label] = hashlib.sha256(('background ' + label).encode()).hexdigest()[:32]
+        return secrets['background ' + label]
+    now, iso = time.time(), lambda days: datetime.datetime.fromtimestamp(now - days * 86400, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+    started = lambda skill, id_, days=1: {'type': 'assistant', 'uuid': 'a' + id_, 'timestamp': iso(days), 'message': {'content': [{'type': 'text', 'text': f'The key is {c("answer")}'}, {'type': 'tool_use', 'id': id_, 'name': 'Skill', 'input': {'skill': skill, 'args': f'--token {c("skill arguments")}'}}]}}
+    typed = lambda skill, id_, days=1: {'type': 'user', 'uuid': id_, 'timestamp': iso(days), 'message': {'content': f'<command-message>{skill}</command-message>\n<command-name>/{skill}</command-name>\n<command-args>{c("command arguments")}</command-args>'}}
+    said = lambda text: {'type': 'user', 'uuid': 'said', 'timestamp': iso(1), 'message': {'content': text}}
+    chat = lambda rel, *lines: write(at('.claude/projects/' + rel), ''.join((x if isinstance(x, str) else json.dumps(x, separators=(',', ':'))) + '\n' for x in lines))
+    for name in ('counted', 'heavy', 'unused', 'earlier'):
+        write(at(f'.claude/skills/{name}/SKILL.md'), f'---\nname: {name}\ndescription: The {name} one.\n---\nBody.\n')
+    write(at('.codex/skills/elsewhere/SKILL.md'), '---\nname: elsewhere\ndescription: Only for Codex.\n---\nBody.\n')
+    doc = json.loads(read(at('.claude.json'))); used = lambda n: {'usageCount': n, 'lastUsedAt': int(now * 1000) - 2 * 86400_000}
+    doc['skillUsage'].update({'counted': used(12), 'heavy': used(40), 'earlier': used(7)}); write(at('.claude.json'), json.dumps(doc))
+    quote = json.dumps(started('unused', 'quoted'), separators=(',', ':')) + ' <command-name>/unused</command-name>'
+    chat('app/one.jsonl', started('counted', 't1'), started('counted', 't1'), typed('counted', 'u1'), started('counted', 'old', 31), said(f'password: {c("message")} {quote}'), f'{{"name":"Skill" {c("broken line")}', started(c('name of a skill'), 't2'), started(f'two words {c("odd name")}', 't3'))
+    chat('app/chat/subagents/two.jsonl', started('pack:counted', 't4'), typed('counted', 'u1'), *[started('heavy', f'h{i}') for i in range(40)])
+    chat('app/.env.jsonl', started('unused', 'hidden'), said(c('credential file')))
+    os.mkfifo(at('.claude/projects/app/pipe.jsonl')); write(at('chats/far.jsonl'), json.dumps(started('unused', 'far'))); os.symlink(at('chats/far.jsonl'), at('.claude/projects/app/link.jsonl'))
+    big = write(at('.claude/projects/app/big.jsonl'), '')  # one endless line without a single real byte on the disk: reading it takes a while, and nothing may wait for it
+    os.truncate(big, 6 << 30)
+    P = lambda name, files: [write(at(f'{name}/{rel}'), text if isinstance(text, str) else json.dumps(text)) for rel, text in files.items()]
+    run = {'type': 'command', 'command': f'run --token {c("plugin hook")}'}
+    P('.claude/plugins/cache/market/full/1.0.0', {**{f'skills/{n}/SKILL.md': c('plugin skill') for n in 'abc'}, 'commands/go.md': c('plugin command'), 'hooks/hooks.json': {'hooks': {'Stop': [{'hooks': [run]}]}}, '.mcp.json': {'mcpServers': {n: {'command': 'x', 'env': {'KEY': c('plugin server')}} for n in ('one', 'two')}}, '.env': c('plugin env file')})
+    os.symlink('../.env', at('.claude/plugins/cache/market/full/1.0.0/commands/env.md')); os.symlink(at('.claude/CLAUDE.md'), at('.claude/plugins/cache/market/full/1.0.0/commands/out.md'))
+    P('.claude/plugins/cache/market/bare/1.0.0', {'README.md': 'Nothing.'})
+    P('.codex/plugins/cache/market/tool/1.0.0', {'.codex-plugin/plugin.json': {'skills': './skills/'}, 'skills/a/SKILL.md': '', 'agents/b.md': ''}); P('.codex/plugins/cache/market/twice/1.0.0', {'skills/a/SKILL.md': ''}); P('.codex/plugins/cache/market/twice/2.0.0', {'skills/a/SKILL.md': ''})
+    write(at('.codex/config.toml'), read(at('.codex/config.toml')) + '\n[plugins."tool@market"]\nenabled = true\n[plugins."twice@market"]\nenabled = true\n')
+    write(at('.claude/plugins/installed_plugins.json'), json.dumps({'version': 2, 'plugins': {f'{n}@market': [{'scope': 'user', 'version': '1.0.0', 'installPath': at(f'.claude/plugins/cache/market/{n}/1.0.0')}] for n in ('full', 'bare')}}))
+    before, cache, app = fingerprint(home), os.path.join(tmp, 'mamemop-cache/skill-usage.json'), at('projects/app')
+    session = lambda: App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, ambiguous=1)
+    skill = lambda name, root='.claude': f'skill:~/{root}/skills/{name}'
+
+    first = []  # with chats that were never counted
+    for _ in range(5):
+        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+            a.wait(); first.append(a.first_ms); t = time.perf_counter(); code = a.finish(); took = time.perf_counter() - t
+            ok('q does not wait for the count', code == 0 and took < 2, (code, took))
+    ok(f'first frame before any chat is counted: median {statistics.median(first):.0f} ms (under 500)', statistics.median(first) < 500 and not os.path.exists(cache), first)
+    says, early = {'counted': '12 times, 3 in the last 30 days', 'heavy': '40 times, 40 in the last 30 days', 'earlier': '7 times, last 2 days ago', 'unused': 'never in Claude Code'}, {}
+    look = lambda a: [(f['row'], f['label']) for f in a.st['facts']]
+    with session() as a:
+        quiet = time.perf_counter() + 0.5  # until all but the count is there: a frame of something else must not be taken for the answer to a key
+        while time.perf_counter() < quiet:
+            f = a.st['f']; a.pump(0.02); quiet = time.perf_counter() + 0.5 if a.st['f'] != f else quiet
+        a.wait().open('cat:skills')
+        for name in says:
+            a.goto_first().goto(skill(name)); early[name] = (a.st['ready'], a.says('Used ' + says[name]), look(a))
+        ok('keys are answered while it counts, and nothing is claimed yet', not early['counted'][0] and not early['counted'][1] and early['unused'][1], early)
+        a.ready()
+        for name, words in says.items():
+            a.goto_first().goto(skill(name)); snapshot(a, 'background-' + name); ok(f'{name}: {words}', a.says('Used ' + words), a.pane())
+            ok(f'{name}: no line moved when the count arrived', [f for f in look(a) if f[1] != 'Chat memory'] == [f for f in early[name][2] if f[1] != 'Chat memory'], (look(a), early[name][2]))
+        a.goto_first().goto(skill('elsewhere', '.codex')); ok('a skill that Claude Code does not have has no such line', not a.says('Used') and not a.says('never in'), a.pane())
+        a.home().open('cat:plugins')
+        for id_, words in (('plugin:claude-code:full@market', 'Brings 3 skills, 1 command, 1 hook, 2 MCP servers'), ('plugin:codex:tool@market', 'Brings 1 skill, 1 helper agent'), ('plugin:claude-code:bare@market', None), ('plugin:codex:twice@market', None), ('plugin:claude-code:onplugin@market', None)):
+            a.goto_first().goto(id_); snapshot(a, 'background-' + id_.split(':')[-1]); ok(f'{id_}: {words or "nothing about what it brings"}', a.says(words) if words else 'Brings' not in a.pane(), a.pane())
+        a.home(); os.utime(big); f = a.st['f']; a.key(b'r'); a.wait(lambda: a.st['f'] > f and a.bean().startswith('Fresh!'), what='the bean')
+        ok('after r the bean does not wait for the count', not a.st['ready'], a.bean()); a.ready()
+        a.home().open('cat:skills').goto(skill('counted')); ok('and it is right again', a.says('Used ' + says['counted']), a.pane())
+        ok('q exits 0', a.finish() == 0); ok('0 banned words', not banned(a), banned(a)); out.update(a.verdicts(tag))
+    EXPECTED_CODEX_CALLS += 1  # the one r above
+    kept, private = read(cache), {k: v for k, v in secrets.items() if k != 'background name of a skill'}  # a name that could be one is kept there, and shown nowhere
+    ok('what is kept between two starts holds 0 characters of the chats', '"counted"' in kept and not leaked(private, kept) and '.jsonl' not in kept, sorted(leaked(private, kept)))
+    ok('it never searched with grep', read(GREP_LOG) == greps); ok('0 changes under HOME', {k: v for k, v in fingerprint(home).items() if k != big} == {k: v for k, v in before.items() if k != big})
+    return out, {}, {}
+
+
 def key_help(cols, rows):
     """? opens every key and mark over the page, ? Esc and Left close it, and while searching ? is a character."""
     tag = f'key help {cols}x{rows}'; out, ok = checks(tag)
@@ -3656,7 +3730,7 @@ def copy_checks(check):
     check('copy: names and finding titles are 6 words or fewer', all(len(s.split()) <= 6 or fixed.match(s) for s in cat['short']), [s for s in cat['short'] if len(s.split()) > 6])
     real = {c: subprocess.run(['node', CLI, c.split()[1], '--help'], capture_output=True).returncode == 0 for c in set(cat['commands'])}
     check('copy: every command it names is a real one', real and all(real.values()), real)
-    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs', 'tui-input.mjs', 'tui-preview.mjs', 'tui-theme.mjs', 'tui-groups.mjs', 'skill-copies.mjs', 'capabilities.mjs'):
+    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs', 'tui-input.mjs', 'tui-preview.mjs', 'tui-theme.mjs', 'tui-groups.mjs', 'skill-copies.mjs', 'capabilities.mjs', 'skill-usage.mjs', 'plugin-contents.mjs'):
         src = read(os.path.join(REPO, 'src', fn))
         code = src.replace(next((l for l in src.split('\n') if l.startswith('const NO_START')), '\0'), '').replace(r'[\s,、]', '')
         check(f'{fn}: 0 Japanese and 0 personal paths in the source', src and not JP.search(code) and not re.search(r'/Users/|/home/', src))
@@ -3826,7 +3900,7 @@ def codex_only_on_r(check):
 OTHER_SIZES = [MIN_SIZE, (200, 60)]
 SMALL_SIZES = [(109, 24), (110, 23), (109, 60), (200, 23), (80, 24), (60, 16), (40, 12), (20, 6)]
 SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in SIZES}
-SMOKE_KEYS = ('startup', 'real_scenario', 'codex_key', 'redaction_smoke', 'config_roots', 'restore', 'terminal_replies', 'color_guard', 'bean_images', 'skill_toggle', 'skill_delete')
+SMOKE_KEYS = ('startup', 'real_scenario', 'codex_key', 'redaction_smoke', 'config_roots', 'restore', 'terminal_replies', 'color_guard', 'bean_images', 'skill_toggle', 'skill_delete', 'background_counts')
 SCENARIO_DOCS = {
     'tool_overview_edges': '110x30 and 160x45 (--size picks one): settings files with keys and values nobody expects, and files that cannot be read',
     'tool_overview': '110x30 and 160x45 (--size picks one): key settings, Set up and Not set up yet of all 5 tools, with 0 leaks',
@@ -3852,6 +3926,7 @@ SCENARIO_DOCS = {
     'skill_delete': '110x30 and 160x45 (--size picks one): d previews the delete of a skill, only y does it, u gives back the very same folder, and refusals (used by --smoke)',
     'tool_tabs': '110x30 and 160x45 (--size picks one): Tab and Shift+Tab keep the list that is open, marks only where something needs a look',
     'icons': '110x30 (--size picks one): --icons, MAMEMOP_ICONS and the terminal decide the icons, and the layout stays',
+    'background_counts': '110x30 and 160x45 (--size picks one): skills used in the last 30 days and what plugins bring, counted after the first frame from chats full of made-up secrets (used by --smoke)',
     'inspector': '110x30 and 160x45 (--size picks one): what stands beside a list for every kind of item, and the reader, redacted',
     'key_help': '110x30 and 160x45 (--size picks one): ? opens every key, ? Esc and Left close it, and searching can type it',
     'themes': '110x30 and 160x45 (--size picks one): t, --theme and MAMEMOP_THEME, one layout for both themes, every older name, and nothing saved but on t',
@@ -4003,6 +4078,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         group('inspector', 'what stands beside a list, for every kind of item', [
             task('inspector', inspector, c, r, size=(c, r)) for c, r in sizes
         ]),
+        group('background_counts', 'what is counted after the first frame', [
+            task('background_counts', background_counts, c, r, size=(c, r)) for c, r in sizes
+        ]),
         group('key_help', '?: every key', [
             task('key_help', key_help, c, r, size=(c, r)) for c, r in sizes
         ]),
@@ -4137,6 +4215,7 @@ TASK_WEIGHTS = {
     'icons': 10.0,
     'skill_groups': {(110, 30): 12.0, (160, 45): 14.0},
     'inspector': {(110, 30): 7.0, (160, 45): 9.0},
+    'background_counts': {(110, 30): 10.0, (160, 45): 11.0},
     'key_help': {(110, 30): 9.0, (160, 45): 12.0},
     'themes': {(110, 30): 28.0, (160, 45): 30.0},
     'tool_overview': {(110, 30): 22.0, (160, 45): 28.0},

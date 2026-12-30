@@ -15,6 +15,8 @@ import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 import { claudeState, dirsBetween, skillPlaces, skillStates, within } from './skill-state.mjs'
 import { codexList } from './codex-app.mjs'
 import { compareCopies, copyPairs, isComparable, pairKey } from './skill-copies.mjs'
+import { countSkillUses } from './skill-usage.mjs'
+import { codexPluginRoot, pluginContents } from './plugin-contents.mjs'
 import { isMarker, sourceOf } from './tui-groups.mjs'
 import { antigravityHooks } from './antigravity.mjs'
 
@@ -321,7 +323,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     const entries = Array.isArray(rawEntries) ? rawEntries : [rawEntries]
     for (const e of entries) {
       if (!e || typeof e !== 'object') continue
-      plugins.push({ agent: 'claude-code', name, marketplace, enabled: enabledMap[full] === true, version: textOf(e.version) || null, project: textOf(e.projectPath) ? tilde(e.projectPath) : null, installed: true, configFile: tilde(claudeSettingsFile) })
+      plugins.push({ agent: 'claude-code', name, marketplace, enabled: enabledMap[full] === true, version: textOf(e.version) || null, project: textOf(e.projectPath) ? tilde(e.projectPath) : null, installed: true, root: path.isAbsolute(textOf(e.installPath)) ? e.installPath : null, configFile: tilde(claudeSettingsFile) })
     }
   }
   for (const [full, enabled] of entriesOf(enabledMap)) {
@@ -380,8 +382,10 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
 
   const state = {
     cwd: where.cwd,
-    loading: { apps: true, worktrees: true, codex: false, codexStates: true, memory: true, copies: true },
+    loading: { apps: true, worktrees: true, codex: false, codexStates: true, memory: true, copies: true, usage: true, contents: true },
     copies: new Map(), // pairKey(path, path) -> what compareCopies() says about two skills with the same folder name; not in it = not compared yet
+    last30: null, // name of a skill -> how often Claude Code used it in the last 30 days; null = not counted yet
+    contents: new Map(), // id of a plugin -> what pluginContents() counted in it
     memory: null, // { global, repo } from measureMemory(); null = not measured (yet)
     codexCheckedAt: null,
     codexNative: null, // { names, checkedAt }: the last answer to r, as it was given
@@ -521,6 +525,27 @@ export function startPhase2(state, onUpdate, { runCodex = false } = {}) {
     for (const [a, b] of next) state.copies.set(pairKey(a, b), compareCopies(fromTilde(a), fromTilde(b), comparable))
     setImmediate(compareNext)
   }
+
+  // What each plugin brings, one plugin at a time.
+  const plugins = state.plugins.filter(p => p.root || p.agent === 'codex')
+  setImmediate(function lookInNext() {
+    if (cancelled) return
+    const p = plugins.shift()
+    if (!p) { state.loading.contents = false; return emit() }
+    const root = p.agent === 'codex' ? codexPluginRoot(codexDir(), p.marketplace, p.name) : p.root
+    state.contents.set(p.id, root && pluginContents(root, p.agent))
+    setImmediate(lookInNext)
+  })
+
+  // How often each skill was used lately. Of the names in the chats, only those of skills that are here are kept.
+  setImmediate(async () => {
+    if (cancelled) return
+    const counts = await countSkillUses({ homeDir: HOME, signal: stop.signal }).catch(() => null)
+    if (cancelled) return
+    if (counts) state.last30 = new Map(state.skills.filter(s => counts.has(s.name)).map(s => [s.name, counts.get(s.name)]))
+    state.loading.usage = false
+    emit()
+  })
 
   // Is an app that is not installed still running?
   ;(async () => {
