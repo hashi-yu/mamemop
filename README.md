@@ -45,7 +45,7 @@ Needs macOS, Node.js 20+, and a 24-bit color terminal (Ghostty, WezTerm, kitty, 
 
 A little pixel bean sits below the list of kinds and watches your setup with you. Active skills sprout, off skills stay asleep, exposed keys get an "Oops!", clutter gets a "Psst!", and private values stay covered ("Shh.").
 
-- Shows the real on/off state Claude Code and Codex actually load, including which file turned a skill off.
+- Shows the real on/off state Claude Code and Codex actually load, and what your OpenCode settings turn off, including which file turned a skill off.
 - Folds skills and hooks that belong together into one row, and points out copies of the same skill that differ.
 - Turns a whole group of skills on or off with `o`, after a preview, and takes it all back with one `u`.
 - Previews every toggle or delete before writing, stops if a change would break another setup, and keeps your later edits when you undo.

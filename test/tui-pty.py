@@ -30,7 +30,7 @@ OWNER = os.getpid()
 atexit.register(lambda: os.getpid() == OWNER and shutil.rmtree(TMP, ignore_errors=True))
 SHIM, CODEX_LOG, GREP_LOG, LIST_LOG = os.path.join(TMP, 'bin'), os.path.join(TMP, 'codex-calls.log'), os.path.join(TMP, 'grep-calls.log'), os.path.join(TMP, 'codex-lists.log')
 # CI, TF_BUILD and TEAMCITY_VERSION: with these Node takes every terminal for one with many colours, also TERM=xterm
-CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR', 'COLORTERM', 'CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'TERM_PROGRAM', 'TMUX', 'STY', 'ZELLIJ', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR') and not k.startswith(('MAMEMOP_', 'GIT_'))}
+CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR', 'COLORTERM', 'CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'TERM_PROGRAM', 'TMUX', 'STY', 'ZELLIJ', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_PERMISSION') and not k.startswith(('MAMEMOP_', 'GIT_'))}
 COUNTERS = ('f', 'taken')  # what the app counts for the tests: frames, and keys and answers it handled. Two states can be the same without them
 DARWIN = sys.platform == 'darwin'
 REAL_HOME_BEFORE = None
@@ -1975,6 +1975,28 @@ def linked_skills(cols, rows):
         ok('in the project, only what is nowhere else for this tool says "this project only"', a.st['density'] > 1 and here == want, here)
         ok('and the words are whole', ALSO in a.text() and ONLY in a.text(), a.text())
         a.finish(); out.update(a.verdicts(tag + ', how far a skill reaches'))
+
+    # what OpenCode has turned off, everywhere and in this project, and a skill that only it has
+    key, rules = 'q7Xv2LmZ9rTb4KcW8sNd', os.path.join(home, '.config/opencode/opencode.jsonc')
+    write(rules, f'{{\n  // for all projects\n  "provider": {{ "own": {{ "options": {{ "apiKey": "{key}" }} }} }},\n  "permission": {{ "skill": {{ "demo": "deny", }} }},\n}}\n')
+    write(os.path.join(app, 'opencode.json'), '{"permissions": [{"action": "skill", "resource": "copied", "effect": "deny"}]}')
+    write(os.path.join(app, '.opencode/skills/oc-own/SKILL.md'), '---\nname: oc-own\ndescription: Only for OpenCode.\n---\nBody.\n')
+    secrets = {**secrets, 'opencode provider key': key}
+    with session() as a:
+        a.ready(); got, heads = groups(a, 'opencode')
+        ok('opencode: what its settings turn off is off', got['off'] == ['copied', 'demo'] and 'copied' in got['on'] and 'oc-own' in got['on'] and heads[:2] == ['On in opencode', 'Off in opencode'], (got, heads))
+        a.goto_first().goto('skill:~/.agents/skills/demo'); snapshot(a, 'linked-opencode-off')
+        ok('opencode: with the file that decides, and no o or d', a.says('Turned off for opencode by ~/.config/opencode/opencode.jsonc.') and not [k for k in a.keys_shown() if k[:2] in ('o ', 'd ')] and a.key(b'o').st['phase'] == 'idle', (a.pane(), a.keys_shown()))
+        a.goto_first().goto('skill:~/.claude/skills/copied'); ok('opencode: on this Mac, it says that the project differs', a.says('This project (app): off for opencode, set by ~/projects/app/opencode.json.'), a.pane())
+        a.home().open('cat:skills').goto('skill:~/.agents/skills/demo'); ok('opencode: its badge on All is off', a.says('[opencode: off]'), a.pane())
+        a.home().key(b'p'); got, _ = groups(a, 'opencode'); a.goto_first().goto('skill:~/projects/app/.opencode/skills/oc-own'); snapshot(a, 'linked-opencode-project')
+        ok('opencode: a project lists .opencode/skills, and what it turns off', 'oc-own' in got['on'] and got['off'] == ['copied', 'demo'] and a.says('Only for OpenCode.'), (got, a.pane()))
+        a.finish(); out.update(a.verdicts(tag + ', opencode'))
+    write(rules, f'{{ "permission": "{key}" }}')
+    with session() as a:
+        a.ready(); got, _ = groups(a, 'opencode'); a.goto_first().goto('skill:~/.agents/skills/demo'); snapshot(a, 'linked-opencode-unknown')
+        ok('opencode: settings that are not clear are no answer, and are not quoted', not got['on'] and not got['off'] and a.says('Could not check in opencode') and a.says('It is not known whether this is on for opencode. ~/.config/opencode/opencode.jsonc: its permission is not a list of tools.'), (got, a.pane()))
+        a.finish(); out.update(a.verdicts(tag + ', opencode not known'))
 
     # in a worktree, the local settings of the main checkout win
     main, tree = os.path.join(home, 'projects/shop'), os.path.join(home, 'projects/shop-tree')

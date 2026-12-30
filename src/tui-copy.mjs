@@ -518,13 +518,15 @@ export const brings = c => !c ? '' : [[c.skills, 'skill'], [c.commands, 'command
 export const SKILL = {
   notLinked: 'It is in ~/.agents/skills/, where Claude Code does not look.',
   offBy: (tool, file, main) => `Turned off for ${tool} by ${main ? '.claude/settings.local.json in the main checkout' : file}.`,
-  here: (project, on, file, main) => `${project}: ${on ? 'on' : 'off'} for Claude Code${file ? `, set by ${main ? '.claude/settings.local.json in the main checkout' : file}` : ''}.`,
+  here: (project, on, file, main, tool = 'Claude Code') => `${project}: ${on ? 'on' : 'off'} for ${tool}${file ? `, set by ${main ? '.claude/settings.local.json in the main checkout' : file}` : ''}.`,
   'name-only': 'Claude Code tells the AI only its name.',
   'user-invocable-only': 'In Claude Code it starts only when you ask.',
   ignored: (file, why) => `Claude Code is not using ${file}: ${why}.`,
   unconfirmed: why => `Read from the Codex settings, not confirmed by Codex: ${why}.`,
   relative: file => `A skill rule in ${file} has a relative path, so it is not known whether this is on.`,
   refused: 'It is in a skills folder of Codex, but Codex does not list it.',
+  openCode: (file, why) => `It is not known whether this is on for opencode${file ? `. ${file}` : ''}: ${why}.`,
+  openCodeAgents: names => `These agents of opencode have rules of their own for it: ${names.join(', ')}.`,
 }
 
 export const PREVIEW = {

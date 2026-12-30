@@ -230,6 +230,13 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     for (const t of at) {
       const st = k.states[t]
       if (st?.value === 'off') out.push(S.offBy(agentName(t), st.by, inMain(st.by)))
+      if (t === 'opencode' && st) {
+        const there = k.statesHere.opencode
+        if (st.value === 'unknown') out.push(S.openCode(st.by, st.reason))
+        else if (st.agents.length) out.push(S.openCodeAgents(st.agents.map(clean)))
+        if (!here() && there && there.value !== st.value) out.push(there.value === 'unknown' ? S.openCode(there.by, there.reason) : S.here(T.SCOPE.fact(state.project), there.value === 'on', there.by, false, agentName(t)))
+        continue
+      }
       if (t === 'codex' && st) {
         if (isUnsure(k, t)) out.push(S.relative(st.by))
         else if (st.value === 'unknown') out.push(S.refused)

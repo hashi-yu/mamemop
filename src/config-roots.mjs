@@ -18,3 +18,5 @@ export function resolveConfigRoot(envName, homeDir = os.homedir(), ...fallbackPa
 export const claudeConfigDir = (homeDir = os.homedir()) => resolveConfigRoot('CLAUDE_CONFIG_DIR', homeDir, '.claude')
 export const codexHome = (homeDir = os.homedir()) => resolveConfigRoot('CODEX_HOME', homeDir, '.codex')
 export const piAgentDir = (homeDir = os.homedir()) => resolveConfigRoot('PI_CODING_AGENT_DIR', homeDir, '.pi', 'agent')
+/** The folder of OpenCode for all projects. OPENCODE_CONFIG_DIR names it whole, XDG_CONFIG_HOME the folder it is in. */
+export const opencodeConfigDir = (homeDir = os.homedir()) => resolveConfigRoot('OPENCODE_CONFIG_DIR', homeDir, path.join(resolveConfigRoot('XDG_CONFIG_HOME', homeDir, '.config'), 'opencode'))

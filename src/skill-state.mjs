@@ -179,9 +179,10 @@ export function codexState(real, { config, relative, isOff, answer }) {
   return { value: off ? 'off' : 'on', by: off ? config : null, checked: 'file', reason: answer?.reason ? `not confirmed by Codex: ${answer.reason}` : null }
 }
 
-/** The states of one skill, from all of its places: { 'claude-code', codex }, null for an agent that does not have it. On in one place is on. */
+/** What several places of one skill come to in one agent. On in one place is on. */
+export const strongest = states => states.find(s => !['off', 'unknown'].includes(s.value)) ?? states.find(s => s.value === 'off') ?? states[0] ?? null
+/** The states of one skill, from all of its places: { 'claude-code', codex }, null for an agent that does not have it. */
 export function skillStates(places, layers, codex) {
-  const pick = states => states.find(s => !['off', 'unknown'].includes(s.value)) ?? states.find(s => s.value === 'off') ?? states[0] ?? null
   const of = agent => places.filter(p => p.agent === agent)
-  return { 'claude-code': pick(of('claude-code').map(p => claudeState(layers, p.folder))), codex: codex ? pick(of('codex').map(p => codexState(p.real, codex))) : null }
+  return { 'claude-code': strongest(of('claude-code').map(p => claudeState(layers, p.folder))), codex: codex ? strongest(of('codex').map(p => codexState(p.real, codex))) : null }
 }
