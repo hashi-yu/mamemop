@@ -179,6 +179,30 @@ test('settings for all projects that are really the ones of this project are not
   l.refused(l.plan('off'), /is the same file as .*repo\/opencode\.json, which everyone in this project shares/, GLOBAL); assert.deepEqual(JSON.parse(l.read(SHARED)), PROVIDER)
 })
 
+for (const [name, dir, start = 'repo'] of [['the project', 'repo'], ['.opencode of the project', 'repo/.opencode'], ['a link to the project', 'home/linked'], ['the project, seen from a folder in it', 'repo', 'repo/pkg'], ['a folder above the project', '.'], ['the main worktree, seen from another one', 'repo', 'wt']]) {
+  test(`OPENCODE_CONFIG_DIR leads to ${name}: its settings are never changed or made`, t => {
+    for (const there of [null, 'opencode.json', 'opencode.jsonc']) for (const who of ['opencode', 'all']) {
+      const l = lab(t); fs.mkdirSync(l.at('repo/pkg')); l.link(l.repo, 'home/linked')
+      if (start === 'wt') { const git = (...args) => execFileSync('git', ['-C', l.repo, '-c', 'user.name=x', '-c', 'user.email=x@example.com', '-c', 'commit.gpgsign=false', ...args], { stdio: 'ignore' }); git('commit', '-q', '--allow-empty', '-m', 'x'); git('worktree', 'add', '-q', l.at('wt')) }
+      if (there) l.write(path.join(dir, there), PROVIDER)
+      t.after(() => { delete process.env.OPENCODE_CONFIG_DIR }); process.env.OPENCODE_CONFIG_DIR = l.at(dir)
+      const where = { home: l.home, cwd: l.at(start) }, before = l.tree(), files = () => ['.', 'repo', 'repo/.opencode', 'wt'].flatMap(d => ['opencode.json', 'opencode.jsonc'].map(n => l.read(path.join(d, n)))), was = files()
+      const items = ['alpha', 'beta'].map(n => ({ name: n, real: l.at('home/.agents/skills', n) }))
+      for (const action of ['off', 'on']) for (const p of [planSkill({ action, scope: 'user', who, folder: 'alpha' }, where), planSkills({ action, scope: 'user', who, items }, where)]) {
+        l.refused(p, action === 'off' ? /everyone (in this project )?shares/ : /everyone (in this project )?shares|already/)
+      }
+      assert.deepEqual(l.tree(), before); assert.deepEqual(files(), was); delete process.env.OPENCODE_CONFIG_DIR
+    }
+  })
+}
+test('OPENCODE_CONFIG_DIR leads to a folder of its own, or to one of the home folder: that one is changed', t => {
+  for (const dir of ['home/oc', 'home/.opencode']) {
+    const l = lab(t); fs.mkdirSync(l.at(dir)); t.after(() => { delete process.env.OPENCODE_CONFIG_DIR }); process.env.OPENCODE_CONFIG_DIR = l.at(dir)
+    for (const p of [l.plan('off'), l.bulk('off', ['alpha', 'beta'])]) l.does(p, () => assert.equal(JSON.parse(l.read(`${dir}/opencode.json`)).permission.skill.alpha, 'deny'))
+    delete process.env.OPENCODE_CONFIG_DIR
+  }
+})
+
 // ---- what has to be read first ----
 test('notes: each is there when it should be, needs a preview, and has words', t => {
   const quiet = lab(t, { [GLOBAL]: { model: 'x' } }).plan('off')

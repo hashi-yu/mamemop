@@ -143,6 +143,18 @@ const spotOf = file => { const dir = path.dirname(file); return realOf(file) ?? 
 /** The same layers, if `file` had this text. */
 export const openCodeLayersIf = (layers, file, text) => layers.map(l => l.file && spotOf(l.file) === spotOf(file) ? { ...l, ...readLayer(l.file, text) } : l)
 
+const isSame = (a, b) => { try { const x = fs.statSync(a, { bigint: true }), y = fs.statSync(b, { bigint: true }); return x.dev === y.dev && x.ino === y.ino } catch { return false } }
+/** One place, even when nothing is there yet: the same file, or the same name in the same folder, however it is spelled. */
+const isSamePlace = (a, b) => isSame(a, b) || path.basename(a) === path.basename(b) && isSame(path.dirname(a), path.dirname(b))
+/**
+ * The settings file of the project, or of a folder above it, that `file` is too, or null. OPENCODE_CONFIG_DIR can lead to the folder of the project, and a link to its file. In another
+ * worktree, the files of the main one are shared as well. What is in the home folder itself is the user's own.
+ */
+export function openCodeSharedWith(layers, file, { home, project }) {
+  const main = project.mainReal && !isSame(project.mainReal, home) ? ['', '.opencode'].flatMap(dir => NAMES.map(name => path.join(project.mainReal, dir, name))) : []
+  return [...layers.filter(l => l.file && ['repo', 'parent'].includes(l.scope)).map(l => l.file), ...main].find(f => isSamePlace(f, file)) ?? null
+}
+
 /** What OpenCode 1 makes of the same files. It has one object for all of them: a key that is there already gets the new value and keeps its place. null when one of them stops it from starting. */
 function stateInV1(layers, id) {
   if (layers.some(l => l.isV2)) return null

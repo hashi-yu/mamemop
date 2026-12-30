@@ -12,7 +12,7 @@ import { backupRootOf, codexRules, entryOf, identityOf, isToml, refusalOf, UNREA
 import { codexCommand, editCodexSkills } from './codex-app.mjs'
 import { tomlBool, tomlGet } from './mcp.mjs'
 import { isBlockedCredentialFile, safeReadPreview } from './redact.mjs'
-import { hasOpenCode, isPattern, openCodeAgainst, openCodeFile, openCodeLayers, openCodePlaces, openCodeState, openCodeTurn } from './opencode-skills.mjs'
+import { hasOpenCode, isPattern, openCodeAgainst, openCodeFile, openCodeLayers, openCodePlaces, openCodeSharedWith, openCodeState, openCodeTurn } from './opencode-skills.mjs'
 import { readSafely } from './safe-read.mjs'
 import { claudeLayers, claudeState, claudeStateIf, dirsBetween, hasRelativeSkillRule, isOwnRoot, readOverrides, skillPlaces, usersOf, within } from './skill-state.mjs'
 
@@ -184,8 +184,8 @@ function codexNotes(c, file, skills, comments) {
 const openCodeToChange = c => c.once('opencode', () => {
   const { show, refuseFile } = c, layers = openCodeLayers(c.where), bad = layers.find(l => l.status === 'unknown'), file = openCodeFile(c.home)
   if (bad) throw new FileRefusal(bad.file, `It is not known what opencode does here${bad.file ? `. ${show(bad.file)}` : ''}: ${bad.why}`)
-  const shared = layers.find(l => l.scope === 'repo' && l.file !== file && isSame(l.file, file))
-  if (shared) refuseFile(file, `is the same file as ${show(shared.file)}, which everyone in this project shares. Please make it a file of its own first`)
+  const shared = openCodeSharedWith(layers, file, c)
+  if (shared) refuseFile(file, shared === file ? 'counts for a project too, where everyone shares it. So this app does not change it here' : `is the same file as ${show(shared)}, which everyone in this project shares. Please make it a file of its own first`)
   const why = refusalOf({ via: 'path', path: realOf(file), after: { kind: 'absent' } })
   if (why) throw new FileRefusal(file, why)
   let bytes = null
