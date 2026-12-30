@@ -1,29 +1,33 @@
 // How often Claude Code used each skill in the last 30 days, counted from its own chat files. Read-only, in the background.
-// Chat files hold everything that was ever said. Of all that, only three things are ever kept: the name of a skill, when it was used, and a hash of the id of that use.
+// Chat files hold everything that was ever said. Of all that, only three things are ever kept: a hash of the name of a skill, when it was used, and a hash of the id of that use.
+// A name comes from a chat too, so it can be anything, also a key that somebody pasted. No name is ever written to the disk.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { cachePath, readCache, safeCodexSkill, usageCacheName, writeCache } from './collect.mjs'
+import { followPath } from './plugin-contents.mjs'
 import { claudeConfigDir } from './config-roots.mjs'
 import { isBlockedCredentialFile, isCredentialName } from './redact.mjs'
 
 export const WINDOW_MS = 30 * 864e5, CHUNK_BYTES = 1024 * 1024, MAX_LINE_BYTES = 16 * 1024 * 1024
 const MAX_DEPTH = 6 // project/chat/subagents/... has three
-const CACHE_VERSION = 1
+const CACHE_VERSION = 2 // 1 held the names themselves
 const NEWLINE = 10
 const NEEDLES = ['"name":"Skill"', '<command-name>/'].map(s => Buffer.from(s))
 const NAME = /^[A-Za-z0-9:_.-]{1,64}$/
+// Keys by their shape, wherever in a name they are. safeCodexSkill() only sees one that stands on its own.
+// "sk-" needs more than itself around it: task-list, ask-user and disk-space are good names.
+const KEY = new RegExp([
+  /gh[pousr]_[A-Za-z0-9]{10}|github_pat_|glpat-|xox[a-z]-|AIza[\w-]{10}|(?:AKIA|ASIA)[0-9A-Z]{8}|(?:npm|hf|gsk)_[A-Za-z0-9]{16}|(?:xai|pypi)-[A-Za-z0-9]{16}|eyJ[\w-]{10}/,
+  /sk-(?:ant|proj|svcacct|admin|or)-[\w-]{10}|sk-[A-Za-z0-9]{16}|(?<![A-Za-z])sk-[\w-]{16}|sk_(?:live|test)_/,
+  /(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{24}/, // long, with letters and digits: no word
+].map(r => r.source).join('|'))
 const HASH = /^[0-9a-f]{24}$/
 const COMMAND = /^\s*(?:<command-message>[^<]*<\/command-message>\s*)?<command-name>\/([A-Za-z0-9:_.-]{1,64})<\/command-name>/ // a message that starts with it was typed as a command. Anywhere else it is a quote
 const hash = text => crypto.createHash('sha256').update(text).digest('hex').slice(0, 24)
 
-const known = new Map() // the same few names come up again and again, and looking for secrets in them takes a while
-function isSafeName(name) {
-  if (typeof name !== 'string' || !NAME.test(name)) return false
-  if (!known.has(name)) known.set(name, safeCodexSkill(name))
-  return known.get(name)
-}
+const isSafeName = name => typeof name === 'string' && NAME.test(name) && !KEY.test(name) && safeCodexSkill(name)
 
 /** The skills that one line of a chat file says were used: [[name, time, hash of the id]]. */
 export function usesInLine(text) {
@@ -85,10 +89,8 @@ async function usesInFile(file, signal, { chunkBytes, maxLineBytes }) {
 /** The real folder of the chats, or null. The user can keep it on another disk, but no way there may lead through something private. */
 function chatFolder(folder) {
   try {
-    if (isBlockedCredentialFile(folder)) return null
-    const real = fs.realpathSync(folder), names = [path.basename(real)]
-    for (let at = folder; fs.lstatSync(at).isSymbolicLink();) names.push(path.basename(at = path.resolve(path.dirname(at), fs.readlinkSync(at))))
-    return names.some(name => name.startsWith('.') && isCredentialName(name)) ? null : real
+    const found = isBlockedCredentialFile(folder) ? null : followPath(path.parse(folder).root, folder)
+    return found?.dir ? found.at : null
   } catch { return null }
 }
 
@@ -118,7 +120,7 @@ async function chatFiles(root, cutoff, signal) {
 /** What was kept about one file, or null when the file has changed since or the record is not one of ours. */
 function kept(entry, { size, mtimeMs }) {
   if (!Array.isArray(entry) || entry[0] !== size || entry[1] !== mtimeMs || !Array.isArray(entry[2])) return null
-  return entry[2].every(u => Array.isArray(u) && u.length === 3 && isSafeName(u[0]) && Number.isFinite(u[1]) && typeof u[2] === 'string' && HASH.test(u[2])) ? entry[2] : null
+  return entry[2].every(u => Array.isArray(u) && u.length === 3 && typeof u[0] === 'string' && HASH.test(u[0]) && Number.isFinite(u[1]) && typeof u[2] === 'string' && HASH.test(u[2])) ? entry[2] : null
 }
 
 /** Where what was counted is kept between two starts, for the settings folder in use. */
@@ -126,19 +128,20 @@ export const usageFile = (homeDir = os.homedir()) => cachePath(`skill-${usageCac
 
 /**
  * Counts the uses of the last 30 days: a Map from the name of a skill, without the plugin in front of it, to how often. null when stopped.
- * What was found in a file is kept, so only files that have changed are read again. onRead(file) is for the tests.
+ * names: the skills to look for, and nothing else is given back. What was found in a file is kept, so only files that have changed are read again.
+ * Without names every file is read, since what is kept does not tell them. onRead(file) is for the tests.
  */
-export async function countSkillUses({ homeDir = os.homedir(), signal, now, cache = usageFile(homeDir), onRead, chunkBytes = CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES } = {}) {
+export async function countSkillUses({ homeDir = os.homedir(), names, signal, now, cache = usageFile(homeDir), onRead, chunkBytes = CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES } = {}) {
   const cutoff = (now ?? Date.now()) - WINDOW_MS, root = chatFolder(path.join(claudeConfigDir(homeDir), 'projects'))
   const files = root ? await chatFiles(root, cutoff, signal) : []
   if (signal?.aborted) return null
 
   const stored = readCache(cache), before = stored?.version === CACHE_VERSION && stored.files && typeof stored.files === 'object' && !Array.isArray(stored.files) ? stored.files : {}
-  const after = {}, all = []
-  let changed = Object.keys(before).length !== files.length
+  const after = {}, all = [], nameOf = new Map([...names || []].map(name => [hash(name), name]))
+  let changed = Object.keys(before).length !== files.length || !!stored && before !== stored.files
   for (const { file, ...stat } of files) {
     if (signal?.aborted) return null
-    const key = hash(file), had = Object.hasOwn(before, key) ? kept(before[key], stat) : null
+    const key = hash(file), had = names && Object.hasOwn(before, key) ? kept(before[key], stat) : null
     let uses = had
     if (!had) {
       changed = true
@@ -147,18 +150,22 @@ export async function countSkillUses({ homeDir = os.homedir(), signal, now, cach
       if (signal?.aborted) return null
       if (!read) continue
       Object.assign(stat, { size: read.size, mtimeMs: read.mtimeMs })
-      uses = read.uses.filter(([, at]) => at >= cutoff)
+      uses = read.uses.filter(([, at]) => at >= cutoff).map(([full, at, id]) => {
+        const name = full.split(':').pop(), hashed = hash(name)
+        if (!names) nameOf.set(hashed, name)
+        return [hashed, at, id]
+      })
     }
     after[key] = [stat.size, stat.mtimeMs, uses]
     all.push(...uses)
   }
-  if (changed && root) writeCache(cache, { version: CACHE_VERSION, files: after })
+  if (changed && (root || stored)) writeCache(cache, { version: CACHE_VERSION, files: after })
 
   const until = now ?? Date.now(), seen = new Set(), counts = new Map()
-  for (const [full, at, id] of all) { // a chat that was resumed holds the earlier one again
+  for (const [hashed, at, id] of all) { // a chat that was resumed holds the earlier one again
     if (at < cutoff || at > until || seen.has(id)) continue
     seen.add(id)
-    const name = full.split(':').pop()
+    const name = nameOf.get(hashed)
     if (name) counts.set(name, (counts.get(name) || 0) + 1)
   }
   return counts

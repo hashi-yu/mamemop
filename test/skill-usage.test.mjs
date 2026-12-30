@@ -18,13 +18,14 @@ const tool = (skill, id, ms = NOW - DAY, name = 'Skill') => JSON.stringify({ typ
 const typed = (skill, uuid, ms = NOW - DAY, before = '') => JSON.stringify({ type: 'user', uuid, timestamp: at(ms), message: { content: `${before}<command-name>/${skill}</command-name>\n<command-args></command-args>` } })
 
 let made = 0
+const NAMES = ['guide', 'other', 'edge', 'old', 'last', 'huge', 'far', 'hidden', 'later']
 /** A home folder with these chat files: { path below projects: text }. */
 function home(files) {
   const dir = path.join(BASE, `home-${++made}`), projects = path.join(dir, '.claude/projects'), cache = path.join(BASE, `mamemop-cache/usage-test-${made}.json`)
   fs.mkdirSync(projects, { recursive: true })
   const put = (rel, text, ms = NOW - DAY) => { const p = path.join(projects, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); fs.utimesSync(p, ms / 1000, ms / 1000); return p }
   for (const [rel, text] of Object.entries(files)) put(rel, Array.isArray(text) ? text.join('\n') + '\n' : text)
-  const read = [], count = async (more = {}) => { read.length = 0; const map = await countSkillUses({ homeDir: dir, now: NOW, cache, onRead: f => read.push(path.basename(f)), ...more }); return map && Object.fromEntries([...map].sort()) }
+  const read = [], count = async (more = {}) => { read.length = 0; const map = await countSkillUses({ homeDir: dir, now: NOW, cache, names: NAMES, onRead: f => read.push(path.basename(f)), ...more }); return map && Object.fromEntries([...map].sort()) }
   return { dir, projects, cache, put, read, count }
 }
 
@@ -106,6 +107,8 @@ test('a projects folder on another disk is read, and one that leads through a pr
   move(path.join(h.dir, '.ssh/chats')); assert.deepEqual(await h.count(), {})
   const far = path.join(h.dir, 'disk/chats'), hop = path.join(h.dir, '.my-token')
   fs.symlinkSync(far, hop); fs.rmSync(h.projects); fs.symlinkSync(hop, h.projects); assert.deepEqual(await h.count(), {}, 'by a private name in between')
+  fs.symlinkSync(path.join(h.dir, 'disk'), path.join(h.dir, '.my-token-too')); fs.symlinkSync('.my-token-too', path.join(h.dir, 'alias'))
+  fs.rmSync(h.projects); fs.symlinkSync('../alias/chats', h.projects); assert.deepEqual(await h.count(), {}, 'by a folder on the way of a link')
   fs.rmSync(h.projects); assert.deepEqual(await h.count(), {}, 'no chats at all')
 })
 
@@ -115,10 +118,37 @@ test('nothing of a chat is kept but names, times and hashes', async () => {
   const h = home({ 'a/one.jsonl': [JSON.stringify(chat), typed('guide', canary + '-uuid').replace('<command-args>', '<command-args>' + canary), tool(token, 't2'), tool(`two words ${canary}`, 't3'), tool('x'.repeat(65), 't4'), typed(`${canary}!`, 'u5'), `{"note":"${canary} <command-name>/"`] })
   assert.deepEqual(await h.count(), { guide: 2 })
   const text = fs.readFileSync(h.cache, 'utf8'), { files } = JSON.parse(text), [[key, entry]] = Object.entries(files)
-  assert.ok(!text.includes('Canary') && !text.includes('sk-ant') && !text.includes('one.jsonl') && !text.includes('xxxx'), text)
+  assert.ok(!text.includes('Canary') && !text.includes('sk-ant') && !text.includes('one.jsonl') && !text.includes('xxxx') && !text.includes('guide'), text)
   assert.match(key, /^[0-9a-f]{24}$/)
-  for (const [name, time, id] of entry[2]) { assert.equal(name, 'guide'); assert.equal(time, NOW - DAY); assert.match(id, /^[0-9a-f]{24}$/) }
+  for (const [name, time, id] of entry[2]) { assert.match(name, /^[0-9a-f]{24}$/); assert.equal(time, NOW - DAY); assert.match(id, /^[0-9a-f]{24}$/) }
   assert.equal(fs.statSync(h.cache).mode & 0o777, 0o600)
+})
+
+test('a name that holds a key is not counted, not given back and not written down, whatever stands around the key', async () => {
+  const keys = ['prefix_ghp_' + 'D'.repeat(36), 'demo_sk-proj-' + 'D'.repeat(24), 'AKIA' + 'D'.repeat(16) + '_test', 'x.github_pat_' + 'D'.repeat(22), 'my-xoxb-' + '1'.repeat(12), 'xsk-ant-api03-' + 'D'.repeat(24), 'v1_sk-' + 'D'.repeat(30), 'a_AIza' + 'D'.repeat(35), 'pack:ghs_' + 'D'.repeat(36), 'ghp_' + 'D'.repeat(36) + ':guide', 'x' + 'a1b2c3d4'.repeat(4)]
+  const h = home({ 'a/one.jsonl': keys.flatMap((k, i) => [typed(k, 'u' + i), tool(k, 't' + i)]) })
+  for (const names of [undefined, keys]) for (const again of [1, 2]) {
+    assert.deepEqual(await h.count({ names }), {}, String(again))
+    const text = fs.readFileSync(h.cache, 'utf8'); for (const key of keys) assert.ok(!text.includes(key) && !text.includes(key.split(':').pop()), key)
+  }
+  const good = ['task-list', 'task-management-for-large-teams', 'ask-user', 'disk-space', 'risk-review-checklist-for-releases', 'secret-scanner', 'Asia-trip', 'i18n-helper']
+  assert.deepEqual(await home({ 'a/one.jsonl': good.map((n, i) => tool(n, 'g' + i)) }).count({ names: good }), Object.fromEntries(good.map(n => [n, 1]).sort()))
+})
+
+test('no name is written down, and only the names that are asked for come back', async () => {
+  const h = home({ 'a/one.jsonl': [tool('pack:guide', 't1'), tool('somebody-said-this', 't2')] })
+  for (const names of [undefined, undefined, ['guide']]) { // without names what is kept does not tell them, so the file is read again
+    assert.deepEqual(await h.count({ names }), names ? { guide: 1 } : { guide: 1, 'somebody-said-this': 1 })
+    assert.equal(h.read.length, names ? 0 : 1); assert.doesNotMatch(fs.readFileSync(h.cache, 'utf8'), /guide|pack|somebody/)
+  }
+  assert.deepEqual(await h.count({ names: ['somebody-said-this'] }), { 'somebody-said-this': 1 }, 'a skill that was added later'); assert.deepEqual(h.read, [])
+  assert.deepEqual(await h.count({ names: [] }), {})
+})
+
+test('names that an earlier version wrote down are gone after one start, also without any chats', async () => {
+  const h = home({}); fs.mkdirSync(path.dirname(h.cache), { recursive: true }); fs.writeFileSync(h.cache, JSON.stringify({ version: 1, files: { x: [1, 1, [['somebody', 1, 'x']]] } }))
+  fs.rmSync(h.projects, { recursive: true })
+  assert.deepEqual(await h.count(), {}); assert.doesNotMatch(fs.readFileSync(h.cache, 'utf8'), /somebody/)
 })
 
 test('only files that changed are read again, and files that went away are forgotten', async () => {
@@ -139,8 +169,8 @@ test('a cache that is broken, planted or not ours is not believed', async () => 
   const h = home({ 'a/one.jsonl': [tool('guide', 't1')] })
   await h.count()
   const good = JSON.parse(fs.readFileSync(h.cache, 'utf8')), [key] = Object.keys(good.files), [size, time, [use]] = good.files[key]
-  const bad = ['', '{', 'null', '[]', '{"version":1}', '{"version":1,"files":[]}', JSON.stringify({ ...good, version: 0 }),
-    ...[null, [], [size, time], [size, time, {}], [size, time, [null]], [size, time, [['two words', use[1], use[2]]]], [size, time, [['sk-ant-api03-' + 'Ab3dEf6hIj9k'.repeat(3), use[1], use[2]]]], [size, time, [['guide', 'now', use[2]]]], [size, time, [['guide', use[1], 'raw id']]]].map(entry => JSON.stringify({ version: 1, files: { [key]: entry } }))]
+  const bad = ['', '{', 'null', '[]', '{"version":2}', '{"version":2,"files":[]}', JSON.stringify({ ...good, version: 1 }),
+    ...[null, [], [size, time], [size, time, {}], [size, time, [null]], [size, time, [['two words', use[1], use[2]]]], [size, time, [['sk-ant-api03-' + 'Ab3dEf6hIj9k'.repeat(3), use[1], use[2]]]], [size, time, [['guide', use[1], use[2]]]], [size, time, [[use[0], 'now', use[2]]]], [size, time, [[use[0], use[1], 'raw id']]]].map(entry => JSON.stringify({ version: 2, files: { [key]: entry } }))]
   for (const text of bad) {
     fs.writeFileSync(h.cache, text)
     assert.deepEqual(await h.count(), { guide: 1 }, text); assert.deepEqual(h.read, ['one.jsonl'], text)

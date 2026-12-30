@@ -13,6 +13,31 @@ const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const listOf = v => Array.isArray(v) ? v : v == null ? [] : [v]
 const mayHoldKey = (name, dir) => isCredentialName(name) && (!dir || name.startsWith('.')) // a folder such as secret-scanner is a skill about secrets
 
+/**
+ * Goes to a file or folder one name at a time, through every link and through every folder on the way of a link: { at: its real path, dir, stat }.
+ * null when any name on that way may hold a key. Throws when nothing is there. from: a real path that was already looked at.
+ */
+export function followPath(from, rel) {
+  const rest = rel.split(path.sep), names = []
+  let at = from, links = 0
+  while (rest.length) {
+    const part = rest.shift()
+    if (!part || part === '.') continue
+    if (part === '..') { at = path.dirname(at); continue }
+    const next = path.join(at, part)
+    names.push([part, !rest.some(p => p && p !== '.')])
+    if (!fs.lstatSync(next).isSymbolicLink()) { at = next; continue }
+    if (++links > MAX_LINKS) return null
+    const target = fs.readlinkSync(next)
+    if (path.isAbsolute(target)) at = path.parse(target).root
+    rest.unshift(...target.split(path.sep))
+  }
+  const stat = fs.lstatSync(at), dir = stat.isDirectory()
+  if (names.some(([name, last]) => mayHoldKey(name, dir || !last))) return null
+  if ((!dir || links) && isBlockedCredentialFile(path.join(from, rel))) return null // slow, and asked again with the whole path for whatever is in a plain folder
+  return { at, dir, stat }
+}
+
 /** The names in a folder, up to the limit. */
 function namesIn(dir) {
   const names = []
@@ -29,20 +54,9 @@ function reader(root) {
   /** { at: the real path, dir } of a file or folder with this name, or null when it does not count. */
   function step(folder, name) {
     if (++checks > MAX_CHECKS) return null
-    const asked = path.join(folder, name), passed = [asked] // every place the way there leads through
     try {
-      for (let at = asked; fs.lstatSync(at).isSymbolicLink();) {
-        at = path.resolve(path.dirname(at), fs.readlinkSync(at))
-        if (passed.push(at) > MAX_LINKS) return null
-      }
-      const at = fs.realpathSync(asked), stat = fs.statSync(at), dir = stat.isDirectory()
-      if (!within(at, root) || !dir && !stat.isFile()) return null
-      if ((!dir || passed.length > 1) && isBlockedCredentialFile(asked)) return null // slow, and asked again with the whole path for whatever is in a plain folder
-      for (const place of [...passed, at]) {
-        const parts = path.relative(root, place).split(path.sep), last = parts.pop()
-        if (mayHoldKey(last, dir) || parts.some(part => mayHoldKey(part, true))) return null
-      }
-      return { at, dir }
+      const found = followPath(folder, name)
+      return found && within(found.at, root) && (found.dir || found.stat.isFile()) ? found : null
     } catch { return null }
   }
   /** The same for a path that a manifest names. It is meant from the plugin's own folder, and may not lead up or start elsewhere. */
@@ -114,9 +128,8 @@ function documents({ find, json }, said, usual) {
 /** { skills, commands, agents, hooks, mcp }: how many of each. null when the folder cannot be read. agent: whose plugin it is. */
 export function pluginContents(folder, agent = 'claude-code') {
   try {
-    if (isBlockedCredentialFile(folder)) return null
-    const root = fs.realpathSync(folder)
-    if (!fs.statSync(root).isDirectory()) return null
+    const found = isBlockedCredentialFile(folder) ? null : followPath(path.parse(path.resolve(folder)).root, path.resolve(folder)), root = found?.at
+    if (!found?.dir) return null
     fs.accessSync(root, fs.constants.R_OK | fs.constants.X_OK)
     const look = reader(root), manifest = look.json((MANIFESTS[agent] || []).map(look.find).find(Boolean)) || {}
     return {
@@ -136,7 +149,7 @@ export function codexPluginRoot(codexDir, marketplace, name) {
   const versions = namesIn(at).filter(version => { try { return !version.startsWith('.') && fs.statSync(path.join(at, version)).isDirectory() } catch { return false } })
   if (versions.length !== 1) return null
   try {
-    const real = fs.realpathSync(path.join(at, versions[0]))
-    return within(real, fs.realpathSync(cache)) ? real : null
+    const root = path.join(at, versions[0])
+    return within(fs.realpathSync(root), fs.realpathSync(cache)) ? root : null // not the real path: pluginContents() looks at the way there too
   } catch { return null }
 }

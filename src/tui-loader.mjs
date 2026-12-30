@@ -537,12 +537,12 @@ export function startPhase2(state, onUpdate, { runCodex = false } = {}) {
     setImmediate(lookInNext)
   })
 
-  // How often each skill was used lately. Of the names in the chats, only those of skills that are here are kept.
+  // How often each skill was used lately. Of the names in the chats, only those of skills that are here come back.
   setImmediate(async () => {
     if (cancelled) return
-    const counts = await countSkillUses({ homeDir: HOME, signal: stop.signal }).catch(() => null)
+    const counts = await countSkillUses({ homeDir: HOME, names: state.skills.map(s => s.name), signal: stop.signal }).catch(() => null)
     if (cancelled) return
-    if (counts) state.last30 = new Map(state.skills.filter(s => counts.has(s.name)).map(s => [s.name, counts.get(s.name)]))
+    if (counts) state.last30 = counts
     state.loading.usage = false
     emit()
   })

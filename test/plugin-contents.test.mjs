@@ -82,6 +82,18 @@ test('nothing that may hold a key is looked at, by any of its names', t => {
   p.has({ skills: 1, commands: 1, mcp: 1 }) // about secrets is not the same as a secret
 })
 
+test('a private folder on the way of a link is as good as a private file', t => {
+  const server = '{"mcpServers":{"a":{"command":"x"}}}', p = plugin(t, { 'plain/a.json': server, 'plain/SKILL.md': '', 'plain/deep/b.md': '' }), opened = [], open = fs.openSync
+  t.mock.method(fs, 'openSync', (file, ...rest) => { opened.push(String(file)); return open(file, ...rest) })
+  p.link('plain', '.session-token'); p.link('.session-token', 'alias'); p.link('alias', 'further')
+  for (const target of ['alias/a.json', './further/../alias/a.json', path.join(p.root, 'alias/a.json'), '.session-token/a.json', '.session-token/../plain/a.json', '../plugin/further/deep/../a.json']) {
+    p.link(target, '.mcp.json'); p.has({}); assert.deepEqual(opened, [], target); fs.rmSync(path.join(p.root, '.mcp.json'))
+  }
+  p.link('../../alias', 'skills/a'); p.link('../alias/SKILL.md', 'commands/x.md'); p.link('further/deep', 'agents'); p.has({})
+  p.link('plain', 'open'); p.link('open/a.json', '.mcp.json'); p.has({ mcp: 1 }); assert.deepEqual(opened, [path.join(p.root, 'plain/a.json')])
+  p.link('.', '.my-secret'); fs.symlinkSync(path.join(p.root, '.my-secret/plain'), path.join(p.base, 'linked')); assert.equal(pluginContents(path.join(p.base, 'linked')), null) // the plugin itself, too
+})
+
 test('a pipe is never waited for', t => {
   const p = plugin(t, { 'skills/a/x': '', 'commands/x': '', 'hooks/x': '' })
   for (const rel of ['skills/a/SKILL.md', 'commands/a.md', 'hooks/hooks.json', '.mcp.json', 'plugin.json']) if (spawnSync('mkfifo', [path.join(p.root, rel)]).status !== 0) return t.skip('mkfifo unavailable')

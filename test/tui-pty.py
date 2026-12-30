@@ -3212,7 +3212,7 @@ def background_counts(cols, rows):
     doc = json.loads(read(at('.claude.json'))); used = lambda n: {'usageCount': n, 'lastUsedAt': int(now * 1000) - 2 * 86400_000}
     doc['skillUsage'].update({'counted': used(12), 'heavy': used(40), 'earlier': used(7)}); write(at('.claude.json'), json.dumps(doc))
     quote = json.dumps(started('unused', 'quoted'), separators=(',', ':')) + ' <command-name>/unused</command-name>'
-    chat('app/one.jsonl', started('counted', 't1'), started('counted', 't1'), typed('counted', 'u1'), started('counted', 'old', 31), said(f'password: {c("message")} {quote}'), f'{{"name":"Skill" {c("broken line")}', started(c('name of a skill'), 't2'), started(f'two words {c("odd name")}', 't3'))
+    chat('app/one.jsonl', started('counted', 't1'), started('counted', 't1'), typed('counted', 'u1'), started('counted', 'old', 31), said(f'password: {c("message")} {quote}'), f'{{"name":"Skill" {c("broken line")}', started(c('name of a skill'), 't2'), typed('demo_ghp_' + c('key as a name'), 'u2'), started(f'two words {c("odd name")}', 't3'))
     chat('app/chat/subagents/two.jsonl', started('pack:counted', 't4'), typed('counted', 'u1'), *[started('heavy', f'h{i}') for i in range(40)])
     chat('app/.env.jsonl', started('unused', 'hidden'), said(c('credential file')))
     os.mkfifo(at('.claude/projects/app/pipe.jsonl')); write(at('chats/far.jsonl'), json.dumps(started('unused', 'far'))); os.symlink(at('chats/far.jsonl'), at('.claude/projects/app/link.jsonl'))
@@ -3259,8 +3259,8 @@ def background_counts(cols, rows):
         a.home().open('cat:skills').goto(skill('counted')); ok('and it is right again', a.says('Used ' + says['counted']), a.pane())
         ok('q exits 0', a.finish() == 0); ok('0 banned words', not banned(a), banned(a)); out.update(a.verdicts(tag))
     EXPECTED_CODEX_CALLS += 1  # the one r above
-    kept, private = read(cache), {k: v for k, v in secrets.items() if k != 'background name of a skill'}  # a name that could be one is kept there, and shown nowhere
-    ok('what is kept between two starts holds 0 characters of the chats', '"counted"' in kept and not leaked(private, kept) and '.jsonl' not in kept, sorted(leaked(private, kept)))
+    kept = read(cache)
+    ok('what is kept between two starts holds 0 characters of the chats, and no name', '"files"' in kept and not leaked(secrets, kept) and not re.search(r'counted|heavy|unused|\.jsonl', kept), sorted(leaked(secrets, kept)))
     ok('it never searched with grep', read(GREP_LOG) == greps); ok('0 changes under HOME', {k: v for k, v in fingerprint(home).items() if k != big} == {k: v for k, v in before.items() if k != big})
     return out, {}, {}
 
