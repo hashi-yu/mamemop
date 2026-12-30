@@ -994,7 +994,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   }
   const PAD = 3, VALUE = 13 // blanks beside the words of the third column, and where its values start
   const TOP = 3 // the first row of a list
-  let frameNo = 0, taken = 0, lastPage = 10 // taken: how many keys were handled, so that a test can tell the answer to a key from a frame that something in the background drew. lastPage: how far PageUp and PageDown go
+  let frameNo = 0, taken = 0, lastPage = 10 // taken: how many keys and answers of the terminal were handled, so that a test can tell the frame after one of them from a frame that something in the background drew. lastPage: how far PageUp and PageDown go
   const BEAN_X = 2, BEAN_W = 10 // where the bean starts, and cells from the left of the bean to what it says. In no terminal is the picture wider
 
   /** What the bean says now: { mood, icon, words: [first words, the rest] }. */
@@ -1570,7 +1570,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     for (const e of events) {
       if (e.type === 'cursor') questions.shift()
       if (leaving) continue
-      if (e.type === 'key') { start(); handle(e.key); taken++ } // whoever is typing does not wait for an answer
+      if (e.type === 'key') { start(); handle(e.key) } // whoever is typing does not wait for an answer
       else if (e.type === 'background' && asked === 'auto') { mode = modeOf(e.rgb); start() }
       else if (e.type === 'graphics') images = e.ok && outer
       else if (e.type === 'cell') cell = { w: e.w, h: e.h }
@@ -1581,6 +1581,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
         start()
       }
     }
+    taken += events.length
     if (started && events.length) render()
   }
   function onData(s) {
