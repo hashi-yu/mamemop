@@ -994,7 +994,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   }
   const PAD = 3, VALUE = 13 // blanks beside the words of the third column, and where its values start
   const TOP = 3 // the first row of a list
-  let frameNo = 0, lastPage = 10 // lastPage: how far PageUp and PageDown go
+  let frameNo = 0, taken = 0, lastPage = 10 // taken: how many keys were handled, so that a test can tell the answer to a key from a frame that something in the background drew. lastPage: how far PageUp and PageDown go
   const BEAN_X = 2, BEAN_W = 10 // where the bean starts, and cells from the left of the bean to what it says. In no terminal is the picture wider
 
   /** What the bean says now: { mood, icon, words: [first words, the rest] }. */
@@ -1407,7 +1407,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (picture && !stays) { bytes += `\x1b[${picture.y + 1};${picture.x + 1}H${beanImage(bean.mood, mode, cell)}`; drawn = picture; sent = true }
     process.stdout.write(bytes + '\x1b[?2026l')
     change.seen = change.phase !== 'idle' && !info.small // only what was really on screen can be confirmed, and a notice in between takes that back
-    if (stateFd) try { fs.writeSync(stateFd, JSON.stringify({ f: ++frameNo, seen: change.seen, picture: drawn?.key || null, ...info }) + '\n') } catch {}
+    if (stateFd) try { fs.writeSync(stateFd, JSON.stringify({ f: ++frameNo, taken, seen: change.seen, picture: drawn?.key || null, ...info }) + '\n') } catch {}
   }
   const QUIETLY = new Set(['usage', 'contents']) // what the bean waits for with nobody
   function update() { // something in `state` has changed
@@ -1570,7 +1570,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     for (const e of events) {
       if (e.type === 'cursor') questions.shift()
       if (leaving) continue
-      if (e.type === 'key') { start(); handle(e.key) } // whoever is typing does not wait for an answer
+      if (e.type === 'key') { start(); handle(e.key); taken++ } // whoever is typing does not wait for an answer
       else if (e.type === 'background' && asked === 'auto') { mode = modeOf(e.rgb); start() }
       else if (e.type === 'graphics') images = e.ok && outer
       else if (e.type === 'cell') cell = { w: e.w, h: e.h }

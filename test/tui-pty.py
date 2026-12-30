@@ -667,9 +667,9 @@ class App:
         return self
 
     def key(self, k):
-        f, t = self.st['f'], time.perf_counter()
+        n, t = self.st['taken'], time.perf_counter()
         os.write(self.m, k)
-        self.wait(lambda: self.st['f'] > f, 5, f'the frame after {k!r}')
+        self.wait(lambda: self.st['taken'] > n, 5, f'the frame after {k!r}')  # not just any next frame: what is loaded in the background draws some too, with the row that was selected before
         self.lat.append((time.perf_counter() - t) * 1000)
         self.check_frame()
         return self
@@ -3239,22 +3239,20 @@ def background_counts(cols, rows):
     says, early = {'counted': '12 times, 3 in the last 30 days', 'heavy': '40 times, 40 in the last 30 days', 'earlier': '7 times, last 2 days ago', 'unused': 'never in Claude Code'}, {}
     look = lambda a: [(f['row'], f['label']) for f in a.st['facts']]
     with session() as a:
-        quiet = time.perf_counter() + 0.5  # until all but the count is there: a frame of something else must not be taken for the answer to a key
-        while time.perf_counter() < quiet:
-            f = a.st['f']; a.pump(0.02); quiet = time.perf_counter() + 0.5 if a.st['f'] != f else quiet
         a.wait().open('cat:skills')
         for name in says:
-            a.goto_first().goto(skill(name)); early[name] = (a.st['ready'], a.says('Used ' + says[name]), look(a))
+            a.goto_first().goto(skill(name)); a.wait(lambda: any(l == 'Chat memory' for _, l in look(a)), what='its size')  # which has a line of its own, and comes first
+            early[name] = (a.st['ready'], a.says('Used ' + says[name]), look(a))
         ok('keys are answered while it counts, and nothing is claimed yet', not early['counted'][0] and not early['counted'][1] and early['unused'][1], early)
         a.ready()
         for name, words in says.items():
             a.goto_first().goto(skill(name)); snapshot(a, 'background-' + name); ok(f'{name}: {words}', a.says('Used ' + words), a.pane())
-            ok(f'{name}: no line moved when the count arrived', [f for f in look(a) if f[1] != 'Chat memory'] == [f for f in early[name][2] if f[1] != 'Chat memory'], (look(a), early[name][2]))
+            ok(f'{name}: no line moved when the count arrived', look(a) == early[name][2], (look(a), early[name][2]))
         a.goto_first().goto(skill('elsewhere', '.codex')); ok('a skill that Claude Code does not have has no such line', not a.says('Used') and not a.says('never in'), a.pane())
         a.home().open('cat:plugins')
         for id_, words in (('plugin:claude-code:full@market', 'Brings 3 skills, 1 command, 1 hook, 2 MCP servers'), ('plugin:codex:tool@market', 'Brings 1 skill, 1 helper agent'), ('plugin:claude-code:bare@market', None), ('plugin:codex:twice@market', None), ('plugin:claude-code:onplugin@market', None)):
             a.goto_first().goto(id_); snapshot(a, 'background-' + id_.split(':')[-1]); ok(f'{id_}: {words or "nothing about what it brings"}', a.says(words) if words else 'Brings' not in a.pane(), a.pane())
-        a.home(); os.utime(big); f = a.st['f']; a.key(b'r'); a.wait(lambda: a.st['f'] > f and a.bean().startswith('Fresh!'), what='the bean')
+        a.home(); os.truncate(big, 16 << 30); f = a.st['f']; a.key(b'r'); a.wait(lambda: a.st['f'] > f and a.bean().startswith('Fresh!'), what='the bean')
         ok('after r the bean does not wait for the count', not a.st['ready'], a.bean()); a.ready()
         a.home().open('cat:skills').goto(skill('counted')); ok('and it is right again', a.says('Used ' + says['counted']), a.pane())
         ok('q exits 0', a.finish() == 0); ok('0 banned words', not banned(a), banned(a)); out.update(a.verdicts(tag))
