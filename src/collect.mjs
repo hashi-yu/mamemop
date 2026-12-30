@@ -134,6 +134,7 @@ const dirSize = p => exists(p) ? parseInt(run('du', ['-sk', p]).split(/\s/)[0] |
 const progress = text => process.stderr.write(`  ${text}\n`)
 
 const CACHE = path.join(os.tmpdir(), 'mamemop-cache')
+export const cachePath = name => path.join(CACHE, name + '.json')
 function safeCacheFile(stat) {
   return stat.isFile() && stat.uid === process.getuid() && stat.nlink === 1
 }
@@ -158,18 +159,18 @@ function withCacheFile(file, write, use) {
     } finally { fs.closeSync(fd) }
   } catch { return null }
 }
-function readCache(file, maxAge = Infinity) {
+export function readCache(file, maxAge = Infinity) {
   return withCacheFile(file, false, (fd, stat) =>
     Date.now() - stat.mtimeMs < maxAge ? readJson(fd, null) : null)
 }
-function writeCache(file, value) {
+export function writeCache(file, value) {
   withCacheFile(file, true, fd => {
     fs.ftruncateSync(fd)
     fs.writeFileSync(fd, JSON.stringify(value))
   })
 }
 function cached(name, hours, compute) {
-  const file = path.join(CACHE, name + '.json')
+  const file = cachePath(name)
   const hit = readCache(file, hours * 3600e3)
   if (hit) return hit
   const value = compute()
