@@ -9,7 +9,7 @@ import { ORDER, SETTINGS, TOOLS, readOverview, tomlIsWhole } from '../src/capabi
 import { CAPABILITY, SETTING, explain } from '../src/tui-copy.mjs'
 
 const IDS = ['claude-code', 'codex', 'antigravity', 'pi', 'opencode']
-const CONFIG_ENV = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR']
+const CONFIG_ENV = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME', 'OPENCODE_CONFIG_DIR']
 // Files are { 'path under HOME': text or value }; the project is ~/app unless `root` says otherwise.
 function setUp(t, files = {}, root = 'app', env = {}) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-capabilities-')))

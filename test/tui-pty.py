@@ -1992,7 +1992,7 @@ def linked_skills(cols, rows):
         a.ready(); got, heads = groups(a, 'opencode')
         ok('opencode: what its settings turn off is off', got['off'] == ['copied', 'demo'] and 'copied' in got['on'] and 'oc-own' in got['on'] and heads[:2] == ['On in opencode', 'Off in opencode'], (got, heads))
         a.goto_first().goto('skill:~/.agents/skills/demo'); snapshot(a, 'linked-opencode-off')
-        ok('opencode: with the file that decides, and no o or d', a.says('Turned off for opencode by ~/.config/opencode/opencode.jsonc.') and not [k for k in a.keys_shown() if k[:2] in ('o ', 'd ')] and a.key(b'o').st['phase'] == 'idle', (a.pane(), a.keys_shown()))
+        ok('opencode: with the file that decides, and o to turn it on, but no d', a.says('Turned off for opencode by ~/.config/opencode/opencode.jsonc.') and 'o turn on' in a.keys_shown() and not [k for k in a.keys_shown() if k[:2] == 'd '] and a.key(b'd').st['phase'] == 'idle', (a.pane(), a.keys_shown()))
         a.goto_first().goto('skill:~/.claude/skills/copied'); ok('opencode: on this Mac, it says that the project differs', a.says('This project (app): off for opencode, set by ~/projects/app/opencode.json.'), a.pane())
         a.home().open('cat:skills').goto('skill:~/.agents/skills/demo'); ok('opencode: its badge on All is off', a.says('[opencode: off]'), a.pane())
         a.home().key(b'p'); got, _ = groups(a, 'opencode'); a.goto_first().goto('skill:~/projects/app/.opencode/skills/oc-own'); snapshot(a, 'linked-opencode-project')
