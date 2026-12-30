@@ -51,6 +51,8 @@ export const SPEECH = {
   fixed: ['All done!', 'You can still undo it.'],
   undone: ['All done!', 'It is back as it was.'],
   failed: ['That did not work.', 'The reason is on this page.'],
+  turnedOn: ['Turned on.', 'Press u to undo it.'],
+  turnedOff: ['Turned off.', 'Press u to undo it.'],
 }
 
 // ── What a terminal without 24-bit colour gets in place of the screen ──
@@ -89,7 +91,7 @@ export const LABEL = {
   empty: 'Nothing here',
   crashed: 'mamemop crashed (terminal restored):',
   checkingFolders: 'Checking folders…',
-  checkingCodex: 'Checking Codex…', checkingSkills: 'Checking skills…',
+  checkingCodex: 'Checking Codex…', askingCodex: 'Checking with Codex…', checkingSkills: 'Checking skills…',
   search: 'Search', searchAll: 'Search all', searchIn: name => `Search ${name}`,
   noMatch: q => `Nothing matches "${q}"`,
   typeToSearch: 'Type a word, a tool or a file name.',
@@ -169,13 +171,14 @@ export const TOGGLE = {
   target: 'For', who: { both: 'Claude Code and Codex', 'claude-code': 'only Claude Code', codex: 'only Codex' },
   inFile: 'File in the way',
   value: (name, from, to) => `${name}: ${from ?? 'not set'} → ${to ?? 'not set'}`,
-  moves: 'Goes away', also: 'Also read by',
+  moves: 'Goes away', copies: 'Copies', also: 'Also read by',
   noRule: 'the rule for this skill goes away',
   deletedChats: 'A chat that is open now may still know this skill. New chats do not.',
   copyKept: path => `Everything is in ${path}, and stays there until you undo this or delete that folder.`,
   rule: (file, on) => `${file}: ${on ? 'off → on' : 'on → off'}`,
   newChats: 'A Codex chat that is open now keeps its skills. New chats use the change.',
   note: {
+    copies: () => 'There is more than one skill with this name. This counts for all of these copies.',
     'not-there': d => `${AGENT[d.agent]} does not have this skill, so nothing changes there.`,
     already: d => `It is ${d.action} in ${AGENT[d.agent]} already, so nothing changes there.`,
     'value-lost': d => `It is set to "${d.value}" now. Turning it on again later does not bring that back. Only undo does.`,
@@ -267,7 +270,8 @@ export const KEYS = [
   ['p', 'Only this project, or all of this Mac'],
   ['/', 'Search the list you are in, or everything from the first column'],
   ['f', 'Preview a fix. Nothing changes until you confirm'],
-  ['o d', 'Turn a skill or group on or off, or delete a skill, after a preview'],
+  ['o', 'Turn a skill on or off at once. A group asks first'],
+  ['d', 'Delete a skill, after a preview'],
   ['u', 'Undo the last change'],
   ['t', 'Next theme, saved for next time'],
   ['r', 'Refresh, and ask Codex what it loads'],
@@ -319,7 +323,7 @@ export const GROUPED = {
 export const COPIES = {
   heading: 'Copies of this skill',
   count: n => `${n} copies`, differ: 'copies differ',
-  thisOne: 'this one', same: 'same content', differs: 'different content', uncomparable: 'could not compare',
+  thisOne: 'this one', selected: 'selected', same: 'same content', differs: 'different content', uncomparable: 'could not compare',
   nobody: 'no tool looks there',
   linkedFrom: (paths, more) => `linked from ${paths}${more > 0 ? ` and ${more} more` : ''}`,
   looksIn: (tool, n, all) => `${tool} looks in ${n < all ? `${n} of these places` : n === 2 ? 'both places' : `all ${n} places`}.`,

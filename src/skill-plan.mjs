@@ -40,7 +40,7 @@ function contextOf({ action, scope, folder, who, real }, { home = os.homedir(), 
   // Where the chosen skill is, for these tools if they have it: a place in the other scope when it has none in this one, and then a skill of the same name here is not the one that was meant.
   const own = real ? places.filter(p => p.real === realOf(real)) : [], theirs = own.filter(p => who === 'both' || p.agent === who), chosen = theirs.length ? theirs : own
   const astray = chosen.some(p => p.scope === scope) ? null : chosen[0] ?? null
-  return named({ action, scope, known, astray, home, cwd: at, project, where, places, show, refuse, refuseFile, once }, folder)
+  return named({ action, scope, known, astray, picked: real ? realOf(real) : null, home, cwd: at, project, where, places, show, refuse, refuseFile, once }, folder)
 }
 /** The same for the skills with this folder name. */
 const named = (c, folder) => ({ ...c, folder, of: agent => c.places.filter(p => p.agent === agent && p.scope === c.scope && p.folder === folder) })
@@ -301,6 +301,15 @@ export function asksCodex(request, where = {}) {
   try { return rulesFor(c).blocks.length > 0 } catch (err) { if (err instanceof Refusal) return false; throw err }
 }
 
+/** Every place that a request for one skill is about, when skills in different folders share its name: whatever is done to the chosen one is done to them too. */
+function copiesNote(c, agents) {
+  const at = [...new Map(agents.flatMap(c.of).map(p => [p.entry, p])).values()]
+  return new Set(at.map(p => p.real)).size > 1 ? [{ kind: 'copies', places: at.map(p => ({ path: c.show(p.entry), real: p.real, chosen: p.real === c.picked })) }] : []
+}
+const QUIET = new Set(['not-there', 'already', 'private', 'user-file'])
+/** Can this plan for one skill be carried out without showing it first? Only when it does what it looks like: any note that is not known to be harmless has to be read before. */
+export const isQuick = plan => plan.ok && plan.notes.every(n => QUIET.has(n.kind))
+
 /** The tools that a request is about, of those that are set up here. */
 function agentsFor(c, who) {
   const { action, scope, project, home, refuse } = c
@@ -323,7 +332,7 @@ export function planSkill(request, where = {}) {
       if (spelled) refuse(spelled.entry, `is spelled differently from "${folder}", and the spelling counts`)
       throw new Refusal(null, `${agents.map(a => NAMES[a]).join(' and ')} ${agents.length > 1 ? 'have' : 'has'} no skill folder with the name "${folder}" here`)
     }
-    const changes = [], notes = []
+    const changes = [], notes = copiesNote(c, found)
     let said = null
     if (action === 'delete') {
       const part = planDelete(c, found)

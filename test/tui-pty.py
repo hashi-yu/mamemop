@@ -31,7 +31,7 @@ atexit.register(lambda: os.getpid() == OWNER and shutil.rmtree(TMP, ignore_error
 SHIM, CODEX_LOG, GREP_LOG, LIST_LOG = os.path.join(TMP, 'bin'), os.path.join(TMP, 'codex-calls.log'), os.path.join(TMP, 'grep-calls.log'), os.path.join(TMP, 'codex-lists.log')
 # CI, TF_BUILD and TEAMCITY_VERSION: with these Node takes every terminal for one with many colours, also TERM=xterm
 CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR', 'COLORTERM', 'CI', 'TF_BUILD', 'TEAMCITY_VERSION', 'TERM_PROGRAM', 'TMUX', 'STY', 'ZELLIJ', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_PERMISSION') and not k.startswith(('MAMEMOP_', 'GIT_'))}
-COUNTERS = ('f', 'taken')  # what the app counts for the tests: frames, and keys and answers it handled. Two states can be the same without them
+COUNTERS = ('f', 'taken', 'settled')  # what the app tells only the tests: how many frames it drew, how many keys and answers it handled, and whether o works again after a change. Two states can be the same without them
 DARWIN = sys.platform == 'darwin'
 REAL_HOME_BEFORE = None
 EXPECTED_CODEX_CALLS = 0
@@ -663,7 +663,7 @@ class App:
         raise RuntimeError(f'timeout waiting for {what}; exit={self.p.poll()} page={self.st.get("page")} sel={self.st.get("sel")}')
 
     def ready(self):
-        self.wait(lambda: self.st['ready'], what='background loading')
+        self.wait(lambda: self.st['ready'] and self.st['settled'], what='background loading')
         self.check_frame()
         return self
 
@@ -813,7 +813,7 @@ class App:
         if st.get('lost'):
             self.flag('what a row says is shown whole', (st['page'], st['sel'], self.right()))
         foot = [k['key'] for k in st['foot']]
-        if len(set(foot)) != len(foot) or 'Space' in foot or 'v' in foot or st['mode'] == 'columns' and not st['typing'] and not {'/', '?', 'q'} <= set(foot) or 'p' in foot or 't' in foot and st['page'] != 'help':
+        if len(set(foot)) != len(foot) or 'Space' in foot or 'v' in foot or st['mode'] == 'columns' and st['phase'] == 'idle' and not st['typing'] and not {'/', '?', 'q'} <= set(foot) or st['phase'] == 'working' and foot not in (['↑↓', 'Esc', 'q'], ['Esc', 'q']) or 'p' in foot or 't' in foot and st['page'] != 'help':
             self.flag('keys that work', foot)
 
     def check_notice(self):
@@ -1477,7 +1477,9 @@ def footer_keys(cols, rows):
     BYTES = {'→': [RIGHT], '←': [LEFT], '↑↓': [DOWN, UP], 'Enter': [ENTER], 'Esc': [ESC], 'Tab': [TAB], '/': [b'/'], 'p': [b'p'], 't': [b't'], '?': [b'?'], 'f': [b'f'], 'o': [b'o'], 'd': [b'd'], 'y': [b'y'], 'u': [b'u']}
     WAYS = {
         'the first column': [], 'an item of the first column without a list': [TAB], 'a list': [DOWN, ENTER], 'something that can be fixed': ['cat:skills', 'find:shortcut'], 'a long list': ['cat:files'], 'the memory of one tool': ['cat:memory', 'memory:codex'],
-        'a file': ['cat:files', 'file:~/.claude/CLAUDE.md'], 'typing a search': [b'/', b'e'], 'a finished search': [b'/', b'e', ENTER], 'the keys': [b'?'], 'a preview': ['cat:skills', 'find:shortcut', b'f'], 'after a fix': ['cat:skills', 'find:shortcut', b'f', ENTER], 'a skill': ['cat:skills', 'skill:~/.agents/skills/auto-one'], 'turning a skill off': ['cat:skills', 'skill:~/.agents/skills/auto-one', b'o'], 'deleting a skill': ['cat:skills', 'skill:~/.agents/skills/auto-one', b'd']}
+        'a file': ['cat:files', 'file:~/.claude/CLAUDE.md'], 'typing a search': [b'/', b'e'], 'a finished search': [b'/', b'e', ENTER], 'the keys': [b'?'], 'a preview': ['cat:skills', 'find:shortcut', b'f'], 'after a fix': ['cat:skills', 'find:shortcut', b'f', ENTER], 'a skill': ['cat:skills', 'skill:~/.agents/skills/auto-one'], 'turning a skill off': ['cat:skills', 'skill:~/.agents/skills/manual-1', b'o'], 'deleting a skill': ['cat:skills', 'skill:~/.agents/skills/auto-one', b'd']}
+    write(os.path.join(home, '.claude/commands/manual-1.md'), 'x\n')  # so that o shows a preview for this one
+    before = contents(home)
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), ambiguous=1) as a:
         def go(way):
             for step in way:
@@ -1506,6 +1508,8 @@ def footer_keys(cols, rows):
                 if not moved:
                     dead.append(k)
                 a.ready()
+                if k == 'o' and a.st['phase'] == 'idle':  # it has turned the skill off already
+                    dead += [] if a.bean().startswith('Turned off.') else ['o, at once']; a.key(b'u').ready().goto_first()  # a skill that is off leaves the list of what fills the chat memory, and the next one was selected
                 if a.st['phase'] == 'result' and k in ('Enter', 'y') and 'u' in [x['key'] for x in a.st['foot']]:
                     a.key(b'u').ready()
                 while a.st['phase'] != 'idle':
@@ -1516,6 +1520,8 @@ def footer_keys(cols, rows):
                     a.key(b'p')
             ok(f'{name}: {", ".join(keys)} all work', not dead and len(keys) > 1, dead)
         ok('q quits', a.finish() == 0); out.update(a.verdicts(tag))
+    theme = os.path.join(home, '.config/mamemop')  # what t saves
+    left = {p for p, v in contents(home).items() if before.get(p) != v and not p.startswith(theme)} | set(before) - set(contents(home)); ok('and everything was undone', not left, left)
     return out, {}, {}
 
 
@@ -2911,21 +2917,68 @@ def skill_delete(cols, rows):
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=away) as a:
         a.ready().key(b'p').ready().open('cat:skills').goto(ONLY).key(b'd').ready(); ok('started in the folder itself: refused', a.says('is the folder that mamemop was started in') and 'y apply' not in a.keys_shown(), a.text()); a.finish(); out.update(a.verdicts(f'{tag}, inside'))
     ok('and still nothing is different', same())
+
+    # several skills with one name: which is which
+    md = lambda rel, body='Body.': write(at(f'{rel}/SKILL.md'), f'---\nname: {rel.split("/")[-1]}\ndescription: x\n---\n{body}\n')
+    places = ('.claude/skills', '.agents/skills', '.codex/skills')
+    for d in places:
+        md(f'{d}/tri', 'Another body.' if d == '.agents/skills' else 'Body.'); md(f'{d}/sealed'); md(f'{d}/pipe')
+        write(at(f'{d}/sealed/.env'), 'A=1\n'); os.mkfifo(at(f'{d}/pipe/wait'))
+    said = lambda n, *labels: all(a.says(f'~/{d}/{n} {label}') for d, label in zip(places, labels))
+    left = lambda n: [os.path.lexists(at(f'{d}/{n}')) for d in places]
+    contents_of = lambda n: [read(at(f'{d}/{n}/SKILL.md')) for d in places] + [read(settings), read(config)]
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+        def press(n, k):
+            while a.ready().st['phase'] != 'idle':
+                a.key(ESC)
+            a.home().open('cat:skills').goto_first().goto(f'skill:~/.claude/skills/{n}').key(k); return a.ready()
+        press('tri', b'd'); snapshot(a, 'delete-copies'); ok('three copies: each says what it is', said('tri', 'selected', 'different content', 'same content') and 'y apply' in a.keys_shown(), a.text())
+        a.key(b'y').ready(); ok('y deletes all three, as it says', left('tri') == [False] * 3, a.text()); a.key(b'u').ready(); ok('and u brings them back', left('tri') == [True] * 3, a.text())
+        md('.codex/skills/tri', 'Edited.'); press('tri', b'd'); ok('what was known before is looked at again', said('tri', 'selected', 'different content', 'different content'), a.text())
+        def early(k):
+            """Opens the preview with k, and presses y with it, as soon as it is there, and as soon as the last answer is. Gives the frames without y, those with it, and all that was drawn."""
+            while a.ready().st['phase'] != 'idle':
+                a.key(ESC)
+            a.home().open('cat:skills').goto_first().goto('skill:~/.claude/skills/tri'); states, raw = len(a.states), len(a.raw)
+            os.write(a.m, k + b'y'); a.wait(lambda: a.st['phase'] == 'preview', 5, 'the preview'); os.write(a.m, b'y')
+            a.wait(lambda: 'checking…' not in a.pane(), 5, 'the answers'); os.write(a.m, b'y'); a.ready()
+            frames = [f for f in map(json.loads, a.states[states:].decode().splitlines()) if f['phase'] == 'preview']; has_y = lambda f: any(x['key'] == 'y' for x in f['foot'])
+            return [f for f in frames if not f['ready'] and not has_y(f)], [f for f in frames if has_y(f)], a.raw[raw:].decode()
+        for k in (b'd', b'o'):
+            md('.codex/skills/tri', 'Body.'); press('tri', b'd'); known = said('tri', 'selected', 'different content', 'same content'); md('.codex/skills/tri', 'Edited.'); now = contents_of('tri'); waits, takes, drawn = early(k)
+            ok(f'{k.decode()}: what the list knew is not shown, only that it is being checked', known and len(re.findall('skills/tri +checking…', drawn)) >= 2 and not re.search('skills/tri +same content', drawn), (known, drawn[-1500:]))
+            ok(f'{k.decode()}: y is not there before the copies were compared, and does nothing', len(waits) >= 3 and takes and all(f['ready'] for f in takes) and a.st['page'] == 'change:preview' and contents_of('tri') == now and not os.path.exists(backups), (len(waits), len(takes), a.text()))
+            ok(f'{k.decode()}: then the preview says how they compare, and y is there', said('tri', 'selected', 'different content', 'different content') and 'y apply' in a.keys_shown(), a.text())
+            a.key(b'y').ready(); ok(f'{k.decode()}: and works', a.st['page'] == 'change:result' and os.path.exists(backups), a.text()); a.key(b'u').ready(); ok(f'{k.decode()}: and u undoes it', contents_of('tri') == now and not os.path.exists(backups), a.text())
+        press('tri', b'o'); snapshot(a, 'toggle-copies'); ok('o asks first, with the same words', a.st['page'] == 'change:preview' and said('tri', 'selected', 'different content', 'different content') and a.says('more than one skill with this name') and left('tri') == [True] * 3 and not os.path.exists(backups), a.text())
+        a.key(TAB).ready(); ok('Tab: one tool with one copy has nothing to compare', a.says('For only Claude Code') and not a.says('different content'), a.text())
+        for n in ('sealed', 'pipe'):
+            for k in (b'd', b'o'):
+                press(n, k); ok(f'{k.decode()}, {n}: what cannot be compared is never called the same', said(n, 'selected', 'could not compare', 'could not compare') and not a.says('same content') and max(a.lat) < 1000, a.text())
+        a.finish(); out.update(a.verdicts(f'{tag}, copies'))
+    for d in places:
+        for n in ('tri', 'sealed', 'pipe'):
+            shutil.rmtree(at(f'{d}/{n}'))
     return out, {}, {}
 
 
 def skill_toggle(cols, rows):
-    """o turns a skill on or off: whom it is about, what the preview says, that only a y after it writes, and u."""
+    """o turns a skill on or off: at once when there is nothing to read first, or else after a preview, where only a y writes. What keys do while Codex is asked, and u."""
     global EXPECTED_CODEX_CALLS
     tag = f'skill toggle {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-toggle-{cols}-{rows}'))
     at = lambda rel: os.path.join(home, rel)
     settings, config, backups, local, shared = at('.claude/settings.json'), at('.codex/config.toml'), at('.mamemop-backups'), at('projects/app/.claude/settings.local.json'), at('projects/app/.claude/settings.json')
-    AUTO, ONLY = 'skill:~/.agents/skills/auto-one', 'skill:~/projects/app/.claude/skills/app-skill'
+    AUTO, ASKS, ONLY = 'skill:~/.agents/skills/auto-one', 'skill:~/.agents/skills/manual-1', 'skill:~/projects/app/.claude/skills/app-skill'
+    write(at('.claude/commands/manual-1.md'), 'x\n')  # a command with its name is a reason to show the preview
     write(at('projects/app/.agents/skills/app-skill/SKILL.md'), '---\nname: app-skill\ndescription: For Codex.\n---\n')
     twins(home)
     claude = lambda f=settings, n='auto-one': json.loads(read(f)).get('skillOverrides', {}).get(n)
     codex = lambda md=at('.agents/skills/auto-one/SKILL.md'): f'path = {json.dumps(md)}\nenabled = false' not in read(config)
+    states = lambda n: (claude(n=n), codex(at(f'.agents/skills/{n}/SKILL.md')))
+    # a Codex that answers when the test says so, however slow this Mac is
+    gate = os.path.join(TMP, 'codex-gate'); hold, go_on = lambda: write(gate, ''), lambda: os.unlink(gate)
+    slow = f'while [ -e "{gate}" ]; do sleep 0.05; done; exec node "{os.path.join(TMP, "fake-list.cjs")}"'
     original, before, calls = contents(home), fingerprint(home), codex_calls()
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=at('projects/app')) as a:
         def do(*ks):
@@ -2942,7 +2995,8 @@ def skill_toggle(cols, rows):
                 a.tab(w[4:]) if w.startswith('tab:') else a.goto(w).key(ENTER)
             return a.goto_first().goto(id_)
         offers = lambda: next((k for k in a.keys_shown() if k.startswith('o ')), None)
-        both = lambda: row(AUTO, 'cat:skills')
+        both, asks = lambda: row(AUTO, 'cat:skills'), lambda: row(ASKS, 'cat:skills')
+        untouched = lambda: contents(home) == original and not os.path.exists(backups)
 
         # where it is offered
         both(); ok('a skill has o in the footer, with what it would do, and no key that matters is cut', offers() == 'o turn off' and {'← column', '↑↓ move', 'Enter read', 'Tab agent', '/ search', '? keys', 'q quit'} <= set(a.keys_shown()) and not a.st.get('footCut'), a.keys_shown())
@@ -2955,47 +3009,87 @@ def skill_toggle(cols, rows):
         a.home().open('cat:hooks'); ok('nor does another kind of thing', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
         both(); a.type('/o'); ok('while searching, o is a letter', a.st['filter'] == 'o' and a.st['typing'], a.text()); a.key(ESC)
 
-        # the preview
-        both(); was = a.text(); a.key(b'o'); t = a.pane()
-        ok('it says at once that Codex is being asked', a.st['page'] == 'change:preview' and 'Checking with Codex' in t and 'y apply' not in a.keys_shown() and 'Turn off auto-one' in t, a.text())
-        do(); t = a.pane(); shown = a.text(); snapshot(a, 'toggle-preview')
-        ok('then what changes, in which files, for both', all(a.says(w) for w in ('For Claude Code and Codex', 'Scope This Mac', '~/.claude/settings.json', 'skillOverrides.auto-one: not set → off', '~/.codex/config.toml', '~/.agents/skills/auto-one/SKILL.md: on → off', '~/.mamemop-backups', '~/.codex/config.toml holds private values')), t)
+        # at once: the list stays, and u gives it back
+        both(); page, was = a.st['page'], a.pane(); a.key(b'o')
+        ok('while Codex is asked the list stays, and the bean says so', a.st['phase'] == 'working' and a.st['page'] == page and a.pane() == was and a.bean().startswith('One moment. Checking with Codex') and a.keys_shown() == ['↑↓ move', 'Esc cancel', 'q quit'], a.text()); snapshot(a, 'toggle-working')
+        do(); snapshot(a, 'toggle-at-once')
+        ok('o turns it off in both files, on the same row of the list', states('auto-one') == ('off', False) and a.st['phase'] == 'idle' and a.st['page'] == page and a.st['sel'] == AUTO and a.says('[Claude Code: off]') and a.says('[Codex: off]'), a.text())
+        ok('and the bean says so', a.bean() == 'Turned off. Press u to undo it.', a.bean())
+        ok('one undo copy, for this user only', len(os.listdir(backups)) == 1 and os.stat(backups).st_mode & 0o077 == 0)
+        ok('o offers the way back, u is there, and no key is cut', offers() == 'o turn on' and {'u undo', '? keys', 'q quit', 'Tab agent'} <= set(a.keys_shown()) and not a.st.get('footCut'), a.keys_shown())
+        do(b'u'); ok('u gives every byte back at once', untouched() and a.st['phase'] == 'idle' and a.st['sel'] == AUTO and not a.says('off]') and a.bean() == 'All done! It is back as it was.', a.text())
+        do(b'o', b'o'); ok('o again turns it on', states('auto-one') == (None, True) and a.bean() == 'Turned on. Press u to undo it.', a.text())
+        do(b'u'); ok('u takes back only that', states('auto-one') == ('off', False) and a.st['phase'] == 'idle', a.text())
+        do(b'u'); ok('and asks before the change that came earlier', a.st['page'] == 'change:preview' and states('auto-one') == ('off', False), a.text()); do(ENTER, ENTER); ok('then all is as it was', untouched())
+        for tool, want in (('claude-code', ('off', True)), ('codex', (None, False))):
+            row(AUTO, f'tab:{tool}', f'cap:{tool}/skills'); do(b'o'); ok(f'on the page of {tool}, o is about that tool, and the row stays selected among those that are off', states('auto-one') == want and a.st['sel'] == AUTO and a.states_()[AUTO] == 'off' and any(h.startswith('Off in') for h in a.heads()), a.text())
+            do(b'u'); ok(f'{tool}: u gives it back at once', untouched() and a.st['phase'] == 'idle' and a.st['sel'] == AUTO, a.text())
+
+        # a key that is held down
+        for name, go in (('both', both), ('claude-code', lambda: row(AUTO, 'tab:claude-code', 'cap:claude-code/skills'))):
+            go(); a.key(b'oooo')
+            end = time.perf_counter() + 2.4
+            while time.perf_counter() < end:  # written as a terminal does it, without waiting for an answer
+                os.write(a.m, b'o'); stop = time.perf_counter() + 0.04
+                while time.perf_counter() < stop:
+                    a.pump(0.01)
+            a.ready()
+            ok(f'{name}: o held down turns it off once', states('auto-one')[0] == 'off' and len(os.listdir(backups)) == 1 and a.st['phase'] == 'idle' and a.bean().startswith('Turned off.'), (a.text(), states('auto-one')))
+            do(b'u'); ok(f'{name}: and one u undoes it', untouched(), a.text())
+
+        # keys while Codex is asked
+        fake_codex(CODEX_LOADS, slow)
+        both(); hold(); a.keys(b'o', DOWN); sel = a.st['sel']; ok('the cursor moves while Codex is asked', a.st['phase'] == 'working' and sel != AUTO, a.st); go_on(); do()
+        ok('what was selected when o was pressed is turned off, and nothing else', states('auto-one') == ('off', False) and list(json.loads(read(settings))['skillOverrides']) == ['manual2', 'auto-one'] and read(config).count('[[skills.config]]') == 1 and a.st['sel'] == sel and a.bean().startswith('Turned off.'), a.text())
+        do(b'u'); ok('on another row u asks first', a.st['page'] == 'change:preview' and 'Undo the last change' in a.pane() and states('auto-one') == ('off', False), a.text()); do(ENTER); ok('and then undoes it', untouched(), a.text()); do(ENTER)
+        asks(); hold(); a.keys(b'o', DOWN, b''.join((b'y', ENTER, b'oduf', TAB, b'pr/?t', RIGHT, LEFT, BKSP, b'y', ENTER))); ok('no other key does anything meanwhile', a.st['phase'] == 'working' and a.st['tab'] == 'all' and a.st['scope'] == 'global' and a.st['filter'] is None, a.st); go_on(); do()
+        ok('none of them is taken for an answer to the preview that opens, about the right skill', a.st['page'] == 'change:preview' and 'Turn off manual-1' in a.pane() and untouched(), a.text()); do(ESC); ok('and the cursor is back on it', a.st['sel'] == ASKS, a.st['sel'])
+        both(); was = a.text(); hold(); a.keys(b'o', ESC); ok('Esc stops it, back to the same screen', a.st['phase'] == 'idle' and a.text() == was, a.text()); go_on(); time.sleep(1.2); a.keys(DOWN, UP); ok('and nothing is written later', untouched() and a.text() == was, a.text())
+        for name, k in (('Esc', [ESC]), ('Esc after other keys', [b'y', ENTER, b'o', ESC])):
+            both(); was = a.text(); hold(); a.key(b'o'); a.resize(80, 24); a.keys(*k); ok(f'{name} stops it in a window that is too small as well', a.st['small'] and a.st['phase'] == 'idle', a.st); go_on(); time.sleep(1.2); a.resize(cols, rows); ok(f'{name}: and nothing is written there', untouched() and a.text() == was, a.text())
+        fake_codex(CODEX_LOADS)
+
+        # u, once something is different
+        both(); do(b'o', DOWN); ok('after a move u asks first', do(b'u').st['page'] == 'change:preview' and states('auto-one') == ('off', False), a.text()); do(ESC, UP)
+        ok('also when the cursor is back', do(b'u').st['page'] == 'change:preview', a.text()); do(ENTER); ok('and gives every byte back', untouched() and 'Everything is back as it was' in a.pane(), a.text()); do(ENTER)
+        both(); do(b'o', b'p', b'p'); ok('after another screen too', do(b'u').st['page'] == 'change:preview', a.text()); do(ENTER, ENTER); ok('undone', untouched())
+        both(); do(b'o'); write(settings, read(settings).replace('"model": "opus"', '"model": "sonnet"')); do(b'u'); ok('after an edit u asks first, on the same row too', a.st['page'] == 'change:preview' and a.says('was edited after this change') and claude() == 'off', a.text())
+        do(ENTER); ok('and the edit stays', claude() is None and json.loads(read(settings))['model'] == 'sonnet' and 'Your later edits are still there' in a.pane(), a.text()); do(ENTER); write(settings, original[settings][1].decode()); ok('nothing else was touched', untouched())
+        before = fingerprint(home)
+
+        # the preview, when there is something to read first
+        asks(); was = a.text(); do(b'o'); t = a.pane(); shown = a.text(); snapshot(a, 'toggle-preview')
+        ok('what changes, in which files, for both, and why it asks', all(a.says(w) for w in ('For Claude Code and Codex', 'Scope This Mac', '~/.claude/settings.json', 'skillOverrides.manual-1: not set → off', '~/.codex/config.toml', '~/.agents/skills/manual-1/SKILL.md: on → off', '~/.mamemop-backups', 'the command with the same name')), t)
         ok('the footer names y, Tab and Esc', a.keys_shown()[:3] == ['y apply', 'Tab tools', 'Esc cancel'], a.keys_shown())
-        do(ENTER); a.type('jkhgGbvpfurnot/'); do(); ok('Enter applies nothing, and no other key does anything', a.text() == shown and fingerprint(home) == before, a.text())
+        do(ENTER); a.type('jkhgGbvpfurnot/'); do(PGUP, PGUP); ok('Enter applies nothing, and no other key does anything', a.text() == shown and fingerprint(home) == before, a.text())
         for who, there, gone in (('only Claude Code', '~/.claude/settings.json', 'SKILL.md: on'), ('only Codex', '~/.codex/config.toml', 'skillOverrides'), ('Claude Code and Codex', 'skillOverrides', 'only')):
             do(TAB); t = a.pane(); ok(f'Tab: {who}', a.says(f'For {who}') and a.says(there) and not a.says(gone), t)
         ok('after three it is where it began', a.text() == shown, a.text())
         for close in (ESC, LEFT, BKSP):
             do(close); back = a.text() == was; do(b'o'); ok(f'{close!r} cancels, back to the same screen', back and a.text() == shown, was)
-        a.key(ESC); a.key(b'o'); a.key(ESC); ok('Esc works while Codex is being asked', a.st['phase'] == 'idle' and a.text() == was, a.text())
-        a.key(b'oy'); do(); ok('a y that arrives together with o, before the preview was seen, applies nothing', a.st['page'] == 'change:preview' and fingerprint(home) == before, a.text())
-        do(TAB, ESC, b'o', TAB); a.key(ESC); a.key(b'o'); a.key(b'y'); do(); ok('nor does one while Codex is being asked', a.st['page'] == 'change:preview' and fingerprint(home) == before, a.text()); do(ESC)
-        ok('previews: 0 changes under HOME', fingerprint(home) == before and not os.path.exists(backups))
+        do(ESC); a.key(b'oy'); do(); ok('a y that arrives together with o, before the preview was seen, applies nothing', a.st['page'] == 'change:preview' and fingerprint(home) == before, a.text())
+        do(ESC); ok('previews: 0 changes under HOME', fingerprint(home) == before and not os.path.exists(backups))
 
         # y and u
         for who, tabs, want in (('both', 0, ('off', False)), ('claude-code', 1, ('off', True)), ('codex', 2, (None, False))):
-            both(); do(b'o', *[TAB] * tabs, b'y'); t = a.pane()
-            ok(f'{who}: y turns it off on disk', a.st['page'] == 'change:result' and 'Turned off auto-one' in t and 'Press u to undo' in t and (claude(), codex()) == want, (a.text(), claude(), codex()))
+            asks(); do(b'o', *[TAB] * tabs, b'y'); t = a.pane()
+            ok(f'{who}: y turns it off on disk', a.st['page'] == 'change:result' and 'Turned off manual-1' in t and 'Press u to undo' in t and states('manual-1') == want, (a.text(), states('manual-1')))
             ok(f'{who}: it says that open Codex chats stay as they are only when that matters', ('New chats use the change' in t) == (who != 'claude-code'), t)
-            ok(f'{who}: one undo copy, for this user only', len(os.listdir(backups)) == 1 and os.stat(backups).st_mode & 0o077 == 0)
-            do(ENTER); ok(f'{who}: the same row is selected, and its badges say it', a.st['sel'] == AUTO and a.says('[Claude Code: off]') == (want[0] == 'off') and a.says('[Codex: off]') == (not want[1]), a.pane())
+            do(ENTER); ok(f'{who}: the same row is selected, and its badges say it', a.st['sel'] == ASKS and a.says('[Claude Code: off]') == (want[0] == 'off') and a.says('[Codex: off]') == (not want[1]), a.pane())
             if who == 'both':
-                ok('o offers the way back, and u is there', offers() == 'o turn on' and 'u undo' in a.keys_shown() and {'? keys', 'q quit', 'Tab agent'} <= set(a.keys_shown()), a.keys_shown())
-                do(b'o'); t = a.pane(); ok('turning it on again is previewed the same way', a.says('skillOverrides.auto-one: off → not set') and a.says('SKILL.md: off → on'), t); do(b'y'); ok('and does it', (claude(), codex()) == (None, True) and 'Turned on auto-one' in a.pane(), a.text())
-                do(b'u'); ok('u on the result undoes that at once', (claude(), codex()) == want and 'Undone.' in a.pane(), a.text()); do(ENTER)
-            do(b'u'); ok(f'{who}: u in the list asks first', a.st['page'] == 'change:preview' and 'Undo the last change' in a.pane(), a.text())
+                do(b'o'); t = a.pane(); ok('turning it on again is previewed the same way', a.says('skillOverrides.manual-1: off → not set') and a.says('SKILL.md: off → on'), t); do(b'y'); ok('and does it', states('manual-1') == (None, True) and 'Turned on manual-1' in a.pane(), a.text())
+                do(b'u'); ok('u on the result undoes that at once', states('manual-1') == want and 'Undone.' in a.pane(), a.text()); do(ENTER)
+            do(b'u'); ok(f'{who}: after a preview, u in the list asks first', a.st['page'] == 'change:preview' and 'Undo the last change' in a.pane(), a.text())
             do(ENTER); ok(f'{who}: and gives every byte back', contents(home) == original and 'Everything is back as it was' in a.pane(), a.text()); do(ENTER)
-        row(AUTO, 'tab:claude-code', 'cap:claude-code/skills'); do(b'o'); ok('on the page of one tool, o is about that tool', a.says('For only Claude Code') and 'skillOverrides' in a.pane(), a.pane())
-        do(b'y', ENTER); ok('the row goes to those that are off, and stays selected', a.st['sel'] == AUTO and a.states_()[AUTO] == 'off' and 'Off in Claude Code' in a.heads(), a.text())
-        write(settings, read(settings).replace('"model": "opus"', '"model": "sonnet"')); do(b'u', ENTER); ok('an edit made since stays when it is undone', claude() is None and json.loads(read(settings))['model'] == 'sonnet' and 'Your later edits are still there' in a.pane(), a.text())
-        do(ENTER); write(settings, original[settings][1].decode()); ok('nothing else was touched', contents(home) == original)
 
         # refusals, and what changes while the preview is open
         blocked = lambda *says: a.st['page'] == 'change:preview' and all(a.says(x) for x in ('This cannot be done here', *says)) and 'y apply' not in a.keys_shown()
         held = read(shared); write(shared, json.dumps({**json.loads(held), 'skillOverrides': {'auto-one': 'on'}})); both(); do(b'o'); now = contents(home)
         ok('a stronger file is named, with the reason, and y is not offered', blocked('~/projects/app/.claude/settings.json is stronger, and has this skill on', 'File in the way', 'Press Tab to choose'), a.text()); do(b'y', ENTER); ok('and no key does it anyway', contents(home) == now and not os.path.exists(backups), a.text())
         do(TAB, TAB); ok('Tab still leads to the tool where it works', 'y apply' in a.keys_shown() and a.says('For only Codex'), a.text()); do(ESC); write(shared, held)
-        both(); do(b'o'); write(settings, json.dumps({**json.loads(read(settings)), 'skillOverrides': {'manual2': 'off', 'auto-one': 'name-only'}}, indent=2)); now = contents(home); do(b'y'); t = a.pane()
+        special = lambda value: write(settings, json.dumps({**json.loads(read(settings)), 'skillOverrides': {'manual2': 'off', 'auto-one': value}}, indent=2))
+        special('user-invocable-only'); both(); do(b'o'); ok('a value that turning it on again would not bring back is a reason to ask', a.st['page'] == 'change:preview' and a.says('user-invocable-only → off'), a.text())
+        special('name-only'); now = contents(home); do(b'y'); t = a.pane()
         ok('a value that changed meanwhile is shown, not written over', a.st['page'] == 'change:preview' and 'the preview was updated' in t and a.says('skillOverrides.auto-one: name-only → off') and 'Only undo does' in t and contents(home) == now, a.text())
         do(b'y'); ok('confirming what is now shown applies it', claude() == 'off', a.text()); do(b'u'); ok('and u brings that value back', claude() == 'name-only' and contents(home) == now, a.text()); do(ENTER); write(settings, original[settings][1].decode())
         both(); do(b'r'); a.ready(); row(ONLY, 'cat:skills'); do(b'o'); ok('a skill of the project is not turned off for all of this Mac, and it says which key helps', blocked('belongs to this project', 'then p to switch'), a.text()); do(ESC)
@@ -3003,7 +3097,7 @@ def skill_toggle(cols, rows):
         # this project
         one_of_twins(a, ok, row, do, blocked, b'o', lambda: contents(home) == original and not os.path.exists(backups), ('~/.claude/settings.json', '~/projects/app/.claude/settings.local.json'))
         a.home().key(b'p'); repo = at('projects/app/.agents/skills/app-skill/SKILL.md'); a.open('cat:skills').goto('skill:~/projects/app/.agents'); do(b'o')
-        ok('in a project: its own file for Claude Code, your settings for Codex, and that is said', all(a.says(x) for x in ('Scope This project: app', '~/projects/app/.claude/settings.local.json', 'skillOverrides.app-skill: not set → off', 'Codex keeps this in your own settings, not in the project: ~/.codex/config.toml')), a.text()); snapshot(a, 'toggle-project')
+        ok('in a project: its own file for Claude Code, your settings for Codex, and that is said', all(a.says(x) for x in ('Scope This project: app', '~/projects/app/.claude/settings.local.json', 'skillOverrides.app-skill: not set → off', '~/projects/app/.claude/skills/app-skill different content', '~/projects/app/.agents/skills/app-skill selected', 'more than one skill with this name', 'Codex keeps this in your own settings, not in the project: ~/.codex/config.toml')), a.text()); snapshot(a, 'toggle-project')
         do(b'y'); ok('in a project: both are off', claude(local, 'app-skill') == 'off' and not codex(repo) and 'Turned off app-skill' in a.pane(), a.text())
         do(b'u'); ok('in a project: undone to the last byte', contents(home) == original, a.text()); do(ENTER)
 
@@ -3019,10 +3113,17 @@ def skill_toggle(cols, rows):
     ok('0 changes left under HOME, and codex ran on its own folder only for r', contents(home) == original and codex_calls() == calls + 1, codex_calls() - calls)
     EXPECTED_CODEX_CALLS += 1  # the one r above. A number, not what was counted, so that any other call still fails the invariants
     with App(*MIN_SIZE, home=home, tmpdir=tmp, secrets=secrets, cwd=at('projects/app')) as a:
-        a.ready().open('cat:skills').goto(AUTO).key(b'o').ready(); seen = a.keys_shown()[:3], a.pane(); a.key(b'y').ready().key(ENTER).ready(); foot = a.keys_shown()
+        a.ready().open('cat:skills').goto(ASKS).key(b'o').ready(); seen = a.keys_shown()[:3], a.pane(); a.key(b'y').ready().key(ENTER).ready(); foot = a.keys_shown()
         ok('the smallest window has the whole preview and every key that matters', seen[0] == ['y apply', 'Tab tools', 'Esc cancel'] and 'Before you apply' in seen[1] and {'← column', '↑↓ move', 'Enter read', 'o turn on', 'u undo', 'Tab agent', '/ search', '? keys', 'q quit'} <= set(foot) and not a.st.get('footCut'), (seen, foot))
-        a.key(b'u').ready().key(ENTER).ready(); a.finish(); out.update(a.verdicts(f'{tag}, {MIN_SIZE[0]}x{MIN_SIZE[1]}'))
+        a.key(b'u').ready().key(ENTER).ready().key(ENTER); a.goto_first().goto(AUTO).key(b'o').ready(); ok('at once works there too', a.bean().startswith('Turned off.') and 'u undo' in a.keys_shown() and not a.st.get('footCut'), a.text())
+        a.key(b'u').ready(); a.finish(); out.update(a.verdicts(f'{tag}, {MIN_SIZE[0]}x{MIN_SIZE[1]}'))
     ok('and is undone there too', contents(home) == original)
+    fake_codex(CODEX_LOADS, slow)
+    for how, k, want in (('q', b'q', 0), ('Ctrl+C', b'\x03', 130)):
+        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=at('projects/app')) as a:
+            a.ready().open('cat:skills').goto(AUTO); hold(); a.key(b'o'); asked = a.st['phase'] == 'working'; code = a.finish(k); go_on(); time.sleep(1)
+            ok(f'{how} while Codex is asked quits and writes nothing', asked and code == want and contents(home) == original and not os.path.exists(backups), (asked, code)); out.update(a.verdicts(f'{tag}, {how}'))
+    fake_codex(CODEX_LOADS)
     return out, {}, {}
 
 
@@ -3291,7 +3392,7 @@ def key_help(cols, rows):
     tag = f'key help {cols}x{rows}'; out, ok = checks(tag)
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-help-{cols}-{rows}'))
     before = fingerprint(home)
-    WORDS = ['Move, or scroll a file', 'Next column, open a list or a group, or read a file', 'The column or the list before', 'Close, clear the search, or go back', 'Next agent. Shift+Tab goes to the one before', 'Only this project, or all of this Mac', 'Search the list you are in', 'Preview a fix. Nothing changes until you confirm', 'Turn a skill or group on or off, or delete a skill, after a preview', 'Undo the last change', 'Next theme, saved for next time. Now: stone', 'Refresh, and ask Codex', 'Close this', 'Quit', 'On', 'Off, or not used', 'Worth a look', 'Key in plain text', 'A share of the biggest', 'All tidy']
+    WORDS = ['Move, or scroll a file', 'Next column, open a list or a group, or read a file', 'The column or the list before', 'Close, clear the search, or go back', 'Next agent. Shift+Tab goes to the one before', 'Only this project, or all of this Mac', 'Search the list you are in', 'Preview a fix. Nothing changes until you confirm', 'Turn a skill on or off at once. A group asks first', 'Delete a skill, after a preview', 'Undo the last change', 'Next theme, saved for next time. Now: stone', 'Refresh, and ask Codex', 'Close this', 'Quit', 'On', 'Off, or not used', 'Worth a look', 'Key in plain text', 'A share of the biggest', 'All tidy']
     for name, env, told in (('one cell', None, 1), ('two cells', {'MAMEMOP_ICONS': 'nerd'}, 2), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
         t_ = name + ': '
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), env=env, ambiguous=told) as a:

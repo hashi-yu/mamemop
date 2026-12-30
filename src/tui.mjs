@@ -1,5 +1,5 @@
 // Interactive view for `mamemop tui`: three columns, the kinds of things there are, the items of one kind, and what the selected item really holds. Keyboard only.
-// Read-only until a previewed change is confirmed; every write goes through changes.mjs, which saves an undo copy first. Only a change that was interrupted is put back without asking.
+// Read-only until a previewed change is confirmed, or o turns a skill on or off in a way that needs no preview; every write goes through changes.mjs, which saves an undo copy first. Only a change that was interrupted is put back without asking.
 // Every piece is drawn at an absolute position, so a terminal that disagrees about a character's width
 // can never shift its neighbours, and every cell gets its background as a blank before that. Importing this file does nothing; runTui() owns the terminal until it exits.
 import fs from 'node:fs'
@@ -9,13 +9,13 @@ import { tilde } from './collect.mjs'
 import { ORDER } from './capabilities.mjs'
 import { FIX_KINDS, planClean, planFix, planImpact, executePlan, restoreBackup } from './mutate.mjs'
 import { applyChanges, recoverUnfinished } from './changes.mjs'
-import { asksCodex, planLater, planSkill } from './skill-plan.mjs'
+import { asksCodex, isQuick, planLater, planSkill } from './skill-plan.mjs'
 import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
 import { findScript, isMarkdown } from './tui-preview.mjs'
 import { surfaces, nextTheme, saveTheme, startTheme, themeTitle, THEMES, iconSet, isUtf8, startBackground, modeOf, symbol, meter, SLOT, halfRuns, beanImage, DELETE_IMAGES } from './tui-theme.mjs'
 import { createDecoder } from './tui-input.mjs'
 import { bulkRequest, foldRows, gather, groupFacts, groupHooks, groupSkills, sideOf, startsOpen, togglerOf } from './tui-groups.mjs'
-import { pairKey } from './skill-copies.mjs'
+import { compareCopies, isComparable, pairKey } from './skill-copies.mjs'
 import { claudeConfigDir, codexHome } from './config-roots.mjs'
 import * as T from './tui-copy.mjs'
 
@@ -29,6 +29,7 @@ const ASK_BACKGROUND = '\x1b]11;?\x1b\\', ASK_GRAPHICS = '\x1b_Gi=31,s=1,v=1,a=q
 const ANSWER_MS = 80 // how long a question is open, and the first frame waits for the background colour
 // How long the rest of something may take. Esc may be the start of an answer: that is likely while a question is open, and later it is nearly always the key. Either way a key is answered in under 200 ms.
 const ESC_MS = 30, ESC_ASKED_MS = 60, PIECE_MS = 1000
+const REPEAT_MS = 300 // how long o rests after it has changed something: a key that is held down must not turn a skill back again
 const LATE_MS = 200 // how long to wait at the end for answers that are still on their way, so that none is typed into the shell
 
 // ---- display width ----
@@ -699,11 +700,13 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   }
   const toolsReading = link => Object.keys(TOOL_SKILL_DIRS).filter(t => TOOL_SKILL_DIRS[t].some(d => link.startsWith(`~/${d}/`)))
 
-  // What covers the page: the key help, or one change at a time: idle -> preview -> result -> idle. Only a confirmed preview, or u on a result, writes anything.
+  // What covers the page: the key help, or one change at a time: idle -> preview -> result -> idle. o for one skill is idle -> working -> idle, with the list in view, or goes on with a preview when there is something to read first.
+  // Only o for one skill, a confirmed preview, and u on a result or right after such an o write anything.
   //   help:    {}
+  //   working: { toggle, request, plan, from: the list, its selected row and where that is, as they were }
   //   preview: { fix, actions, impact } or { toggle, request, plan } to apply, or { undo, rows } to undo; seen = it has been on screen, so keys typed blind cannot confirm it
   //   result:  { lines, undo? }
-  // undo outlives them: the changes made in this session, latest last.
+  // undo outlives them: the changes made in this session, latest last. quick: made by o without a preview, and nobody has moved since, so that u needs none either.
   let change = { phase: 'idle' }
   const undo = []
   const canStart = () => change.phase === 'idle' && !state.loading.codex // a reload would throw Codex's answer away
@@ -713,6 +716,9 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   }
   const sameProposal = (a, b) => { const all = c => JSON.stringify([c.fix && [...c.fix.wanted, c.fix.total], c.actions, c.impact]); return all(a) === all(b) }
   function previewFix(p, note = '') { change = { phase: 'preview', ...p, note, scroll: 0, seen: false } }
+  /** The screen and the row somebody looks at. */
+  const spot = () => JSON.stringify([scope, place(), listKey(), query(), !!reader, view().row?.id])
+  const noQuickUndo = () => { for (const last of undo) last.quick = false }
   const fromTilde = p => p.replace(/^~(?=\/|$)/, os.homedir())
   const onDisk = p => attempt(() => fs.lstatSync(fromTilde(p)))
   const drop = last => undo.splice(undo.indexOf(last), 1)
@@ -720,7 +726,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   function startUndo(last, atOnce = false) {
     let now = null
     try { now = restoreBackup({ id: last.id }) } catch (e) { if (e.code !== 'BACKUP_UNUSABLE') return undoFailed(last) }
-    atOnce && now?.rows.every(r => !r.changed) ? applyUndo(last, now.seen) : previewUndo(last, now)
+    atOnce && now?.rows.every(r => !r.changed) ? applyUndo(last, now.seen, last.quick) : previewUndo(last, now)
   }
   const undoFailed = (last, why) => finish(false, T.RESULT.undoFailed, [why && sentence(why), T.RESULT.undoFailedWhy(last.path)]) // last stays in undo, so u works again
   const sentence = why => why.replace(/[^.]$/, '$&.')
@@ -750,12 +756,13 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     last.to = place()
     finish(true, last.title, [failed && `${T.RESULT.partly(failed)}. ${why}`, T.RESULT.undoHint, change.impact.privateFiles.length && T.RESULT.privateKept], { undo: last })
   }
-  function applyUndo(last, expect) {
+  function applyUndo(last, expect, quick = false) { // quick: the bean says that it went well, and the list stays in view
     let back, error
     try { back = restoreBackup({ id: last.id, apply: true, expect }) } catch (e) { error = e }
     if (back?.moved) return previewUndo(last, back, T.PREVIEW_CHANGE.moved)
     const lost = error?.code === 'BACKUP_UNUSABLE'
     if (back?.applied || lost) drop(last)
+    noQuickUndo() // what was changed before that is no longer what somebody has just done
     if (last.to && Object.keys(last.to).every(k => place()[k] === last.to[k])) ({ kind, drill, focus } = last.from) // back to where it was fixed, when nobody has moved since
     reload(last.from?.id)
     if (lost) return finish(false, T.RESULT.undoImpossible, [T.PREVIEW_CHANGE.undoGone(last.path)])
@@ -763,6 +770,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const broken = back.rows.filter(r => r.dangling).map(r => tilde(r.path))
     if (broken.length) return finish(false, T.RESULT.undoneBroken, [T.RESULT.undoneBrokenWhy(broken), T.RESULT.copyStays(last.path)], { undoing: true })
     const edited = back.rows.some(r => r.state === 'spot')
+    if (quick && !edited && back.discarded) { change = { phase: 'idle' }; said = 'undone'; return }
     finish(true, edited ? T.RESULT.undoneOnly : T.RESULT.undone, [`${T.PREVIEW_CHANGE.undoes}: ${last.title}.`, back.discarded ? T.RESULT.copyDeleted : T.RESULT.copyKept(last.path)], { undoing: true })
   }
 
@@ -789,7 +797,24 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const make = bulk ? togglerOf(bulk.id).later : planLater
     stopPlanning = make(request, where(), plan => { if (change === c) { Object.assign(c, { plan, seen: false }); render() } }) // an answer for a preview that is gone is none
   }
-  const startToggle = (path, gone = false) => previewToggle({ path, gone, name: clean(scoped().skills.find(k => k.path === path).name), who: whoNow() })
+  const skillToggle = (path, gone = false) => ({ path, gone, name: clean(scoped().skills.find(k => k.path === path).name), who: whoNow() })
+  /** o on one skill. What is asked for is settled here, so moving on while Codex thinks does not change it. */
+  function toggleAtOnce(path) {
+    const toggle = skillToggle(path), request = toggleOf(path, toggle.who), c = change = { phase: 'working', toggle, request, plan: null, from: { key: listKey(), id: view().row.id, spot: spot() } }
+    stopPlanning(); stopPlanning = () => {}
+    const go = plan => {
+      c.plan = plan
+      if (isQuick(plan)) return applyToggle()
+      backToRow(c); change = { phase: 'preview', toggle, request, plan, note: '', scroll: 0, seen: false }
+    }
+    if (!asksCodex(request, where())) return go(planSkill(request, where()))
+    stopPlanning = planLater(request, where(), plan => setImmediate(function next() { // keys that are waiting go first, and Esc is only known to be one after a moment
+      if (change !== c || leaving) return
+      if (decoder.open) return void setTimeout(next, 5)
+      go(plan); render()
+    }))
+  }
+  const backToRow = c => { if (c.from) chosen.set(c.from.key, c.from.id) }
   const startBulk = bulk => previewToggle({ bulk, name: bulk.name, who: whoNow() })
   /** y was pressed. Codex is asked once more for the change itself, so that is said on the screen first. */
   function confirmToggle() {
@@ -799,16 +824,53 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     setImmediate(() => { if (change === c && !leaving) { applyToggle(); render() } })
   }
   function applyToggle() {
-    const c = change, { toggle, request } = c, make = toggle.bulk ? togglerOf(toggle.bulk.id).now : planSkill
+    const c = change, { toggle, request } = c, quick = c.phase === 'working', make = toggle.bulk ? togglerOf(toggle.bulk.id).now : planSkill
     let now = null
     const run = applyChanges(() => (now = make(request, { ...where(), known: c.plan.codex })).ok ? now : null, { expect: c.plan.seen })
+    if (!run.ok) backToRow(c)
     if (run.moved) { change = { phase: 'preview', toggle, request, plan: now, note: T.PREVIEW_CHANGE.moved, scroll: 0, seen: false }; return }
     if (!run.ok) { reload(); return finish(false, T.RESULT.failed, [sentence(run.why), run.kept && T.PREVIEW_CHANGE.copyIn(tilde(run.kept))], { toggle }) }
-    const last = { id: run.id, path: tilde(run.dir), from: { ...place(), id: current()?.id }, to: place(), title: toggle.bulk ? T.BULK.done(request.action, now.items.filter(i => i.state === 'change').length, toggle.name) : T.TOGGLE.done(request.action, toggle.name) }
-    undo.push(last)
+    const last = { id: run.id, path: tilde(run.dir), from: { ...place(), id: quick ? c.from.id : current()?.id }, to: place(), title: toggle.bulk ? T.BULK.done(request.action, now.items.filter(i => i.state === 'change').length, toggle.name) : T.TOGGLE.done(request.action, toggle.name) }
+    noQuickUndo(); undo.push(last)
+    if (quick) {
+      last.spot = c.from.spot; last.quick = spot() === last.spot
+      reload()
+      change = { phase: 'idle' }; refreshing = false; said = request.action === 'on' ? 'turnedOn' : 'turnedOff'; resting = 'next'
+      return
+    }
     reload(last.from.id)
     if (toggle.gone) return finish(true, `${last.title} (${T.TOGGLE.who[request.who]})`, [T.TOGGLE.deletedChats, T.RESULT.undoHint, T.TOGGLE.copyKept(last.path), now.notes.some(n => n.kind === 'private') && T.RESULT.privateKept], { undo: last, toggle })
     finish(true, `${last.title} (${T.TOGGLE.who[request.who]})`, [now.changes.some(x => x.via === 'codex-skill') && T.TOGGLE.newChats, T.RESULT.undoHint, now.notes.some(n => n.kind === 'private') && T.RESULT.privateKept], { undo: last, toggle })
+  }
+  const copiesIn = c => c.plan?.ok && c.plan.notes.find(n => n.kind === 'copies')?.places || []
+  const pairOf = (c, p) => pairKey(tilde(c.request.real), tilde(p.real))
+  /** Paths, each with how its copy compares to the selected one. Without copies: as they are. */
+  function withCopies(c, paths) {
+    const places = new Map(copiesIn(c).map(p => [p.path, p])), C = T.COPIES, col = Math.min(60, Math.max(0, ...paths.map(sw)))
+    return !places.size ? paths : paths.map(path => {
+      const p = places.get(path)
+      return !p ? path : `${path}${' '.repeat(Math.max(0, col - sw(path)) + 2)}${p.chosen ? C.selected : C[c.verdicts?.get(p.real)] || T.VALUE.checking}`
+    })
+  }
+  /** Does a preview still have to say how the copies compare? Until it has, there is nothing to confirm. */
+  const isComparing = c => c.phase === 'preview' && !!c.toggle && copiesIn(c).length > 0 && !c.compared
+  /**
+   * What the list knows about the copies can be old, so a preview never shows it. Once it is on the screen they are compared, one at a time, so that a key is answered in between.
+   * y works REPEAT_MS after the last answer was drawn: one that comes sooner was pressed before anybody could read it.
+   */
+  function compareAgain(c) {
+    if (c.verdicts || !isComparing(c)) return
+    c.verdicts = new Map()
+    const todo = [...new Map(copiesIn(c).filter(p => !p.chosen).map(p => [p.real, p])).values()], known = new Map()
+    const comparable = dir => { if (!known.has(dir)) known.set(dir, isComparable(dir)); return known.get(dir) }
+    setImmediate(function next() {
+      if (change !== c || leaving) return
+      const p = todo.shift()
+      if (p) { const says = compareCopies(c.request.real, p.real, comparable); c.verdicts.set(p.real, says); state.copies.set(pairOf(c, p), says); memo.clear() }
+      render()
+      if (todo.length) return void setImmediate(next)
+      setTimeout(() => setImmediate(() => { if (change === c && !leaving) { c.compared = true; render() } }), REPEAT_MS) // keys that are waiting go first
+    })
   }
   function toggleLines(c, { say, facts, warn, gap }) {
     const P = T.PREVIEW_CHANGE, W = T.TOGGLE, { request, plan } = c
@@ -824,11 +886,11 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     }
     if (request.action === 'delete') {
       const gone = plan.changes.filter(x => x.via === 'tree').map(x => tilde(x.from)), files = [...new Set(plan.changes.filter(x => x.file).map(x => x.file))], also = [...new Set(gone.flatMap(toolsReading))].filter(t => !WHO.includes(t))
-      facts([...about, [W.moves, gone], ...files.map(f => [P.file, [tilde(f), ...new Set(plan.changes.filter(x => x.file === f).map(x => x.via === 'json' ? W.value(x.path.join('.'), x.before, x.after) : W.noRule))]]), ...(also.length ? [[W.also, [also.map(agentName).join(', ')]]] : []), [P.savedTo, ['~/.mamemop-backups']]])
-      return warn(plan.notes.flatMap(n => n.kind === 'private' ? [P.privateFile(n.file)] : W.note[n.kind] ? [W.note[n.kind](n)] : []))
+      facts([...about, [W.moves, withCopies(c, gone)], ...files.map(f => [P.file, [tilde(f), ...new Set(plan.changes.filter(x => x.file === f).map(x => x.via === 'json' ? W.value(x.path.join('.'), x.before, x.after) : W.noRule))]]), ...(also.length ? [[W.also, [also.map(agentName).join(', ')]]] : []), [P.savedTo, ['~/.mamemop-backups']]])
+      return warn(plan.notes.filter(n => n.kind !== 'copies').flatMap(n => n.kind === 'private' ? [P.privateFile(n.file)] : W.note[n.kind] ? [W.note[n.kind](n)] : []))
     }
     const mine = agent => plan.changes.filter(x => (x.via === 'json') === (agent === 'claude-code'))
-    facts([...about, ...WHO.slice(1).filter(a => mine(a).length).map(a => [agentName(a), [tilde(mine(a)[0].file), ...mine(a).map(x => x.via === 'json' ? W.value(x.path.join('.'), x.before, x.after) : W.rule(tilde(x.skill), x.after))]]), [P.savedTo, ['~/.mamemop-backups']]])
+    facts([...about, ...WHO.slice(1).filter(a => mine(a).length).map(a => [agentName(a), [tilde(mine(a)[0].file), ...mine(a).map(x => x.via === 'json' ? W.value(x.path.join('.'), x.before, x.after) : W.rule(tilde(x.skill), x.after))]]), ...(copiesIn(c).length ? [[W.copies, withCopies(c, copiesIn(c).map(p => p.path))]] : []), [P.savedTo, ['~/.mamemop-backups']]])
     const far = plan.notes.find(n => n.kind === 'user-file')
     if (far) { gap(); say(W.userFile(far.file), 'good', true) }
     warn(plan.notes.flatMap(n => n.kind === 'private' ? [P.privateFile(n.file)] : W.note[n.kind] ? [W.note[n.kind](n)] : []))
@@ -909,7 +971,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     ])
     return out
   }
-  const confirmable = () => change.phase === 'preview' && !!(change.toggle ? change.plan?.ok && !change.applying : change.undo ? change.rows && !change.blocked.length : change.actions.length)
+  const confirmable = () => change.phase === 'preview' && !!(change.toggle ? change.plan?.ok && !change.applying && !isComparing(change) : change.undo ? change.rows && !change.blocked.length : change.actions.length)
 
   // ---- files ----
   const previews = new Map() // what was read from files, and what was made of it, until the next refresh
@@ -987,7 +1049,15 @@ export function runTui({ theme: wanted, icons, background } = {}) {
 
   // ---- rendering ----
   let theme = startTheme(wanted)
-  let said = null // what just happened, until the next key: 'theme' or 'fresh'
+  let said = null // what just happened, until the next key: 'theme', 'fresh', 'turnedOn', 'turnedOff' or 'undone'
+  let resting = false // whether o does nothing, because it has just changed something. 'next': its time starts with the next frame
+  let rested = null
+  /** o works again after REPEAT_MS without one. Those that came while something else kept this busy are read first, which is what setImmediate waits for. */
+  function rest() {
+    const mine = rested = {}
+    resting = 'timed'
+    setTimeout(() => setImmediate(() => { if (mine === rested) { resting = false; if (stateFd) render() } }), REPEAT_MS) // drawn again only to tell a test
+  }
   let refreshing = false // r was pressed, and not everything has answered yet
   let ambiguous = 2 // cells the terminal gives to a character like "─": 2 is safe until it has answered WIDTH_PROBE
   const asked = startBackground(background)
@@ -1007,10 +1077,12 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   /** What the bean says now: { mood, icon, words: [first words, the rest] }. */
   function speech() {
     const S = T.SPEECH, phase = change.phase, say = (words, icon = null, mood = 'tidy') => ({ words, icon, mood })
+    if (phase === 'working') return say(S.waiting(T.LABEL.askingCodex))
     if (refreshing) return say(S.waiting(pending() || T.LABEL.checkingFolders))
     if (said === 'theme') return say(S.theme(themeTitle(theme), THEMES.indexOf(theme) + 1, THEMES.length))
+    if (phase === 'idle' && ['turnedOn', 'turnedOff', 'undone'].includes(said)) return say(S[said])
     if (phase === 'help') return say(S.help)
-    if (phase === 'preview' && change.toggle) return !change.plan || change.applying ? say(S.waiting(change.toggle.bulk && !change.plan?.codex ? T.LABEL.checkingSkills : T.LABEL.checkingCodex)) : change.plan.ok ? say(S.preview) : say(S.cannot, null, 'attention')
+    if (phase === 'preview' && change.toggle) return !change.plan || change.applying ? say(S.waiting(change.toggle.bulk && !change.plan?.codex ? T.LABEL.checkingSkills : T.LABEL.checkingCodex)) : isComparing(change) ? say(S.waiting(T.LABEL.checkingSkills)) : change.plan.ok ? say(S.preview) : say(S.cannot, null, 'attention')
     if (phase === 'preview') return change.undo ? say(S.undoPreview) : say(S.preview)
     if (phase === 'result') return !change.ok ? say(S.failed, null, 'attention') : say(change.undo ? S.fixed : S.undone)
     if (reader) return say(preview(reader.id).redactedCount ? S.hiddenFile : S.file)
@@ -1035,10 +1107,10 @@ export function runTui({ theme: wanted, icons, background } = {}) {
    * A piece has the background of the cell it starts in.
    */
   function draw() {
-    const { cols, rows } = size(), C = surfaces(tab, theme, mode), W = widths(), small = tooSmall({ cols, rows }), phase = change.phase, ascii = !utf8
+    const { cols, rows } = size(), C = surfaces(tab, theme, mode), W = widths(), small = tooSmall({ cols, rows }), phase = change.phase, covered = !['idle', 'working'].includes(phase), ascii = !utf8
     const v = view(), k = kindNow(), split = !!(find || k.list) // split: there is a second column
     const back = Array.from({ length: rows }, () => Array(cols).fill(C.bg)), pieces = []
-    const info = { theme, set, ascii, cols, rows, ambiguous, measured, background: mode, images, cell, scope, small, mode: 'columns', phase, widths: W, tab, kind, focus, split, page: focus || find ? listKey() : `${tab}:`, sel: focus || find ? v.row?.id || null : k.id, item: v.row?.id || null, index: 0, items: 0, filter: find ? find.q : null, typing, icons: [], tabs: [], kinds: [], list: [], heads: [], facts: [], foot: [], area: null, speech: null, detail: null, density: 0, position: '', summary: null, title: '', ready: !refreshing && !Object.values(state.loading).some(Boolean) && !(phase === 'preview' && change.toggle && (!change.plan || change.applying)) }
+    const info = { theme, set, ascii, cols, rows, ambiguous, measured, background: mode, images, cell, scope, small, mode: 'columns', phase, widths: W, tab, kind, focus, split, page: focus || find ? listKey() : `${tab}:`, sel: focus || find ? v.row?.id || null : k.id, item: v.row?.id || null, index: 0, items: 0, filter: find ? find.q : null, typing, icons: [], tabs: [], kinds: [], list: [], heads: [], facts: [], foot: [], area: null, speech: null, detail: null, density: 0, position: '', summary: null, title: '', ready: !refreshing && !Object.values(state.loading).some(Boolean) && phase !== 'working' && !(phase === 'preview' && change.toggle && (!change.plan || change.applying || isComparing(change))), settled: !resting }
     const fill = (x, y, w, h, c) => { for (let r = Math.max(0, y); r < Math.min(rows, y + h); r++) back[r].fill(c, Math.max(0, x), Math.min(cols, x + w)) }
     const put = (row, x, t, ink = 'body', bold = false) => { if (row >= 0 && row < rows && x < cols && t) pieces.push({ row, x, t, ink: C[ink] || ink, bold }) }
     /** Words, cut to w cells. Gives the cell after them. raw: lines of a file, which the gate has already cleaned. */
@@ -1075,7 +1147,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       lay(rest, 2, gap, from - 1); lay(fixed, from, 3, cols)
     }
     // The bean is at the bottom left: below the kinds, or below what takes the whole width. Its picture is in the same cells on both, so it never moves.
-    const wide = phase !== 'idle' || !!reader, kindRows = kinds(tab).length, room = rows - 2 - TOP, FULL = rows >= 30 ? 7 : 6, WORDS = 3 // FULL: 3 rows of words, 3 for the picture, and a blank one when there is room
+    const wide = covered || !!reader, kindRows = kinds(tab).length, room = rows - 2 - TOP, FULL = rows >= 30 ? 7 : 6, WORDS = 3 // FULL: 3 rows of words, 3 for the picture, and a blank one when there is room
     const areaH = wide ? rows >= 30 ? 5 : 3 : kindRows <= room - FULL ? FULL : WORDS, areaY = rows - 2 - areaH // where the kinds need the rows of the picture, only the words stay
     const floor = wide ? areaY - TOP : room // rows for the third column, or for what takes the whole width
     const halves = utf8 && ambiguous === 1 // where a half block takes two cells it would run into its neighbours, so there everything stays whole
@@ -1084,7 +1156,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (small) notice()
     else {
       top()
-      if (phase !== 'idle') { whole(); phase === 'help' ? help() : dialog() }
+      if (covered) { whole(); phase === 'help' ? help() : dialog() }
       else if (reader) { whole(); file() }
       else columns()
       band()
@@ -1136,7 +1208,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       else if (query()) elsewhere().forEach((t, i) => words(TOP + i, x, w, t, 'muted')) // that hidden values are never searched, the bean says
       else words(TOP, x, w, find ? T.LABEL.typeToSearch : here() ? T.SCOPE.emptyHere : T.SCOPE.emptyMac, 'muted')
       lastPage = focus ? Math.max(1, Math.floor(room / Math.max(1, info.density)) - 1) : 10
-      footer(typing ? [['Type', 'toSearch'], ...(v.items.length ? [['Enter', 'done']] : []), ['Esc', 'clear']] : [
+      footer(phase === 'working' ? [...(v.items.length > 1 ? [['↑↓', 'move']] : []), ['Esc', 'cancel'], ['q', 'quit']] : typing ? [['Type', 'toSearch'], ...(v.items.length ? [['Enter', 'done']] : []), ['Esc', 'clear']] : [
         ...(find ? [['Esc', 'clear']] : focus ? [['←', drill ? 'back' : 'column']] : k.list ? [['→', 'column']] : k.item.read ? [['Enter', 'read']] : []),
         ...(!focus || v.items.length > 1 ? [['↑↓', 'move']] : []),
         ...(focus && r?.fold ? [['Enter', isOpen(r.fold) ? 'fold' : 'unfold']] : focus && r?.go ? [['Enter', 'open']] : focus && r?.read ? [['Enter', 'read']] : []),
@@ -1352,7 +1424,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       })
       words(2, legend, cols - legend, T.MARKS.heading, 'body', true)
       T.MARKS.rows.forEach(([m, text], i) => words(TOP + i, icon(TOP + i, legend, m), cols - legend - SLOT - 1, text))
-      if (T.ICON_HELP[set]) words(TOP + T.KEYS.length + 1, x, cols - PAD * 2, T.ICON_HELP[set], 'muted')
+      if (T.ICON_HELP[set]) words(Math.min(TOP + T.KEYS.length + 1, areaY - 1), x, cols - PAD * 2, T.ICON_HELP[set], 'muted')
       footer([['t', 'theme'], ['?', 'close'], ['q', 'quit']])
     }
     function dialog() {
@@ -1415,6 +1487,8 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     process.stdout.write(bytes + '\x1b[?2026l')
     change.seen = change.phase !== 'idle' && !info.small // only what was really on screen can be confirmed, and a notice in between takes that back
     if (stateFd) try { fs.writeSync(stateFd, JSON.stringify({ f: ++frameNo, taken, seen: change.seen, picture: drawn?.key || null, ...info }) + '\n') } catch {}
+    if (resting === 'next') rest()
+    if (change.seen && change.phase === 'preview') compareAgain(change)
   }
   const QUIETLY = new Set(['usage', 'contents']) // what the bean waits for with nobody
   function update() { // something in `state` has changed
@@ -1524,12 +1598,27 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     else if (c.phase === 'preview' && c.toggle && k === '\t' && !c.applying) previewToggle({ ...c.toggle, who: WHO[(WHO.indexOf(c.toggle.who) + 1) % WHO.length] })
     else if (c.phase === 'result' && k === 'u' && c.undo && c.seen) startUndo(c.undo, true)
   }
+  /** While Codex is asked about what o wants, the list can be looked at. Every other key would be meant for a screen that may be another one by then. */
+  function handleWorking(k, nav) {
+    if (STEP[nav]) move(STEP[nav]())
+    else if (k === 'q') quit(0)
+    else if (k === '\x1b') cancelWorking()
+  }
+  function cancelWorking() { stopPlanning(); change = { phase: 'idle' }; said = null }
   function handle(k) {
+    act(k)
+    const last = undo.at(-1)
+    if (last?.quick && change.phase !== 'working' && spot() !== last.spot) last.quick = false // somewhere else, u asks first: nobody can see there what it would do
+  }
+  function act(k) {
     if (k === '\x03') return quit(130)
+    if (change.phase === 'working' && k === '\x1b') return cancelWorking() // also below the notice: it stops something, and nothing may be written after it
     if (tooSmall()) { if (k === 'q') quit(0); return } // no key may act on a page that nobody sees
+    const saidBefore = said
     said = null
     settle()
     let nav = k[0] === '\x1b' ? KEYS[k.slice(1).replace('O', '[')] : null
+    if (change.phase === 'working') return handleWorking(k, nav || LETTERS[k])
     if (change.phase !== 'idle') return handleChange(k, nav || LETTERS[k])
     if (typing) {
       const before = find.q
@@ -1556,9 +1645,13 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     if (k === 'p') switchScope()
     else if (k === '/') startSearch()
     else if (k === 'f') { if (canFix()) previewFix(proposal(current().fix)) }
-    else if (k === 'o') { const r = current(); if (canToggle()) r.bulk ? startBulk(r.bulk) : startToggle(r.toggle) }
-    else if (k === 'd') { if (canToggle() && current().toggle) startToggle(current().toggle, true) }
-    else if (k === 'u' && canStart() && undo.length) startUndo(undo.at(-1))
+    else if (k === 'o') {
+      const r = current()
+      if (resting) { if (resting === 'timed') rest(); said = saidBefore } // it is still held down
+      else if (canToggle()) r.bulk ? startBulk(r.bulk) : toggleAtOnce(r.toggle)
+    }
+    else if (k === 'd') { if (canToggle() && current().toggle) previewToggle(skillToggle(current().toggle, true)) }
+    else if (k === 'u' && canStart() && undo.length) startUndo(undo.at(-1), !!undo.at(-1).quick)
   }
 
   // ---- what the terminal is asked ----
