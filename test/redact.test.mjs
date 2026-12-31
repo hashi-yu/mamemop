@@ -417,6 +417,18 @@ test('a secret URL parameter is found when its name is written in percent codes'
   assert.equal(redactInline('https://example.org/mcp?page%5Fsize=20&q=a%20b'), 'https://example.org/mcp?page%5Fsize=20&q=a%20b')
 })
 
+test('a secret URL parameter is found inside the address in another value, and with brackets after its name', () => {
+  const names = ['redirect%5Furi=https://foo.org/mcp?token', 'redirect_uri=https://foo.org/mcp?token', 'a=b?c=d?api%5Fkey', 'api%5Fkey[]', 'api%5Fkey%5B%5D', 'api%5fkey%5b0%5d', 'api_key[]', 'token[0]', 'token[a][b]', 'sig[]', 'code%5B%5D', 'filter[code]']
+  for (const name of names) {
+    const url = `https://example.org/mcp?${name}=FIXTURE_KEY`, expected = `https://example.org/mcp?${name}=${REDACTED}`
+    assert.equal(redactInline(url), expected)
+    assert.equal(redactInline(url + '?FIXTURE_TAIL&page=2'), expected + '&page=2', 'a question mark does not end a secret')
+    assert.equal(JSON.parse(preview('app/.mcp.json', JSON.stringify({ mcpServers: { demo: { url } } })).text).mcpServers.demo.url, expected)
+    for (const [file, text] of [['a.toml', `url = "${url}"`], ['a.md', `See ${url} here`], ['a.sh', `curl ${url}`]]) assert.doesNotMatch(preview(file, text).text, /FIXTURE/, `${file} ${name}`)
+  }
+  for (const plain of ['redirect%5Furi=https://foo.org/mcp?page=2', 'ids[]=20', 'ids%5B0%5D=20']) assert.equal(redactInline(`https://example.org/mcp?${plain}`), `https://example.org/mcp?${plain}`)
+})
+
 test('MCP targets hide path credentials in listings, previews and both sides of a diff', () => {
   const { root, run, file } = isolatedCli()
   run('diff')

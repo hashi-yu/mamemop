@@ -212,6 +212,11 @@ function redactTarget(raw) {
   // A header can have any name, and its value any shape: hide everything from the first one on.
   return redactInline(redactCommand(raw.replace(/(\s["']?(?:--headers?(?![\w-])|-H))[\s\S]*$/, `$1 ${REDACTED}`)).replace(/\s+/g, ' '))
 }
+/** An address as the screen shows it: the names in its query and fragment stay, every value there is hidden. A placeholder such as ${PORT} stays too. */
+function shownAddress(raw) {
+  const [, base, query] = /^([^?#]*)([\s\S]*)$/.exec(redactInline(raw.trim()))
+  return base + query.replace(/([?&#])([^?&#=]*=(?=[^=&#]))?[^&#]+/g, (m, mark, name = '') => mark + name + REDACTED)
+}
 /** A command line without the values of secret names and flags. In quotes, a value is hidden with all of its words. */
 function redactCommand(text) {
   const words = shellWords(text), out = []
@@ -368,7 +373,7 @@ export function readMcp({ home, root, isHere = dir => realOf(dir) === realOf(roo
       parts.push(partsOf(def, enabled, base && parts[rows.indexOf(base)]))
       rows.push({
         agent: source.agent, scope, project, name,
-        ...(base ? { transport: base.transport, target: base.target, connects: base.connects } : { transport: transportOf(def), target: redactTarget(address || (Array.isArray(def.command) ? programOf(def) : def.command)), connects: address ? redactTarget(address) : redactInline(programOf(def)) }),
+        ...(base ? { transport: base.transport, target: base.target, connects: base.connects } : { transport: transportOf(def), target: redactTarget(address || (Array.isArray(def.command) ? programOf(def) : def.command)), connects: address ? shownAddress(address) : redactInline(programOf(def)) }),
         enabled, envKeys: envKeysOf(def), file, key, inheritedFrom,
       })
     }

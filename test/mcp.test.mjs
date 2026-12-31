@@ -459,8 +459,20 @@ test('a secret in quotes is hidden with all of its words', t => {
 
 test('the query of an address is never shown, also with percent codes in its names', t => {
   const h = setup(t, { 'app/.mcp.json': { mcpServers: { web: { url: 'https://example.org/mcp?api%5Fkey=FIXTURE_KEY' }, bare: { url: 'example.org/mcp?api%5Fkey=FIXTURE_KEY' }, other: { url: ' https://example.org/mcp?x=FIXTURE_KEY' } } } })
-  for (const name of ['web', 'other']) assert.deepEqual([h.find(name).target, h.find(name).connects], Array(2).fill('https://example.org/mcp?<redacted>'))
+  for (const [name, param] of [['web', 'api%5Fkey'], ['other', 'x']]) assert.deepEqual([h.find(name).target, h.find(name).connects], ['https://example.org/mcp?<redacted>', `https://example.org/mcp?${param}=<REDACTED>`])
   for (const out of [JSON.stringify(h.read()), JSON.stringify(h.tui()), h.cli('mcp', '--all'), h.cli('json')]) assert.doesNotMatch(out, /FIXTURE/)
+})
+
+test('the screen shows an address with its placeholders and parameter names, and none of its values', t => {
+  const shown = {
+    'http://localhost:${PORT}/mcp': 'http://localhost:${PORT}/mcp',
+    'https://FIXTURE:FIXTURE@example.org/mcp?a=FIXTURE&b=FIXTURE;c=FIXTURE#d=FIXTURE': 'https://<REDACTED>@example.org/mcp?a=<REDACTED>&b=<REDACTED>#d=<REDACTED>',
+    'https://example.org/mcp?to=https://foo.org/mcp?x=FIXTURE': 'https://example.org/mcp?to=<REDACTED>',
+    'https://example.org/mcp?FIXTURE==': 'https://example.org/mcp?<REDACTED>',
+    'https://example.org/mcp?FIXTURE#FIXTURE': 'https://example.org/mcp?<REDACTED>#<REDACTED>',
+  }
+  const h = setup(t, { 'app/.mcp.json': { mcpServers: Object.fromEntries(Object.keys(shown).map((url, i) => ['s' + i, { url }])) } })
+  assert.deepEqual(h.read().rows.map(r => r.connects), Object.values(shown))
 })
 
 test('project settings turn off servers of a parent .mcp.json too', t => {
