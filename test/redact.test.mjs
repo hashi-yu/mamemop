@@ -406,8 +406,42 @@ test('MCP query and fragment secrets include the tail after a token-shaped prefi
   }
 })
 
+test('only the last @ in the authority separates URL credentials from the host', () => {
+  const host = 'https://example.org'
+  for (const suffix of ['?a=1@example.org', '#abc@example.org', '/path@example.org']) {
+    assert.equal(redactInline(host + suffix), host + suffix)
+    assert.equal(redactInline('https://user@corp:FIXTURE_PASS@example.org' + suffix), `https://${REDACTED}@example.org${suffix}`)
+  }
+  for (const mark of ['?', '#']) {
+    const url = host + mark + 'token=abc@FIXTURE_TAIL'
+    assert.equal(redactInline(url), host + mark + 'token=' + REDACTED)
+    assert.equal(preview('url.md', url).text, redactInline(url))
+  }
+})
+
+test('encoded addresses in query and fragment values hide logins and secret parameters', () => {
+  const nested = 'https://foo.org/mcp'
+  for (const inner of [nested + '?token=FIXTURE_KEY', nested + '#api%5Fkey=FIXTURE_KEY',
+    nested + '?mode=fast;token[]=FIXTURE_KEY', 'https://user:FIXTURE_PASS@foo.org']) {
+    const encoded = encodeURIComponent(inner)
+    for (const value of [encoded, encodeURIComponent(encoded)]) {
+      for (const mark of ['?', '#']) {
+        const head = 'https://example.org/auth' + mark + 'redirect_uri='
+        const url = head + value + '&page=2', expected = head + REDACTED + '&page=2'
+        assert.equal(redactInline(url), expected)
+        assert.equal(JSON.parse(preview('url.json', JSON.stringify({ url })).text).url, expected)
+        assert.equal(preview('url.toml', `url = "${url}"`).text, `url = "${expected}"`)
+      }
+    }
+  }
+  for (const value of [encodeURIComponent(nested + '?mode=fast'), 'hello%20world', '100%25']) {
+    const url = 'https://example.org/auth?redirect_uri=' + value
+    assert.equal(redactInline(url), url)
+  }
+})
+
 test('a secret URL parameter is found when its name is written in percent codes', () => {
-  for (const name of ['api%5Fkey', 'api%5fkey', '%6B%65%79', 'access%2Dtoken', 'x=1&%73ig', 'x=1;api%5Fkey', 'x=1#access%5Ftoken']) {
+  for (const name of ['api%5Fkey', 'api%5fkey', 'api%255Fkey', 'token%5B%5D', '%6B%65%79', 'access%2Dtoken', 'x=1&%73ig', 'x=1;api%5Fkey', 'x=1#access%5Ftoken']) {
     const url = `https://example.org/mcp?${name}=FIXTURE_KEY`, expected = `https://example.org/mcp?${name}=${REDACTED}`
     assert.equal(redactInline(url), expected)
     assert.equal(JSON.parse(preview('app/.mcp.json', JSON.stringify({ mcpServers: { demo: { url } } })).text).mcpServers.demo.url, expected)

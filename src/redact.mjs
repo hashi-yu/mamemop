@@ -115,6 +115,28 @@ function isSecretParam(raw) {
   try { name = decodeURIComponent(raw) } catch { return true }
   return [name, ...name.split(/[[\]]+/)].some(part => isSecretName(part) || /^(?:sig|signature|code|password)$/i.test(part))
 }
+// The last @ before the end of the authority separates the login from the host.
+const USERINFO = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)[^/?#\s"'`<>]+@/gi
+
+// A semicolon or a nested question mark may introduce a secret, but never ends its value.
+function secretValueStart(param) {
+  for (const m of param.matchAll(/[?&#;]([\w.%[\]-]{1,180})=/g)) {
+    const at = m.index + m[0].length
+    if (at < param.length && isSecretParam(m[1])) return at
+  }
+  return 0
+}
+
+// Inspect at most two layers. Keep the original spelling for display, and hide
+// the whole outer value if the decoded address contains a secret or is ambiguous.
+function hasEncodedSecret(text) {
+  for (let depth = 0; /%[\da-f]{2}/i.test(text); depth++) {
+    if (depth === 2) return true
+    try { text = decodeURIComponent(text) } catch { return true }
+    if (text.search(USERINFO) >= 0 || secretValueStart(text)) return true
+  }
+  return false
+}
 // Tables whose every value is hidden, whatever the entries are called.
 const CONTAINER = '(?:env|environment|headers|auth|oauth|oauthAccount|credentials|tokens|secrets|apiKeys)'
 const CONTAINER_NAME = new RegExp(`^(?:[A-Za-z0-9_-]*[_-])?${CONTAINER}$|[a-z](?:Env|Headers)$`, 'i')
@@ -390,15 +412,13 @@ function scrub(text, { names = true } = {}) {
     .replace(/((?:^|\s)(?:-u|--user)(?:\s+|=)["']?)([^\s"':]+:[^\s"']+)/g, (m, head) => hide(head, REDACTED))
   // Mask whole values before URL segments so a partial marker cannot hide a secret suffix.
   out = out
-    .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s@"'<>]+)@/gi, (m, scheme) => hide(scheme, REDACTED, '@'))
+    .replace(USERINFO, (m, scheme) => hide(scheme, REDACTED, '@'))
     // An apostrophe inside a query value is data. Keep closing quotes at word boundaries.
-    .replace(/[?&#;][\w.%[\]-]{1,180}=(?:[^&#\s"'<>]|'(?![,;)|}\]]*(?:[&#\s"<>]|$)))+/g, param => {
-      // A semicolon, or the question mark of an address inside the value, may introduce a secret, but never ends a secret value.
-      for (const m of param.matchAll(/[?&#;]([\w.%[\]-]{1,180})=/g)) {
-        const at = m.index + m[0].length
-        if (at < param.length && isSecretParam(m[1])) return hide(param.slice(0, at), REDACTED) // nothing after it: the value is hidden already
-      }
-      return param
+    .replace(/([?&#;](?:[\w.%[\]-]{1,180}=)?)(?:[^&#\s"'<>]|<REDACTED>@|'(?![,;)|}\]]*(?:[&#\s"<>]|$)))+/g, (param, head) => {
+      const at = secretValueStart(param)
+      const visible = at ? param.slice(0, at) : param
+      if (hasEncodedSecret(visible)) return hide(/%(?:25)*3d/i.test(head) ? head[0] : head, REDACTED)
+      return at ? hide(visible, REDACTED) : param
     })
     .replace(/\b((?:https?|wss?):\/\/(?:<REDACTED>@)?[^/?#\s"'<>]*)((?:[^\s"'<>]|<REDACTED>|'(?=\S))*)/gi, (m, origin, rest) => redactUrl(origin, rest, hide))
   for (const shape of SHAPES) out = out.replace(shape, () => hide(REDACTED))

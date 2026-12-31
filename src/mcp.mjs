@@ -197,7 +197,8 @@ function transportOf(def) {
   }
   return addressOf(def) ? 'http' : commandOf(def).length ? 'stdio' : 'unknown'
 }
-function redactTarget(raw) {
+function redactTarget(address, command) {
+  let raw = address || command
   if (typeof raw !== 'string' || !raw) return null
   raw = raw.trim()
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
@@ -209,13 +210,17 @@ function redactTarget(raw) {
       return REDACTED
     }
   }
+  if (address) return shownAddress(raw) // A scheme-less address is still an address, not a command.
   // A header can have any name, and its value any shape: hide everything from the first one on.
   return redactInline(redactCommand(raw.replace(/(\s["']?(?:--headers?(?![\w-])|-H))[\s\S]*$/, `$1 ${REDACTED}`)).replace(/\s+/g, ' '))
 }
 /** An address as the screen shows it: the names in its query and fragment stay, every value there is hidden. A placeholder such as ${PORT} stays too. */
 function shownAddress(raw) {
   const [, base, query] = /^([^?#]*)([\s\S]*)$/.exec(redactInline(raw.trim()))
-  return base + query.replace(/([?&#])([^?&#=]*=(?=[^=&#]))?[^&#]+/g, (m, mark, name = '') => mark + name + REDACTED)
+  // A remaining @ outside a masked login can be a malformed or scheme-less login.
+  if (base.replace(/^[a-z][a-z0-9+.-]*:\/\/<REDACTED>@/i, '').includes('@')) return REDACTED
+  return base + query.replace(/([?&#])([\w.%[\]-]{1,180}=(?=[^=&#]))?([^&#]+)/g, (m, mark, name = '', value) =>
+    mark + name + (/^\$\{[A-Za-z_]\w*\}$/.test(value) ? value : REDACTED))
 }
 /** A command line without the values of secret names and flags. In quotes, a value is hidden with all of its words. */
 function redactCommand(text) {
@@ -373,7 +378,7 @@ export function readMcp({ home, root, isHere = dir => realOf(dir) === realOf(roo
       parts.push(partsOf(def, enabled, base && parts[rows.indexOf(base)]))
       rows.push({
         agent: source.agent, scope, project, name,
-        ...(base ? { transport: base.transport, target: base.target, connects: base.connects } : { transport: transportOf(def), target: redactTarget(address || (Array.isArray(def.command) ? programOf(def) : def.command)), connects: address ? shownAddress(address) : redactInline(programOf(def)) }),
+        ...(base ? { transport: base.transport, target: base.target, connects: base.connects } : { transport: transportOf(def), target: redactTarget(address, Array.isArray(def.command) ? programOf(def) : def.command), connects: address ? shownAddress(address) : redactInline(programOf(def)) }),
         enabled, envKeys: envKeysOf(def), file, key, inheritedFrom,
       })
     }

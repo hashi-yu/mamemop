@@ -475,6 +475,22 @@ test('the screen shows an address with its placeholders and parameter names, and
   assert.deepEqual(h.read().rows.map(r => r.connects), Object.values(shown))
 })
 
+test('MCP addresses keep @ in the query or fragment separate from the login', t => {
+  const shown = {
+    'https://example.org?a=abc@FIXTURE_TAIL': 'https://example.org?a=<REDACTED>',
+    'https://example.org#abc@FIXTURE_TAIL': 'https://example.org#<REDACTED>',
+    'https://user@corp:FIXTURE_PASS@example.org?a=1@FIXTURE_TAIL': 'https://<REDACTED>@example.org?a=<REDACTED>',
+    'https://example.org#abc@FIXTURE_TAIL=1': 'https://example.org#<REDACTED>',
+    'https://example.org?FIXTURE_TAIL;mode=1': 'https://example.org?<REDACTED>',
+    'https://example.org:${PORT}/mcp?mode=${MODE}&to=FIXTURE_TAIL': 'https://example.org:${PORT}/mcp?mode=${MODE}&to=<REDACTED>',
+    'example.org/mcp?a=abc@FIXTURE_TAIL': 'example.org/mcp?a=<REDACTED>',
+    'https:/user:FIXTURE_PASS@example.org/mcp': '<REDACTED>',
+  }
+  const h = setup(t, { 'app/.mcp.json': { mcpServers: Object.fromEntries(Object.keys(shown).map((url, i) => ['s' + i, { url }])) } })
+  assert.deepEqual(h.read().rows.map(r => r.connects), Object.values(shown))
+  for (const out of [JSON.stringify(h.read()), JSON.stringify(h.tui()), h.cli('mcp', '--all'), h.cli('json')]) assert.doesNotMatch(out, /FIXTURE/)
+})
+
 test('project settings turn off servers of a parent .mcp.json too', t => {
   const h = setup(t, { 'work/.mcp.json': servers('a', 'b', 'c'), 'work/app/.claude/settings.json': { disabledMcpjsonServers: ['a'] }, 'work/app/.claude/settings.local.json': { disabledMcpjsonServers: ['b'] }, 'work/.claude/settings.json': { disabledMcpjsonServers: ['c'] } })
   assert.deepEqual(h.read(path.join(h.home, 'work/app')).rows.map(r => [r.name, r.enabled]), [['a', false], ['b', false], ['c', true]])
