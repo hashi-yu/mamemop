@@ -3,7 +3,7 @@
 // and of environment settings only the names are kept. Arguments are compared in memory, and only the word "arguments" comes out.
 import fs from 'node:fs'
 import path from 'node:path'
-import { isBlockedCredentialFile, redactInline, REDACTED } from './redact.mjs'
+import { isBlockedCredentialFile, isSecretName, redactInline, REDACTED, shellWords } from './redact.mjs'
 import { isToml, tomlSections } from './changes.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 
@@ -147,8 +147,6 @@ export function stripJsonc(text) {
 
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
-// Sign-in stores that sit next to these settings. A settings file could be a link to one.
-const isPrivateStore = file => isBlockedCredentialFile(file) || /(?:^|\/)(?:mcp-auth|mcp_oauth_tokens)\.json$/i.test(file)
 
 /** Reads each file once: { text, real }, or null when there is none to read. */
 export function fileReader() {
@@ -157,8 +155,10 @@ export function fileReader() {
     if (!seen.has(file)) {
       let found = null
       try {
+        // A settings file could be a link to a sign-in store. Asked about the file itself, this checks every link on the way, not only where they end.
+        if (isBlockedCredentialFile(file)) throw new Error('blocked')
         const real = fs.realpathSync(file)
-        if (!isPrivateStore(real) && fs.statSync(real).isFile()) found = { text: fs.readFileSync(real, 'utf8'), real }
+        if (!isBlockedCredentialFile(real) && fs.statSync(real).isFile()) found = { text: fs.readFileSync(real, 'utf8'), real }
       } catch {}
       seen.set(file, found)
     }
@@ -197,9 +197,9 @@ function transportOf(def) {
   }
   return addressOf(def) ? 'http' : commandOf(def).length ? 'stdio' : 'unknown'
 }
-const SECRET_ARG = /(?:^|[-_])(key|token|secret|password|passwd|auth|bearer|credential)(?:$|[-_])/i
 function redactTarget(raw) {
   if (typeof raw !== 'string' || !raw) return null
+  raw = raw.trim()
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
     try {
       const u = new URL(raw)
@@ -210,16 +210,26 @@ function redactTarget(raw) {
     }
   }
   // A header can have any name, and its value any shape: hide everything from the first one on.
-  const parts = raw.replace(/(\s["']?(?:--headers?(?![\w-])|-H))[\s\S]*$/, `$1 ${REDACTED}`).split(/\s+/)
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i], eq = p.indexOf('=')
-    if (eq > 0 && SECRET_ARG.test(p.slice(0, eq))) parts[i] = p.slice(0, eq + 1) + '<redacted>'
-    else if (p.startsWith('-') && SECRET_ARG.test(p.replace(/^-+/, '')) && i + 1 < parts.length && !parts[i + 1].startsWith('-')) {
-      parts[i + 1] = '<redacted>'
-      i++
+  return redactInline(redactCommand(raw.replace(/(\s["']?(?:--headers?(?![\w-])|-H))[\s\S]*$/, `$1 ${REDACTED}`)).replace(/\s+/g, ' '))
+}
+/** A command line without the values of secret names and flags. In quotes, a value is hidden with all of its words. */
+function redactCommand(text) {
+  const words = shellWords(text), out = []
+  // Nobody can say where a word ends when a quote is not closed: then nothing after a secret name is shown.
+  const list = words || text.trim().split(/\s+/).map(word => ({ word, bare: word.replace(/["'`\\]/g, '') }))
+  for (let i = 0; i < list.length; i++) {
+    const { bare, word = text.slice(list[i].from, list[i].to) } = list[i], eq = bare.indexOf('='), name = eq < 0 ? bare : bare.slice(0, eq)
+    const secret = !/\s/.test(name) && isSecretName(name)
+    if (secret && eq > 0) out.push(name + '=<redacted>')
+    else if (secret && bare.startsWith('-') && i + 1 < list.length && !(words && text[list[i + 1].from] === '-')) { out.push(word, '<redacted>'); i++ }
+    else {
+      const inner = words && /\s/.test(bare) ? redactCommand(bare) : bare // a command line of its own, as in sh -c "..."
+      out.push(inner === bare ? word : `"${inner}"`)
+      continue
     }
+    if (!words) break
   }
-  return redactInline(parts.join(' '))
+  return out.join(' ')
 }
 // The program alone. Its arguments can hold anything, so they are cut off, unless the spaces belong to the path itself.
 function programOf(def) {
@@ -324,11 +334,11 @@ const homeFile = (home, rel) => {
 const holds = (dir, inner) => { const way = path.relative(dir, inner); return way !== '..' && !way.startsWith('..' + path.sep) }
 /**
  * The .mcp.json files that Claude Code also reads in the folders above a project: [{ file, dir, text, real, doc, plain }], the one closest to the project last.
- * The home folder and everything above it belong to no project, so the search ends there. A file that is also a global one, or is there twice, is left out.
+ * The home folder and everything above it belong to no project, so the search ends there. A file that is also a global one or one of the project's own, or is there twice, is left out.
  */
 export function parentMcpFiles({ home, root, json = jsonReader() }) {
   const out = [], homeReal = realOf(home)
-  const seen = new Set([...GLOBAL.map(source => source.file), '.claude/settings.local.json'].map(rel => realOf(homeFile(home, rel))).concat(realOf(path.join(root, '.mcp.json'))))
+  const seen = new Set([...GLOBAL.map(source => source.file), '.claude/settings.local.json'].map(rel => realOf(homeFile(home, rel))).concat(PROJECT.filter(source => source.agent === 'claude-code').map(source => realOf(path.join(root, source.file)))))
   for (let dir = path.dirname(realOf(root)); !holds(dir, homeReal); dir = path.dirname(dir)) { // the top folder holds every home, so this always ends
     const found = json(path.join(dir, '.mcp.json'))
     if (!found || seen.has(found.real)) continue
@@ -358,7 +368,7 @@ export function readMcp({ home, root, isHere = dir => realOf(dir) === realOf(roo
       parts.push(partsOf(def, enabled, base && parts[rows.indexOf(base)]))
       rows.push({
         agent: source.agent, scope, project, name,
-        ...(base ? { transport: base.transport, target: base.target, connects: base.connects } : { transport: transportOf(def), target: redactTarget(address || (Array.isArray(def.command) ? programOf(def) : def.command)), connects: redactInline(address || programOf(def)) }),
+        ...(base ? { transport: base.transport, target: base.target, connects: base.connects } : { transport: transportOf(def), target: redactTarget(address || (Array.isArray(def.command) ? programOf(def) : def.command)), connects: address ? redactTarget(address) : redactInline(programOf(def)) }),
         enabled, envKeys: envKeysOf(def), file, key, inheritedFrom,
       })
     }

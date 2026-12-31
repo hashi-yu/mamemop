@@ -396,6 +396,12 @@ test('a parent .mcp.json that is a link to a file already read is not listed aga
   assert.deepEqual(files(), ['.cursor/mcp.json', 'work/mono/app/.mcp.json'])
   link('.cursor/mcp.json', 'work/mono/.mcp.json')
   assert.deepEqual(files(), ['.cursor/mcp.json', 'work/mono/app/.mcp.json'])
+  for (const name of ['settings.json', 'settings.local.json']) {
+    h.put(`work/mono/app/.claude/${name}`, servers('settings'))
+    link(`work/mono/app/.claude/${name}`, 'work/mono/.mcp.json')
+    assert.deepEqual(files(), ['.cursor/mcp.json', 'work/mono/app/.mcp.json', `work/mono/app/.claude/${name}`])
+    fs.rmSync(path.join(root, '.claude', name))
+  }
   link('work/real/.mcp.json', 'work/mono/.mcp.json')
   link('work/real/.mcp.json', 'work/.mcp.json')
   assert.deepEqual(files(), ['.cursor/mcp.json', 'work/mono/.mcp.json', 'work/mono/app/.mcp.json'])
@@ -418,6 +424,43 @@ test('a parent .mcp.json that links to a sign-in store is never opened, and a ma
     assert.match(run(command), /malformed JSON in ~\/work\/\.mcp\.json/, command)
     assert.doesNotMatch(run(command), /PRIVATE/, command)
   }
+})
+
+test('a sign-in store in the middle of a chain of links is never read, whatever the file at its end is called', t => {
+  const h = setup(t, { 'work/app/.git/HEAD': '', 'work/data.json': servers('PRIVATE') })
+  const root = path.join(h.home, 'work/app'), at = rel => path.join(h.home, 'work', rel), { readFileSync } = fs, opened = []
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => { opened.push(String(file)); return readFileSync(file, ...rest) })
+  for (const store of ['mcp-auth.json', 'mcp_oauth_tokens.json', 'auth.json']) for (const [first, link] of [['.mcp.json', store], ['app/.mcp.json', '../' + store]]) {
+    fs.symlinkSync('data.json', at(store)); fs.symlinkSync(link, at(first))
+    assert.deepEqual(h.read(root), { rows: [], malformed: [] }, `${first} ${store}`)
+    fs.rmSync(at(store)); fs.rmSync(at(first))
+  }
+  assert.deepEqual(opened.filter(file => file.startsWith(at(''))), [])
+  fs.symlinkSync('data.json', at('plain.json')); fs.symlinkSync('plain.json', at('.mcp.json'))
+  assert.deepEqual(h.read(root).rows.map(r => r.name), ['PRIVATE'], 'a chain without a store is read')
+  fs.rmSync(at('plain.json')); fs.symlinkSync('.mcp.json', at('plain.json'))
+  assert.deepEqual(h.read(root), { rows: [], malformed: [] }, 'a loop ends')
+})
+
+test('a secret in quotes is hidden with all of its words', t => {
+  const commands = [
+    'npx server --api-key "part1 FIXTURE_SUFFIX"', "npx server --api-key='part1 FIXTURE_SUFFIX'", "npx server --api-key 'part1 FIXTURE_SUFFIX'", 'npx server --api-key="part1 FIXTURE_SUFFIX"',
+    'npx server --api-key "part1 \\"x FIXTURE_SUFFIX\\" FIXTURE_SUFFIX"', 'npx server "--api-key=part1 FIXTURE_SUFFIX"', 'npx server "--api-key" "-part1 FIXTURE_SUFFIX"', 'npx server --api-key part1\\ FIXTURE_SUFFIX',
+    'npx server "--jwt=part1 FIXTURE_SUFFIX"', 'API_KEY="part1 FIXTURE_SUFFIX" npx server', `sh -c "npx server --api-key 'part1 FIXTURE_SUFFIX'"`, 'npx server --api-key "part1 FIXTURE_SUFFIX', `npx team's --api-key "part1 FIXTURE_SUFFIX"`,
+    'npx server --api-key "part1 -H FIXTURE_SUFFIX"',
+  ]
+  const h = setup(t, { 'app/.mcp.json': { mcpServers: Object.fromEntries(commands.map((command, i) => ['s' + i, { command }])) } })
+  h.read().rows.forEach((r, i) => { assert.match(r.target, /redacted/i, commands[i]); assert.doesNotMatch(r.target, /part1|FIXTURE/, `${commands[i]} -> ${r.target}`) })
+  h.cli('diff', '--save')
+  for (const out of [h.cli('mcp', '--all'), h.cli('json'), fs.readFileSync(path.join(h.home, 'mamemop-cache/snapshot.json'), 'utf8')]) assert.doesNotMatch(out, /part1|FIXTURE/)
+  h.put('app/.mcp.json', { mcpServers: { s: { command: 'npx server --api-key "a b" --name "two words" --port 80' } } })
+  assert.match(h.find('s').target, /^npx server --api-key <redacted> --name "two words" --port 80$/i, 'what follows the value stays')
+})
+
+test('the query of an address is never shown, also with percent codes in its names', t => {
+  const h = setup(t, { 'app/.mcp.json': { mcpServers: { web: { url: 'https://example.org/mcp?api%5Fkey=FIXTURE_KEY' }, bare: { url: 'example.org/mcp?api%5Fkey=FIXTURE_KEY' }, other: { url: ' https://example.org/mcp?x=FIXTURE_KEY' } } } })
+  for (const name of ['web', 'other']) assert.deepEqual([h.find(name).target, h.find(name).connects], Array(2).fill('https://example.org/mcp?<redacted>'))
+  for (const out of [JSON.stringify(h.read()), JSON.stringify(h.tui()), h.cli('mcp', '--all'), h.cli('json')]) assert.doesNotMatch(out, /FIXTURE/)
 })
 
 test('project settings turn off servers of a parent .mcp.json too', t => {

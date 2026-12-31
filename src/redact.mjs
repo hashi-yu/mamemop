@@ -104,10 +104,16 @@ function isPassName(name) {
 }
 const SECRET_PART = /pass(?:wd|word|phrase|code)|secret|token|credential|cookie|(?:api|access|private|signing|encryption)[-_]?key/i
 const SECRET_WORDS = new Set(['key', 'auth', 'authorization', 'pwd', 'bearer', 'jwt'])
-function isSecretName(name) {
+export function isSecretName(name) {
   if (isPassName(name) || SECRET_PART.test(name)) return true
   if (/^[A-Z0-9_]+$/.test(name) && /KEY|AUTH|PWD/.test(name)) return true
   return name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z]+/).some(w => SECRET_WORDS.has(w.toLowerCase()))
+}
+/** The same for the name of a URL parameter, which can be written in percent codes: api%5Fkey is api_key. One that cannot be decoded counts as a secret. */
+function isSecretParam(raw) {
+  let name
+  try { name = decodeURIComponent(raw) } catch { return true }
+  return isSecretName(name) || /^(?:sig|signature|code|password)$/i.test(name)
 }
 // Tables whose every value is hidden, whatever the entries are called.
 const CONTAINER = '(?:env|environment|headers|auth|oauth|oauthAccount|credentials|tokens|secrets|apiKeys)'
@@ -386,10 +392,11 @@ function scrub(text, { names = true } = {}) {
   out = out
     .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s@"'<>]+)@/gi, (m, scheme) => hide(scheme, REDACTED, '@'))
     // An apostrophe inside a query value is data. Keep closing quotes at word boundaries.
-    .replace(/[?&#;][\w.-]{1,60}=(?:[^&#\s"'<>]|'(?![,;)|}\]]*(?:[&#\s"<>]|$)))+/g, param => {
+    .replace(/[?&#;][\w.%-]{1,180}=(?:[^&#\s"'<>]|'(?![,;)|}\]]*(?:[&#\s"<>]|$)))+/g, param => {
       // A semicolon may introduce a secret, but never ends a secret value.
-      for (const m of param.matchAll(/(?:^[?&#;]|;)([\w.-]{1,60})=/g)) {
-        if (isSecretName(m[1]) || /^(?:sig|signature|code|password)$/i.test(m[1])) return hide(param.slice(0, m.index + m[0].length), REDACTED)
+      for (const m of param.matchAll(/(?:^[?&#;]|;)([\w.%-]{1,180})=/g)) {
+        const at = m.index + m[0].length
+        if (at < param.length && isSecretParam(m[1])) return hide(param.slice(0, at), REDACTED) // nothing after it: the value is hidden already
       }
       return param
     })
@@ -427,7 +434,7 @@ export const redactArgs = (args, command = '') => scrubArgs(args.map(String), co
  * The words of a command line as a shell reads them: { from, to, bare }, bare without its quotes and backslashes.
  * null when nobody can say where a word ends: a quote is not closed, or a backslash before a single quote can be meant as an escape, which it is not.
  */
-function shellWords(text) {
+export function shellWords(text) {
   const words = []
   let word = null
   for (let i = 0; i < text.length; i++) {

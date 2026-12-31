@@ -406,6 +406,17 @@ test('MCP query and fragment secrets include the tail after a token-shaped prefi
   }
 })
 
+test('a secret URL parameter is found when its name is written in percent codes', () => {
+  for (const name of ['api%5Fkey', 'api%5fkey', '%6B%65%79', 'access%2Dtoken', 'x=1&%73ig', 'x=1;api%5Fkey', 'x=1#access%5Ftoken']) {
+    const url = `https://example.org/mcp?${name}=FIXTURE_KEY`, expected = `https://example.org/mcp?${name}=${REDACTED}`
+    assert.equal(redactInline(url), expected)
+    assert.equal(JSON.parse(preview('app/.mcp.json', JSON.stringify({ mcpServers: { demo: { url } } })).text).mcpServers.demo.url, expected)
+    for (const [file, text] of [['a.toml', `url = "${url}"`], ['a.md', `See ${url} here`], ['a.sh', `curl ${url}`]]) assert.doesNotMatch(preview(file, text).text, /FIXTURE/, `${file} ${name}`)
+  }
+  for (const name of ['bad%ZZname', 'bad%FF']) assert.doesNotMatch(redactInline(`https://example.org/mcp?${name}=FIXTURE_KEY`), /FIXTURE/, 'a name that cannot be decoded')
+  assert.equal(redactInline('https://example.org/mcp?page%5Fsize=20&q=a%20b'), 'https://example.org/mcp?page%5Fsize=20&q=a%20b')
+})
+
 test('MCP targets hide path credentials in listings, previews and both sides of a diff', () => {
   const { root, run, file } = isolatedCli()
   run('diff')
