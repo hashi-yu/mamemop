@@ -320,17 +320,37 @@ const homeFile = (home, rel) => {
   return path.join(home, rel)
 }
 
+/** Is `dir` the folder `inner`, or around it? */
+const holds = (dir, inner) => { const way = path.relative(dir, inner); return way !== '..' && !way.startsWith('..' + path.sep) }
+/**
+ * The .mcp.json files that Claude Code also reads in the folders above a project: [{ file, dir, text, real, doc, plain }], the one closest to the project last.
+ * The home folder and everything above it belong to no project, so the search ends there. A file that is also a global one, or is there twice, is left out.
+ */
+export function parentMcpFiles({ home, root, json = jsonReader() }) {
+  const out = [], homeReal = realOf(home)
+  const seen = new Set([...GLOBAL.map(source => source.file), '.claude/settings.local.json'].map(rel => realOf(homeFile(home, rel))).concat(realOf(path.join(root, '.mcp.json'))))
+  for (let dir = path.dirname(realOf(root)); !holds(dir, homeReal); dir = path.dirname(dir)) { // the top folder holds every home, so this always ends
+    const found = json(path.join(dir, '.mcp.json'))
+    if (!found || seen.has(found.real)) continue
+    seen.add(found.real)
+    const shown = holds(homeReal, dir) ? path.join(home, path.relative(homeReal, dir)) : dir // under the name of the home folder that ~ stands for
+    out.unshift({ ...found, file: path.join(shown, '.mcp.json'), dir: shown })
+  }
+  return out
+}
+
 /**
  * Every configured server: { rows, malformed: [file] }. All paths are absolute.
- * A row is { agent, scope: 'global'|'project', project, name, transport, target, connects, enabled, envKeys, file, key }.
+ * A row is { agent, scope: 'global'|'project', project, name, transport, target, connects, enabled, envKeys, file, key, inheritedFrom }.
  *   project:  the folder an entry of ~/.claude.json belongs to; null for every other row
  *   target:   the address, or the command as the CLI shows it (of a list, only the program); connects: the address, or the program
  *   key:      the part of the file that lists it, or null when that part cannot be shown on its own
+ *   inheritedFrom: the folder above the project whose .mcp.json lists it; null for every other row
  *   differs, others: see compare(). Entries of ~/.claude.json for projects that are not `isHere` are left out of it.
  */
 export function readMcp({ home, root, isHere = dir => realOf(dir) === realOf(root), json = jsonReader(), read = fileReader() }) {
   const rows = [], parts = [], malformed = [], globalFiles = new Set()
-  const add = (source, scope, file, key, defs, { project = null, off = [] } = {}) => {
+  const add = (source, scope, file, key, defs, { project = null, off = [], inheritedFrom = null } = {}) => {
     for (const [name, def] of Object.entries(isObject(defs) ? defs : {})) {
       if (name.startsWith('$') || !isObject(def)) continue
       const base = scope === 'project' && LAYERED.has(source.agent) && !describesServer(def) && rows.findLast(r => r.agent === source.agent && r.scope === 'global' && r.name === name)
@@ -339,7 +359,7 @@ export function readMcp({ home, root, isHere = dir => realOf(dir) === realOf(roo
       rows.push({
         agent: source.agent, scope, project, name,
         ...(base ? { transport: base.transport, target: base.target, connects: base.connects } : { transport: transportOf(def), target: redactTarget(address || (Array.isArray(def.command) ? programOf(def) : def.command)), connects: redactInline(address || programOf(def)) }),
-        enabled, envKeys: envKeysOf(def), file, key,
+        enabled, envKeys: envKeysOf(def), file, key, inheritedFrom,
       })
     }
   }
@@ -366,8 +386,12 @@ export function readMcp({ home, root, isHere = dir => realOf(dir) === realOf(roo
 
   const opened = PROJECT.map(source => [source, open(source, 'project')]).filter(([, found]) => found?.ok)
   const off = opened.filter(([source]) => source.file.startsWith('.claude/')).flatMap(([, { doc }]) => Array.isArray(doc.disabledMcpjsonServers) ? doc.disabledMcpjsonServers : [])
-  for (const [source, { file, doc, plain }] of opened) {
-    for (const [key, defs] of FORMATS[source.format](doc)) add(source, 'project', file, plain ? key : null, defs, { off: source.file === '.mcp.json' ? off : [] })
+  // Above the project first: of two servers with the same name, the one closest to the project comes last.
+  const above = parentMcpFiles({ home, root, json })
+  for (const { file, doc } of above) if (doc === undefined) malformed.push(file)
+  opened.unshift(...above.filter(({ doc }) => isObject(doc)).map(found => [PROJECT[0], found]))
+  for (const [source, { file, doc, plain, dir = null }] of opened) {
+    for (const [key, defs] of FORMATS[source.format](doc)) add(source, 'project', file, plain ? key : null, defs, { off: source.file === '.mcp.json' ? off : [], inheritedFrom: dir })
   }
   compare(rows, parts, isHere)
   return { rows, malformed }

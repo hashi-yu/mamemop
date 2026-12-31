@@ -360,7 +360,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const isHere = projectTest(cwd, project), servers = readMcp({ home: HOME, root: project.root, isHere, json, read }).rows, shown = servers.filter(r => !r.project || isHere(r.project))
   const mcp = shown.map(r => ({
     agent: r.agent, name: r.name, scope: r.scope === 'global' ? 'global' : 'repo', transport: r.transport, target: r.connects, enabled: r.enabled, envKeys: r.envKeys, differs: r.differs,
-    file: tilde(r.file), focus: r.key,
+    file: tilde(r.file), focus: r.key, inherited: !!r.inheritedFrom, // from the .mcp.json of a folder above the project
     canOpen: !r.project, // this project's entries in ~/.claude.json sit next to its chat history, so that part is never opened
   }))
   withIds(mcp, m => `${m.file}#${m.name}`)

@@ -359,5 +359,90 @@ test('a difference inside a secret is reported by its part alone, and no output 
     assert.doesNotMatch(out, /plain-argument/, what)
     for (const s of secrets) for (let i = 0; i + 6 <= s.length; i++) assert.ok(!out.includes(s.slice(i, i + 6)), `${what}: secret ${secrets.indexOf(s)}`)
   }
-  assert.deepEqual(Object.keys(rows[0]).sort(), ['agent', 'connects', 'differs', 'enabled', 'envKeys', 'file', 'key', 'name', 'others', 'project', 'scope', 'target', 'transport'])
+  assert.deepEqual(Object.keys(rows[0]).sort(), ['agent', 'connects', 'differs', 'enabled', 'envKeys', 'file', 'inheritedFrom', 'key', 'name', 'others', 'project', 'scope', 'target', 'transport'])
+})
+
+// ---- .mcp.json in the folders above the project ----
+const place = h => r => [r.name, path.relative(h.home, r.file), r.inheritedFrom && path.relative(h.home, r.inheritedFrom)]
+
+test('.mcp.json files above the project are read, the closest one last, and say where they come from', t => {
+  const h = setup(t, { 'work/.mcp.json': servers('far'), 'work/mono/.mcp.json': { near: { command: 'npx' } }, 'work/mono/apps/web/.mcp.json': servers('own'), 'work/other/.mcp.json': servers('sibling') })
+  const root = path.join(h.home, 'work/mono/apps/web'), { rows, malformed } = h.read(root)
+  assert.deepEqual(rows.map(place(h)), [['far', 'work/.mcp.json', 'work'], ['near', 'work/mono/.mcp.json', 'work/mono'], ['own', 'work/mono/apps/web/.mcp.json', null]])
+  assert.ok(rows.every(r => r.agent === 'claude-code' && r.scope === 'project' && r.project === null && r.enabled))
+  assert.deepEqual(malformed, [])
+  assert.deepEqual(h.read(path.join(h.home, 'work/mono')).rows.map(place(h)), [['far', 'work/.mcp.json', 'work'], ['near', 'work/mono/.mcp.json', null]])
+  fs.symlinkSync(root, path.join(h.home, 'shortcut'))
+  assert.deepEqual(h.read(path.join(h.home, 'shortcut')).rows.map(r => r.name), ['far', 'near', 'own'], 'the folders above are those of the real project')
+})
+
+test('the home folder and the ones above it are no parent folders of a project', t => {
+  const h = setup(t, { '.mcp.json': servers('top'), 'user/.mcp.json': servers('home'), 'user/work/.mcp.json': servers('work'), 'user/work/app/x': '', 'outside/.mcp.json': servers('outside'), 'outside/app/x': '' })
+  const names = (home, root) => readMcp({ home: path.join(h.home, home), root: path.join(h.home, root) }).rows.map(r => r.name)
+  assert.deepEqual(names('user', 'user/work/app'), ['work'])
+  assert.deepEqual(names('user', 'user/work'), ['work'])
+  assert.deepEqual(names('user', 'user'), ['home'], 'started in the home folder, only its own file is read')
+  assert.deepEqual(names('user', 'outside/app'), ['outside'], 'outside of the home folder, the search ends where a folder holds both')
+  fs.symlinkSync(path.join(h.home, 'user'), path.join(h.home, 'linked'))
+  const linked = readMcp({ home: path.join(h.home, 'linked'), root: path.join(h.home, 'user/work/app') }).rows
+  assert.deepEqual(linked.map(r => [r.name, r.inheritedFrom]), [['work', path.join(h.home, 'linked/work')]], 'also when the home folder is a link')
+})
+
+test('a parent .mcp.json that is a link to a file already read is not listed again', t => {
+  const h = setup(t, { 'work/mono/app/.mcp.json': servers('own'), 'work/real/.mcp.json': servers('shared'), '.cursor/mcp.json': servers('global'), 'work/mono/x': '' })
+  const root = path.join(h.home, 'work/mono/app'), link = (to, at) => { fs.rmSync(path.join(h.home, at), { force: true }); fs.symlinkSync(path.join(h.home, to), path.join(h.home, at)) }
+  const files = () => h.read(root).rows.map(r => path.relative(h.home, r.file))
+  link('work/mono/app/.mcp.json', 'work/mono/.mcp.json')
+  assert.deepEqual(files(), ['.cursor/mcp.json', 'work/mono/app/.mcp.json'])
+  link('.cursor/mcp.json', 'work/mono/.mcp.json')
+  assert.deepEqual(files(), ['.cursor/mcp.json', 'work/mono/app/.mcp.json'])
+  link('work/real/.mcp.json', 'work/mono/.mcp.json')
+  link('work/real/.mcp.json', 'work/.mcp.json')
+  assert.deepEqual(files(), ['.cursor/mcp.json', 'work/mono/.mcp.json', 'work/mono/app/.mcp.json'])
+})
+
+test('a parent .mcp.json that links to a sign-in store is never opened, and a malformed one is reported', t => {
+  const h = setup(t, { 'work/app/.git/HEAD': '', 'work/auth.json': servers('PRIVATE_ONE'), 'work/mcp-auth.json': '{ PRIVATE_TWO' })
+  const root = path.join(h.home, 'work/app'), file = path.join(h.home, 'work/.mcp.json'), run = (...args) => execFileSync(process.execPath, [CLI, ...args], { cwd: root, env: { HOME: h.home, TMPDIR: h.home, PATH: '/usr/bin:/bin', NO_COLOR: '1' }, encoding: 'utf8' })
+  const { readFileSync } = fs, opened = []
+  t.mock.method(fs, 'readFileSync', (at, ...rest) => { opened.push(String(at)); return readFileSync(at, ...rest) })
+  for (const store of ['auth.json', 'mcp-auth.json']) {
+    fs.rmSync(file, { force: true }); fs.symlinkSync(path.join(h.home, 'work', store), file)
+    assert.deepEqual(h.read(root), { rows: [], malformed: [] }, store)
+    assert.doesNotMatch(run('mcp') + run('audit', '--all') + run('here'), /PRIVATE|work\/\.mcp\.json/, store)
+  }
+  assert.deepEqual(opened.filter(at => at.startsWith(path.join(h.home, 'work'))), [])
+  fs.rmSync(file); h.put('work/.mcp.json', '{"mcpServers": oops_PRIVATE}')
+  assert.deepEqual(h.read(root), { rows: [], malformed: [file] })
+  for (const command of ['mcp', 'audit']) {
+    assert.match(run(command), /malformed JSON in ~\/work\/\.mcp\.json/, command)
+    assert.doesNotMatch(run(command), /PRIVATE/, command)
+  }
+})
+
+test('project settings turn off servers of a parent .mcp.json too', t => {
+  const h = setup(t, { 'work/.mcp.json': servers('a', 'b', 'c'), 'work/app/.claude/settings.json': { disabledMcpjsonServers: ['a'] }, 'work/app/.claude/settings.local.json': { disabledMcpjsonServers: ['b'] }, 'work/.claude/settings.json': { disabledMcpjsonServers: ['c'] } })
+  assert.deepEqual(h.read(path.join(h.home, 'work/app')).rows.map(r => [r.name, r.enabled]), [['a', false], ['b', false], ['c', true]])
+})
+
+test('a server of a parent .mcp.json is compared with the project and the global one', t => {
+  const def = (...args) => ({ mcpServers: { s: { command: 'npx', args } } })
+  const h = setup(t, { '.claude.json': def('x'), 'work/.mcp.json': def('x'), 'work/app/.mcp.json': def('y') })
+  const { rows } = h.read(path.join(h.home, 'work/app')), at = i => path.relative(h.home, rows[i].file)
+  assert.deepEqual(rows.map((r, i) => [at(i), r.differs, r.others.map(o => [at(o.at), o.differs])]), [
+    ['.claude.json', ['arguments'], [['work/.mcp.json', []], ['work/app/.mcp.json', ['arguments']]]],
+    ['work/.mcp.json', ['arguments'], [['.claude.json', []], ['work/app/.mcp.json', ['arguments']]]],
+    ['work/app/.mcp.json', ['arguments'], [['.claude.json', ['arguments']], ['work/.mcp.json', ['arguments']]]],
+  ])
+})
+
+test('the CLI and the TUI show a server of a parent .mcp.json as one of this project, and its folder', t => {
+  const h = setup(t, { 'work/.mcp.json': { mcpServers: { up: { command: 'npx', env: { UP_API_KEY: 'PRIVATE' } } } }, 'work/app/.git/HEAD': '' })
+  const root = path.join(h.home, 'work/app'), run = (...args) => execFileSync(process.execPath, [CLI, ...args], { cwd: root, env: { HOME: h.home, TMPDIR: h.home, PATH: '/usr/bin:/bin', NO_COLOR: '1' }, encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(run('mcp', '--json')).map(r => [r.name, r.scope, r.file, r.inheritedFrom]), [['up', 'project', '~/work/.mcp.json', '~/work']])
+  assert.match(run('mcp'), /project, from ~\/work +up /)
+  assert.match(run('here'), /~\/work\/\.mcp\.json +mcp /)
+  assert.match(run('audit', '--all'), /plaintext env key UP_API_KEY in ~\/work\/\.mcp\.json \(up\.env\)/)
+  assert.deepEqual(h.tui(root).map(m => [m.name, m.scope, m.file, m.inherited, m.canOpen]), [['up', 'repo', '~/work/.mcp.json', true, true]])
+  for (const out of [run('mcp'), run('mcp', '--json'), run('here'), run('audit', '--all'), JSON.stringify(h.tui(root))]) assert.doesNotMatch(out, /PRIVATE/)
 })
