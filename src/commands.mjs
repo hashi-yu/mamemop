@@ -414,7 +414,7 @@ const here = {
     heading('PROJECT CONFIGS', 'agent folders in this project')
     if (!configs.length) none()
     else grid([
-      { head: 'NAME', get: r => r.name },
+      { head: 'NAME', get: r => r.inheritedFrom ? r.path : r.name },
       { head: 'AGENT', get: r => r.agent },
       { head: 'FILES', get: r => r.fileCount, right: true },
       { head: 'SIZE', get: r => human(r.bytes), right: true },
@@ -594,7 +594,7 @@ const mcp = {
     if (!rows.length) none()
     else grid([
       { head: 'AGENT', get: r => r.agent },
-      { head: 'SCOPE', get: r => r.scope },
+      { head: 'SCOPE', get: r => r.inheritedFrom ? `${r.scope}, from ${r.inheritedFrom}` : r.scope },
       { head: 'NAME', get: r => r.name },
       { head: 'TRANSPORT', get: r => r.transport },
       { head: 'TARGET', get: r => r.target ? clip(r.target, 48) : dim('-') },

@@ -426,6 +426,8 @@ export const MCP = {
   different: parts => `different ${parts}`,
   same: 'same setup',
   parts: { program: 'program', arguments: 'arguments', address: 'address', environment: 'settings', status: 'status' },
+  inherited: file => `This server comes from a parent folder: ${file}`,
+  whereAbove: file => `${file}, parent folder`,
   where: (file, own, inRepo) => `${file}, ${own ? `this ${inRepo ? 'project' : 'folder'}` : 'all projects'}`,
   neverOpened: 'This part of the file sits beside your chat history, so it is not opened here.',
 }

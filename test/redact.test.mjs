@@ -406,6 +406,120 @@ test('MCP query and fragment secrets include the tail after a token-shaped prefi
   }
 })
 
+test('only the last @ in the authority separates URL credentials from the host', () => {
+  const host = 'https://example.org'
+  for (const suffix of ['?a=1@example.org', '#abc@example.org', '/path@example.org']) {
+    assert.equal(redactInline(host + suffix), host + suffix)
+    assert.equal(redactInline('https://user@corp:FIXTURE_PASS@example.org' + suffix), `https://${REDACTED}@example.org${suffix}`)
+  }
+  for (const mark of ['?', '#']) {
+    const url = host + mark + 'token=abc@FIXTURE_TAIL'
+    assert.equal(redactInline(url), host + mark + 'token=' + REDACTED)
+    assert.equal(preview('url.md', url).text, redactInline(url))
+  }
+})
+
+function checkUrlPreviews(url, expected) {
+  assert.equal(redactInline(url), expected)
+  for (const [file, format] of [['url.json', s => JSON.stringify({ url: s }, null, 2)], ['url.toml', s => `url = "${s}"`], ['url.md', s => `See ${s} here`]]) {
+    const result = preview(file, format(url))
+    assert.equal(result.text, format(expected))
+    assert.equal(result.redactedCount > 0, url !== expected)
+  }
+}
+
+test('URL passwords can contain raw query, fragment and backtick characters', () => {
+  for (const password of ['FIXA#FIXB', 'FIXA?FIXB', 'FIXA#FIXB@FIXC', 'FIXA?FIXB@FIXC', '12#FIXB', '12?FIXB']) {
+    checkUrlPreviews(`postgres://admin:${password}@db.example.org/app`, `postgres://${REDACTED}@db.example.org/app`)
+  }
+  checkUrlPreviews('https://user:FIXA`FIXB@example.org/mcp', `https://${REDACTED}@example.org/mcp`)
+  for (const host of ['example.org:8080', 'localhost:3000', 'example.org:${PORT}', '[::1]:8443']) {
+    const url = `https://${host}?a=1@tail`
+    checkUrlPreviews(url, url)
+  }
+})
+
+test('token-only logins can contain raw query and fragment characters', () => {
+  for (const mark of ['?', '#']) {
+    checkUrlPreviews(`https://FIXA${mark}FIXB@example.org/mcp`, `https://${REDACTED}@example.org/mcp`)
+  }
+  for (const base of ['https://example.org', 'https://localhost', 'https://${HOST}', 'http://mcp-server/mcp']) {
+    const url = base + '?a=1@tail'
+    checkUrlPreviews(url, url)
+  }
+})
+
+test('encoded logins in parameter names are hidden with their values', () => {
+  const login = encodeURIComponent('https://user:FIXA@foo.org')
+  for (const name of [login, encodeURIComponent(login), 'bad%ZZname', 'bad%FF']) {
+    checkUrlPreviews(`https://example.org/go?${name}=1&page=2`, `https://example.org/go?${REDACTED}&page=2`)
+  }
+})
+
+test('Git pretty formats are plain text even when they resemble percent codes', () => {
+  for (const format of ['%h;%ad;%ae;%s', '%h#%ad', '%h;%an;%cd']) {
+    const command = `git log --pretty=format:"${format}"`
+    const result = preview('commands.md', command)
+    assert.equal(result.text, command)
+    assert.equal(result.redactedCount, 0)
+  }
+  for (const tail of ['?%3Ftoken%3DFIXA', '#https%3A%2F%2Fuser%3AFIXA%40foo.org']) {
+    checkUrlPreviews('https://example.org/' + tail, 'https://example.org/' + tail[0] + REDACTED)
+  }
+})
+
+test('encoded addresses in path segments hide logins and secret parameters', () => {
+  const base = 'https://example.org/go/'
+  for (const inner of ['https://user:FIXA@foo.org?token=FIXB', 'https://foo.org?token=FIXB']) {
+    checkUrlPreviews(base + encodeURIComponent(inner), base + REDACTED)
+  }
+  checkUrlPreviews(base + 'hello%20world', base + 'hello%20world')
+})
+
+test('encoded addresses in query and fragment values hide logins and secret parameters', () => {
+  const nested = 'https://foo.org/mcp'
+  for (const inner of [nested + '?token=FIXTURE_KEY', nested + '#api%5Fkey=FIXTURE_KEY',
+    nested + '?mode=fast;token[]=FIXTURE_KEY', 'https://user:FIXTURE_PASS@foo.org']) {
+    const encoded = encodeURIComponent(inner)
+    for (const value of [encoded, encodeURIComponent(encoded)]) {
+      for (const mark of ['?', '#']) {
+        const head = 'https://example.org/auth' + mark + 'redirect_uri='
+        const url = head + value + '&page=2', expected = head + REDACTED + '&page=2'
+        assert.equal(redactInline(url), expected)
+        assert.equal(JSON.parse(preview('url.json', JSON.stringify({ url })).text).url, expected)
+        assert.equal(preview('url.toml', `url = "${url}"`).text, `url = "${expected}"`)
+      }
+    }
+  }
+  for (const value of [encodeURIComponent(nested + '?mode=fast'), 'hello%20world', '100%25']) {
+    const url = 'https://example.org/auth?redirect_uri=' + value
+    assert.equal(redactInline(url), url)
+  }
+})
+
+test('a secret URL parameter is found when its name is written in percent codes', () => {
+  for (const name of ['api%5Fkey', 'api%5fkey', 'api%255Fkey', 'token%5B%5D', '%6B%65%79', 'access%2Dtoken', 'x=1&%73ig', 'x=1;api%5Fkey', 'x=1#access%5Ftoken']) {
+    const url = `https://example.org/mcp?${name}=FIXTURE_KEY`, expected = `https://example.org/mcp?${name}=${REDACTED}`
+    assert.equal(redactInline(url), expected)
+    assert.equal(JSON.parse(preview('app/.mcp.json', JSON.stringify({ mcpServers: { demo: { url } } })).text).mcpServers.demo.url, expected)
+    for (const [file, text] of [['a.toml', `url = "${url}"`], ['a.md', `See ${url} here`], ['a.sh', `curl ${url}`]]) assert.doesNotMatch(preview(file, text).text, /FIXTURE/, `${file} ${name}`)
+  }
+  for (const name of ['bad%ZZname', 'bad%FF']) assert.doesNotMatch(redactInline(`https://example.org/mcp?${name}=FIXTURE_KEY`), /FIXTURE/, 'a name that cannot be decoded')
+  assert.equal(redactInline('https://example.org/mcp?page%5Fsize=20&q=a%20b'), 'https://example.org/mcp?page%5Fsize=20&q=a%20b')
+})
+
+test('a secret URL parameter is found inside the address in another value, and with brackets after its name', () => {
+  const names = ['redirect%5Furi=https://foo.org/mcp?token', 'redirect_uri=https://foo.org/mcp?token', 'a=b?c=d?api%5Fkey', 'api%5Fkey[]', 'api%5Fkey%5B%5D', 'api%5fkey%5b0%5d', 'api_key[]', 'token[0]', 'token[a][b]', 'sig[]', 'code%5B%5D', 'filter[code]']
+  for (const name of names) {
+    const url = `https://example.org/mcp?${name}=FIXTURE_KEY`, expected = `https://example.org/mcp?${name}=${REDACTED}`
+    assert.equal(redactInline(url), expected)
+    assert.equal(redactInline(url + '?FIXTURE_TAIL&page=2'), expected + '&page=2', 'a question mark does not end a secret')
+    assert.equal(JSON.parse(preview('app/.mcp.json', JSON.stringify({ mcpServers: { demo: { url } } })).text).mcpServers.demo.url, expected)
+    for (const [file, text] of [['a.toml', `url = "${url}"`], ['a.md', `See ${url} here`], ['a.sh', `curl ${url}`]]) assert.doesNotMatch(preview(file, text).text, /FIXTURE/, `${file} ${name}`)
+  }
+  for (const plain of ['redirect%5Furi=https://foo.org/mcp?page=2', 'ids[]=20', 'ids%5B0%5D=20']) assert.equal(redactInline(`https://example.org/mcp?${plain}`), `https://example.org/mcp?${plain}`)
+})
+
 test('MCP targets hide path credentials in listings, previews and both sides of a diff', () => {
   const { root, run, file } = isolatedCli()
   run('diff')

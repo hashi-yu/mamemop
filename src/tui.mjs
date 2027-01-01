@@ -368,15 +368,16 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   // ── MCP servers, hooks, plugins and files: rows for one tool, or for every tool ──
   function mcpRow(m, tab, facts) {
     const F = T.FACT, places = [m, ...m.others.map(o => ({ ...state.mcp.find(x => x.id === o.id), different: o.differs }))]
-    const seen = new Map(), keys = state.secretKeys.filter(k => k.server === m.name && k.file === m.file).map(k => clean(k.key)), told = { keys, project: m.scope === 'repo' }, W = T.FINDINGS.secret, status = m.enabled ? 'on' : 'off'
+    const seen = new Map(), keys = state.secretKeys.filter(k => k.server === m.name && k.file === m.file).map(k => clean(k.key)), told = { keys, project: m.scope === 'repo' && !m.inherited }, W = T.FINDINGS.secret, status = m.enabled ? 'on' : 'off'
     for (const p of places) if (tools().includes(p.agent) || p.agent === 'cursor') seen.set(p.agent, { tool: p.agent, off: !p.enabled && seen.get(p.agent)?.off !== false })
     return row('mcp:' + m.id, m.name, facts, { state: status, dim: !m.enabled, ...(keys.length ? { mark: 'secret', note: T.TAG.plainKeys(keys.length), todo: () => W.todo(told) } : {}), tool: agentName(m.agent), keep: true, find: `${m.target} ${m.file}`,
       read: m.canOpen && readable(m.file) ? `file:${m.file}${m.focus ? '#' + m.focus : ''}` : undefined,
       view: () => [...ownBadges(tab, [...seen.values()]), ...(keys.length ? [{ alert: 'secret', say: W.say(told), why: W.why(told) }] : []),
         { facts: [...statusFact(status), ...(m.target ? [[F.connects, m.target]] : []), ...(m.envKeys.length ? [[F.envNames, m.envKeys.join(', ')]] : []), ...scopeFact(m.scope === 'repo'), [F.where, m.file]] },
+        ...(m.inherited ? [{ text: T.MCP.inherited(m.file), quiet: true }] : []),
         ...(m.canOpen ? [] : [{ text: T.MCP.neverOpened, quiet: true }]),
         ...(m.others.some(o => o.differs.length) ? names(T.MCP.heading, places.map(p => ({ name: agentName(p.agent), val: p.target,
-          sub: join(T.MCP.where(base(p.file), p.scope === 'repo', state.project.inRepo), !p.different ? '' : p.different.length ? T.MCP.different(p.different.map(x => T.MCP.parts[x]).join(', ')) : T.MCP.same) }))) : []),
+          sub: join(p.inherited ? T.MCP.whereAbove(p.file) : T.MCP.where(base(p.file), p.scope === 'repo', state.project.inRepo), !p.different ? '' : p.different.length ? T.MCP.different(p.different.map(x => T.MCP.parts[x]).join(', ')) : T.MCP.same) }))) : []),
       ] })
   }
   /** Servers as rows. Beside each: on or off, whether it is set up differently elsewhere, its project, and its file when only that tells it from the next one. */
@@ -550,7 +551,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const add = (key, id, data, tool, more) => out.push(row('find:' + id, W[key].name(data), W[key].sub(data, tool), { title: clean(W[key].title(data)), mark: key === 'secret' ? 'secret' : 'attention', tools: [], ...more }))
     const alert = (key, data = {}) => ({ alert: key === 'secret' ? 'secret' : 'attention', say: W[key].say(data), why: W[key].why(data) })
     for (const k of s.secretKeys) {
-      const { key, file, agent, location } = k, own = k.scope === 'repo', name = keyName(k), data = { key: name, keys: [name], file: base(file), project: own }
+      const { key, file, agent, location } = k, own = k.scope === 'repo', name = keyName(k), data = { key: name, keys: [name], file: base(file), project: own && !k.inherited }
       const part = !location ? 'env' : state.mcp.find(m => m.file === file && m.name === k.server)?.focus // null: the whole file is shown
       add('secret', `secret:${key}:${file}${location ? '#' + location : ''}`, data, agentName(agent), { tools: [agent], read: `file:${file}${part ? `#${part}:${key}` : ''}`, find: file, todo: () => W.secret.todo(data), view: () => [...badges([{ tool: agent }]), alert('secret', data), { facts: [...scopeFact(own), [T.FACT.where, file], ...(location ? [[T.FACT.listedIn, clean(location)]] : [])] }] })
     }

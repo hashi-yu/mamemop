@@ -2454,7 +2454,8 @@ def mcp_differs(cols, rows):
     f('.config/opencode/opencode.json', {'mcp': {
         'docs': {'type': 'local', 'command': ['npx', '-y', 'plain-argument', '--token', c('opencode argument')]}, 'same': {'type': 'local', 'command': ['npx', '-y', 'x']},
         'web': {'type': 'remote', 'url': f'https://example.org/mcp?token={c("opencode query")}'}, 'all': {'type': 'remote', 'url': f'https://{c("opencode host login")}@example.org/', 'enabled': False}}})
-    f('projects/app/.cursor/mcp.json', {'mcpServers': {'docs': {'command': 'npx', 'args': ['-y', 'plain-argument'], 'disabled': True}}})
+    f('projects/app/.cursor/mcp.json', {'mcpServers': {'docs': {'command': 'npx', 'args': ['-y', 'plain-argument'], 'disabled': True}, 'above': {'command': 'npx', 'args': ['x']}}})
+    f('projects/.mcp.json', {'mcpServers': {'above': {'command': 'npx', 'args': ['y'], 'env': {'ABOVE_API_KEY': c('parent env')}}}})
     doc = json.loads(read(os.path.join(home, '.claude.json')))
     doc['projects'][os.path.join(home, 'unrelated')] = {'mcpServers': {'elsewhere': {'command': 'other', 'args': [c('unrelated')]}}}
     f('.claude.json', doc)
@@ -2473,6 +2474,9 @@ def mcp_differs(cols, rows):
                 lines = [l.rstrip() for l in a.right().split('\n')]; lines = lines[next(i for i, l in enumerate(lines) if l.strip() == 'Set up in') + 1:]; first = re.match(r'( +)(\w+(?: \w+)*  +)\S', lines[0]); note = next(l for l in lines if ', all projects' in l or ', this project' in l)
                 ok(f'{id_}: a note starts below its value', first and len(note) - len(note.lstrip()) == first.end() - 1, lines[:4])
         a.goto_first().goto(cursor + 'web'); ok('only the hidden part of the address differs, and it stays hidden', a.says('Connects to https://example.org/mcp?token=<REDACTED>'), a.pane())
+        parent = 'mcp:~/projects/.mcp.json#above'; a.goto_first().goto(parent); snapshot(a, 'differs-parent')
+        ok('a server from a parent folder is one of this project, and says where it comes from', got[parent][1].startswith('on · differs · app') and all(a.says(x) for x in ('Scope This project (app)', 'This server comes from a parent folder: ~/projects/.mcp.json', 'ABOVE_API_KEY in plain text')) and not a.says('people you share the project with'), (got[parent], a.pane()))
+        a.goto_first().goto(own + 'above'); ok('and the other place names that folder', a.says('~/projects/.mcp.json, parent folder · different arguments, settings'), a.pane())
         a.home().type('/differs').key(ENTER); found = a.all_rows(); ok('search finds them by the word', len(found) >= 7 and cursor + 'docs' in found and cursor + 'same' not in found, found); a.key(ESC)
         a.home().key(b'p').open('cat:mcp').goto(own + 'docs'); ok('this project still tells what differs from the global setup', a.rows()[own + 'docs'][1] == 'off · differs' and a.says('mcp.json, all projects'), a.text())
         ok('q exits 0', a.finish() == 0); ok('0 banned words', not banned(a), banned(a)); out.update(a.verdicts(tag))

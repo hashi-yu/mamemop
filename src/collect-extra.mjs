@@ -9,7 +9,7 @@ import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, repoRoots, findProject, projectTest, parseFrontmatter, collectSkillDirs, projectSkillDirs, projectPluginDirs, projectRootOf, projectCodexDirs, readText, settingsOnlyPlugins } from './collect.mjs'
 import { isBlockedCredentialFile } from './redact.mjs'
-import { readMcp, codexProjects, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
+import { readMcp, parentMcpFiles, codexProjects, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 import { antigravityHookFiles } from './antigravity.mjs'
 
@@ -260,6 +260,10 @@ export function collectHere({ cwd = process.cwd() } = {}) {
     })
   }
 
+  for (const { file, dir } of parentMcpFiles({ home: HOME, root })) {
+    configs.push({ name: '.mcp.json', agent: 'mcp', path: tilde(file), isDir: false, fileCount: 1, bytes: sizeOf(file), entries: [], inheritedFrom: tilde(dir) })
+  }
+
   const localSkills = []
   const localSkillDirs = [
     { rel: '.claude/skills', path: path.join(root, '.claude/skills') },
@@ -305,7 +309,7 @@ export function collectHere({ cwd = process.cwd() } = {}) {
       name: row.name,
       path: row.path,
       bytes: row.bytes,
-      detail: `${row.agent} | ${row.isDir ? `${row.fileCount} files` : 'file'}`,
+      detail: `${row.agent} | ${row.isDir ? `${row.fileCount} files` : 'file'}${row.inheritedFrom ? ' | from a parent folder' : ''}`,
     })),
     ...localSkills.map(row => ({
       kind: 'skill',
@@ -810,7 +814,7 @@ export function collectPlugins({ cwd = process.cwd() } = {}) {
 export function collectMcp({ cwd = process.cwd() } = {}) {
   const { abs, repoRoot } = projectRoot(cwd)
   const { rows: found, malformed } = readMcp({ home: HOME, root: repoRoot || abs, isHere: projectTest(abs, findProject(abs)) })
-  const rows = found.map(({ agent, scope, name, transport, target, enabled, envKeys, file, differs }) => ({ agent, scope, name, transport, target, enabled, envKeys, file: tilde(file), differs }))
+  const rows = found.map(({ agent, scope, name, transport, target, enabled, envKeys, file, differs, inheritedFrom }) => ({ agent, scope, name, transport, target, enabled, envKeys, file: tilde(file), differs, inheritedFrom: inheritedFrom && tilde(inheritedFrom) }))
   const byAgent = {}
   for (const row of rows) byAgent[row.agent] = (byAgent[row.agent] || 0) + 1
   return { rows, malformed: malformed.map(tilde), totals: { total: rows.length, byAgent } }
@@ -963,15 +967,16 @@ const RISK_PATTERNS = [
 ]
 
 /**
- * Every plaintext key that `audit`, `status` and the TUI report: [{ key, file, agent, scope: 'global'|'repo', server, location }].
+ * Every plaintext key that `audit`, `status` and the TUI report: [{ key, file, agent, scope: 'global'|'repo', server, location, inherited }].
  * Names only, never a value. server and location say which MCP server of the file holds the key; null outside of MCP settings.
+ * inherited: the file is in a folder above the project.
  */
 export function plaintextKeys(root) {
   const found = []
   const textOf = file => isFile(file) ? readText(file) : ''
   const jsonOf = file => { try { return JSON.parse(textOf(file)) } catch { return null } }
-  const add = (names, file, agent, scope, server = null, location = null) => {
-    for (const key of names) if (SECRET_KEY.test(key)) found.push({ key, file, agent, scope, server, location })
+  const add = (names, file, agent, scope, server = null, location = null, inherited = false) => {
+    for (const key of names) if (SECRET_KEY.test(key)) found.push({ key, file, agent, scope, server, location, inherited })
   }
   const namesIn = table => isObject(table) ? Object.keys(table).sort() : []
 
@@ -982,9 +987,11 @@ export function plaintextKeys(root) {
     const parsed = mcpSection(section.name)
     if (parsed?.sub === 'env') add(tomlKeyNames(section.lines), codexFile, 'codex', 'global', parsed.name, `mcp_servers.${parsed.name}.env`)
   }
-  const mcpFile = path.join(root, '.mcp.json'), mcp = jsonOf(mcpFile)
-  for (const [server, def] of Object.entries((isObject(mcp?.mcpServers) ? mcp.mcpServers : mcp) || {})) {
-    for (const field of ['env', 'environment']) add(namesIn(def?.[field]), mcpFile, 'claude-code', 'repo', server, `${server}.${field}`)
+  const mcpFile = path.join(root, '.mcp.json'), above = parentMcpFiles({ home: HOME, root }).map(({ file, doc }) => ({ file, doc, inherited: true }))
+  for (const { file, doc, inherited } of [{ file: mcpFile, doc: jsonOf(mcpFile) }, ...above]) {
+    for (const [server, def] of Object.entries((isObject(doc?.mcpServers) ? doc.mcpServers : doc) || {})) {
+      for (const field of ['env', 'environment']) add(namesIn(def?.[field]), file, 'claude-code', 'repo', server, `${server}.${field}`, inherited)
+    }
   }
   // Started in the home folder, a project file can be the same file as a global one: then it is global.
   const globalReal = new Set(claudeFiles.map(realOf))

@@ -104,10 +104,55 @@ function isPassName(name) {
 }
 const SECRET_PART = /pass(?:wd|word|phrase|code)|secret|token|credential|cookie|(?:api|access|private|signing|encryption)[-_]?key/i
 const SECRET_WORDS = new Set(['key', 'auth', 'authorization', 'pwd', 'bearer', 'jwt'])
-function isSecretName(name) {
+export function isSecretName(name) {
   if (isPassName(name) || SECRET_PART.test(name)) return true
   if (/^[A-Z0-9_]+$/.test(name) && /KEY|AUTH|PWD/.test(name)) return true
   return name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z]+/).some(w => SECRET_WORDS.has(w.toLowerCase()))
+}
+/** The same for the name of a URL parameter, which can be written in percent codes: api%5Fkey is api_key. It can also have brackets: token[], auth[code]. One that cannot be decoded counts as a secret. */
+function isSecretParam(raw) {
+  let name
+  try { name = decodeURIComponent(raw) } catch { return true }
+  return [name, ...name.split(/[[\]]+/)].some(part => isSecretName(part) || /^(?:sig|signature|code|password)$/i.test(part))
+}
+
+// A raw ? or # can split a login. Without a path, a single-label host
+// can be a token, and a numeric port can be the start of a password.
+export function looksLikeLogin(authority, followedByPath = false) {
+  const match = /^(\[[^\]]+\]|[^:[]*):([\s\S]*)$/.exec(authority)
+  if (!match) return !followedByPath && !!authority && !/[.:\[]|^localhost$|^\$\{[a-z_]\w*\}$/i.test(authority)
+  const [, host, port] = match
+  if (/^\$\{[A-Za-z_]\w*\}$/.test(port)) return false
+  return !/^\d+$/.test(port) || Number(port) > 65535 || !followedByPath && !/\.|^localhost$|^\[/i.test(host)
+}
+
+// Normally the last @ in the authority ends the login. Only extend the
+// match through a query or fragment when the preceding text looks like a login.
+const URL_HEAD = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/?#\s"'<>]+)([?#][^/\s"'<>]*@)?/gi
+function loginEnd(authority, tail) {
+  const at = authority.lastIndexOf('@') + 1
+  return tail && looksLikeLogin(authority.slice(at)) ? authority.length + tail.length : at
+}
+
+// A semicolon or a nested question mark may introduce a secret, but never ends its value.
+function secretValueStart(param) {
+  for (const m of param.matchAll(/[?&#;]([\w.%[\]-]{1,180})=/g)) {
+    const at = m.index + m[0].length
+    if (at < param.length && isSecretParam(m[1])) return at
+  }
+  return 0
+}
+
+// Inspect at most two layers. Keep the original spelling for display, and hide
+// the whole outer value if the decoded address contains a secret or is ambiguous.
+function hasEncodedSecret(text) {
+  for (let depth = 0; /%[\da-f]{2}/i.test(text); depth++) {
+    if (depth === 2) return true
+    try { text = decodeURIComponent(text) } catch { return true }
+    if (secretValueStart(text)) return true
+    for (const [, , authority, tail] of text.matchAll(URL_HEAD)) if (loginEnd(authority, tail)) return true
+  }
+  return false
 }
 // Tables whose every value is hidden, whatever the entries are called.
 const CONTAINER = '(?:env|environment|headers|auth|oauth|oauthAccount|credentials|tokens|secrets|apiKeys)'
@@ -151,7 +196,7 @@ function redactUrl(origin, rest, hide) {
   return origin + rest.replace(/([/?&#=])([^/?&#=]+)/g, (m, separator, raw) => {
     let value
     try { value = decodeURIComponent(raw) } catch { return separator + hide(REDACTED) }
-    return opaque.test(value) || SHAPES.some(shape => value.search(shape) >= 0) ? separator + hide(REDACTED) : m
+    return hasEncodedSecret(raw) || opaque.test(value) || SHAPES.some(shape => value.search(shape) >= 0) ? separator + hide(REDACTED) : m
   })
 }
 
@@ -384,14 +429,22 @@ function scrub(text, { names = true } = {}) {
     .replace(/((?:^|\s)(?:-u|--user)(?:\s+|=)["']?)([^\s"':]+:[^\s"']+)/g, (m, head) => hide(head, REDACTED))
   // Mask whole values before URL segments so a partial marker cannot hide a secret suffix.
   out = out
-    .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s@"'<>]+)@/gi, (m, scheme) => hide(scheme, REDACTED, '@'))
+    .replace(URL_HEAD, (m, scheme, authority, tail) => {
+      const end = loginEnd(authority, tail)
+      return end ? hide(scheme, REDACTED, '@', m.slice(scheme.length + end)) : m
+    })
     // An apostrophe inside a query value is data. Keep closing quotes at word boundaries.
-    .replace(/[?&#;][\w.-]{1,60}=(?:[^&#\s"'<>]|'(?![,;)|}\]]*(?:[&#\s"<>]|$)))+/g, param => {
-      // A semicolon may introduce a secret, but never ends a secret value.
-      for (const m of param.matchAll(/(?:^[?&#;]|;)([\w.-]{1,60})=/g)) {
-        if (isSecretName(m[1]) || /^(?:sig|signature|code|password)$/i.test(m[1])) return hide(param.slice(0, m.index + m[0].length), REDACTED)
+    .replace(/([?&#;](?:[\w.%[\]-]{1,180}=)?)(?:[^&#\s"'<>]|<REDACTED>@|'(?![,;)|}\]]*(?:[&#\s"<>]|$)))+/g, (param, head) => {
+      // A name can itself be an encoded URL. Never copy an undecodable name.
+      if (head.includes('%')) {
+        try { decodeURIComponent(head) } catch { return hide(head[0], REDACTED) }
+        if (hasEncodedSecret(head) || /%(?:25)*3d/i.test(head)) return hide(head[0], REDACTED)
       }
-      return param
+      const at = secretValueStart(param)
+      const visible = at ? param.slice(0, at) : param
+      // Nameless text can be a Git format such as %h;%ad. Look for URL delimiters first.
+      if ((head.length > 1 || /%(?:25)*(?:23|26|2f|3[abdf]|40)/i.test(visible)) && hasEncodedSecret(visible)) return hide(head, REDACTED)
+      return at ? hide(visible, REDACTED) : param
     })
     .replace(/\b((?:https?|wss?):\/\/(?:<REDACTED>@)?[^/?#\s"'<>]*)((?:[^\s"'<>]|<REDACTED>|'(?=\S))*)/gi, (m, origin, rest) => redactUrl(origin, rest, hide))
   for (const shape of SHAPES) out = out.replace(shape, () => hide(REDACTED))
@@ -427,7 +480,7 @@ export const redactArgs = (args, command = '') => scrubArgs(args.map(String), co
  * The words of a command line as a shell reads them: { from, to, bare }, bare without its quotes and backslashes.
  * null when nobody can say where a word ends: a quote is not closed, or a backslash before a single quote can be meant as an escape, which it is not.
  */
-function shellWords(text) {
+export function shellWords(text) {
   const words = []
   let word = null
   for (let i = 0; i < text.length; i++) {

@@ -3,7 +3,7 @@
 // and of environment settings only the names are kept. Arguments are compared in memory, and only the word "arguments" comes out.
 import fs from 'node:fs'
 import path from 'node:path'
-import { isBlockedCredentialFile, redactInline, REDACTED } from './redact.mjs'
+import { isBlockedCredentialFile, isSecretName, looksLikeLogin, redactInline, REDACTED, shellWords } from './redact.mjs'
 import { isToml, tomlSections } from './changes.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 
@@ -147,8 +147,6 @@ export function stripJsonc(text) {
 
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
-// Sign-in stores that sit next to these settings. A settings file could be a link to one.
-const isPrivateStore = file => isBlockedCredentialFile(file) || /(?:^|\/)(?:mcp-auth|mcp_oauth_tokens)\.json$/i.test(file)
 
 /** Reads each file once: { text, real }, or null when there is none to read. */
 export function fileReader() {
@@ -157,8 +155,10 @@ export function fileReader() {
     if (!seen.has(file)) {
       let found = null
       try {
+        // A settings file could be a link to a sign-in store. Asked about the file itself, this checks every link on the way, not only where they end.
+        if (isBlockedCredentialFile(file)) throw new Error('blocked')
         const real = fs.realpathSync(file)
-        if (!isPrivateStore(real) && fs.statSync(real).isFile()) found = { text: fs.readFileSync(real, 'utf8'), real }
+        if (!isBlockedCredentialFile(real) && fs.statSync(real).isFile()) found = { text: fs.readFileSync(real, 'utf8'), real }
       } catch {}
       seen.set(file, found)
     }
@@ -197,29 +197,59 @@ function transportOf(def) {
   }
   return addressOf(def) ? 'http' : commandOf(def).length ? 'stdio' : 'unknown'
 }
-const SECRET_ARG = /(?:^|[-_])(key|token|secret|password|passwd|auth|bearer|credential)(?:$|[-_])/i
-function redactTarget(raw) {
+function redactTarget(address, command) {
+  let raw = address || command
   if (typeof raw !== 'string' || !raw) return null
+  raw = raw.trim()
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
     try {
       const u = new URL(raw)
+      // URL normalizes an absent HTTP path to a slash.
+      const followedByPath = /^[^?#]*:\/\/[^/?#]*\//.test(raw)
+      if ((u.search.includes('@') || u.hash.includes('@')) && looksLikeLogin(u.host, followedByPath)) return REDACTED
       const base = redactInline(`${u.protocol}//${u.host}${u.pathname}`)
       return u.search ? `${base}?<redacted>` : base
     } catch {
       return REDACTED
     }
   }
+  if (address) return shownAddress(raw) // A scheme-less address is still an address, not a command.
   // A header can have any name, and its value any shape: hide everything from the first one on.
-  const parts = raw.replace(/(\s["']?(?:--headers?(?![\w-])|-H))[\s\S]*$/, `$1 ${REDACTED}`).split(/\s+/)
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i], eq = p.indexOf('=')
-    if (eq > 0 && SECRET_ARG.test(p.slice(0, eq))) parts[i] = p.slice(0, eq + 1) + '<redacted>'
-    else if (p.startsWith('-') && SECRET_ARG.test(p.replace(/^-+/, '')) && i + 1 < parts.length && !parts[i + 1].startsWith('-')) {
-      parts[i + 1] = '<redacted>'
-      i++
+  return redactInline(redactCommand(raw.replace(/(\s["']?(?:--headers?(?![\w-])|-H))[\s\S]*$/, `$1 ${REDACTED}`)).replace(/\s+/g, ' '))
+}
+/** An address as the screen shows it: the names in its query and fragment stay, every value there is hidden. A placeholder such as ${PORT} stays too. */
+function shownAddress(raw) {
+  raw = raw.trim()
+  const address = redactInline(raw)
+  // Inspect the first segment even for an incomplete scheme. Later @ signs
+  // are normal in scoped paths unless a password appears to have been split.
+  const rest = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)
+    ? address.replace(/^[a-z][a-z0-9+.-]*:\/\/+(?:<REDACTED>@)?/i, '')
+    : raw.replace(/^(?:[a-z][a-z0-9+.-]*:)?\/+/i, '')
+  const [authority] = rest.split(/[/?#]/, 1)
+  if (authority.includes('@') || rest.includes('@') && looksLikeLogin(authority, rest[authority.length] === '/')) return REDACTED
+  const [, base, query] = /^([^?#]*)([\s\S]*)$/.exec(address)
+  return base + query.replace(/([?&#])([\w.%[\]-]{1,180}=(?=[^=&#]))?([^&#]+)/g, (m, mark, name = '', value) =>
+    mark + name + (/^\$\{[A-Za-z_]\w*\}$/.test(value) ? value : REDACTED))
+}
+/** A command line without the values of secret names and flags. In quotes, a value is hidden with all of its words. */
+function redactCommand(text) {
+  const words = shellWords(text), out = []
+  // Nobody can say where a word ends when a quote is not closed: then nothing after a secret name is shown.
+  const list = words || text.trim().split(/\s+/).map(word => ({ word, bare: word.replace(/["'`\\]/g, '') }))
+  for (let i = 0; i < list.length; i++) {
+    const { bare, word = text.slice(list[i].from, list[i].to) } = list[i], eq = bare.indexOf('='), name = eq < 0 ? bare : bare.slice(0, eq)
+    const secret = !/\s/.test(name) && isSecretName(name)
+    if (secret && eq > 0) out.push(name + '=<redacted>')
+    else if (secret && bare.startsWith('-') && i + 1 < list.length && !(words && text[list[i + 1].from] === '-')) { out.push(word, '<redacted>'); i++ }
+    else {
+      const inner = words && /\s/.test(bare) ? redactCommand(bare) : bare // a command line of its own, as in sh -c "..."
+      out.push(inner === bare ? word : `"${inner}"`)
+      continue
     }
+    if (!words) break
   }
-  return redactInline(parts.join(' '))
+  return out.join(' ')
 }
 // The program alone. Its arguments can hold anything, so they are cut off, unless the spaces belong to the path itself.
 function programOf(def) {
@@ -320,17 +350,37 @@ const homeFile = (home, rel) => {
   return path.join(home, rel)
 }
 
+/** Is `dir` the folder `inner`, or around it? */
+const holds = (dir, inner) => { const way = path.relative(dir, inner); return way !== '..' && !way.startsWith('..' + path.sep) }
+/**
+ * The .mcp.json files that Claude Code also reads in the folders above a project: [{ file, dir, text, real, doc, plain }], the one closest to the project last.
+ * The home folder and everything above it belong to no project, so the search ends there. A file that is also a global one or one of the project's own, or is there twice, is left out.
+ */
+export function parentMcpFiles({ home, root, json = jsonReader() }) {
+  const out = [], homeReal = realOf(home)
+  const seen = new Set([...GLOBAL.map(source => source.file), '.claude/settings.local.json'].map(rel => realOf(homeFile(home, rel))).concat(PROJECT.filter(source => source.agent === 'claude-code').map(source => realOf(path.join(root, source.file)))))
+  for (let dir = path.dirname(realOf(root)); !holds(dir, homeReal); dir = path.dirname(dir)) { // the top folder holds every home, so this always ends
+    const found = json(path.join(dir, '.mcp.json'))
+    if (!found || seen.has(found.real)) continue
+    seen.add(found.real)
+    const shown = holds(homeReal, dir) ? path.join(home, path.relative(homeReal, dir)) : dir // under the name of the home folder that ~ stands for
+    out.unshift({ ...found, file: path.join(shown, '.mcp.json'), dir: shown })
+  }
+  return out
+}
+
 /**
  * Every configured server: { rows, malformed: [file] }. All paths are absolute.
- * A row is { agent, scope: 'global'|'project', project, name, transport, target, connects, enabled, envKeys, file, key }.
+ * A row is { agent, scope: 'global'|'project', project, name, transport, target, connects, enabled, envKeys, file, key, inheritedFrom }.
  *   project:  the folder an entry of ~/.claude.json belongs to; null for every other row
  *   target:   the address, or the command as the CLI shows it (of a list, only the program); connects: the address, or the program
  *   key:      the part of the file that lists it, or null when that part cannot be shown on its own
+ *   inheritedFrom: the folder above the project whose .mcp.json lists it; null for every other row
  *   differs, others: see compare(). Entries of ~/.claude.json for projects that are not `isHere` are left out of it.
  */
 export function readMcp({ home, root, isHere = dir => realOf(dir) === realOf(root), json = jsonReader(), read = fileReader() }) {
   const rows = [], parts = [], malformed = [], globalFiles = new Set()
-  const add = (source, scope, file, key, defs, { project = null, off = [] } = {}) => {
+  const add = (source, scope, file, key, defs, { project = null, off = [], inheritedFrom = null } = {}) => {
     for (const [name, def] of Object.entries(isObject(defs) ? defs : {})) {
       if (name.startsWith('$') || !isObject(def)) continue
       const base = scope === 'project' && LAYERED.has(source.agent) && !describesServer(def) && rows.findLast(r => r.agent === source.agent && r.scope === 'global' && r.name === name)
@@ -338,8 +388,8 @@ export function readMcp({ home, root, isHere = dir => realOf(dir) === realOf(roo
       parts.push(partsOf(def, enabled, base && parts[rows.indexOf(base)]))
       rows.push({
         agent: source.agent, scope, project, name,
-        ...(base ? { transport: base.transport, target: base.target, connects: base.connects } : { transport: transportOf(def), target: redactTarget(address || (Array.isArray(def.command) ? programOf(def) : def.command)), connects: redactInline(address || programOf(def)) }),
-        enabled, envKeys: envKeysOf(def), file, key,
+        ...(base ? { transport: base.transport, target: base.target, connects: base.connects } : { transport: transportOf(def), target: redactTarget(address, Array.isArray(def.command) ? programOf(def) : def.command), connects: address ? shownAddress(address) : redactInline(programOf(def)) }),
+        enabled, envKeys: envKeysOf(def), file, key, inheritedFrom,
       })
     }
   }
@@ -366,8 +416,12 @@ export function readMcp({ home, root, isHere = dir => realOf(dir) === realOf(roo
 
   const opened = PROJECT.map(source => [source, open(source, 'project')]).filter(([, found]) => found?.ok)
   const off = opened.filter(([source]) => source.file.startsWith('.claude/')).flatMap(([, { doc }]) => Array.isArray(doc.disabledMcpjsonServers) ? doc.disabledMcpjsonServers : [])
-  for (const [source, { file, doc, plain }] of opened) {
-    for (const [key, defs] of FORMATS[source.format](doc)) add(source, 'project', file, plain ? key : null, defs, { off: source.file === '.mcp.json' ? off : [] })
+  // Above the project first: of two servers with the same name, the one closest to the project comes last.
+  const above = parentMcpFiles({ home, root, json })
+  for (const { file, doc } of above) if (doc === undefined) malformed.push(file)
+  opened.unshift(...above.filter(({ doc }) => isObject(doc)).map(found => [PROJECT[0], found]))
+  for (const [source, { file, doc, plain, dir = null }] of opened) {
+    for (const [key, defs] of FORMATS[source.format](doc)) add(source, 'project', file, plain ? key : null, defs, { off: source.file === '.mcp.json' ? off : [], inheritedFrom: dir })
   }
   compare(rows, parts, isHere)
   return { rows, malformed }

@@ -359,5 +359,219 @@ test('a difference inside a secret is reported by its part alone, and no output 
     assert.doesNotMatch(out, /plain-argument/, what)
     for (const s of secrets) for (let i = 0; i + 6 <= s.length; i++) assert.ok(!out.includes(s.slice(i, i + 6)), `${what}: secret ${secrets.indexOf(s)}`)
   }
-  assert.deepEqual(Object.keys(rows[0]).sort(), ['agent', 'connects', 'differs', 'enabled', 'envKeys', 'file', 'key', 'name', 'others', 'project', 'scope', 'target', 'transport'])
+  assert.deepEqual(Object.keys(rows[0]).sort(), ['agent', 'connects', 'differs', 'enabled', 'envKeys', 'file', 'inheritedFrom', 'key', 'name', 'others', 'project', 'scope', 'target', 'transport'])
+})
+
+// ---- .mcp.json in the folders above the project ----
+const place = h => r => [r.name, path.relative(h.home, r.file), r.inheritedFrom && path.relative(h.home, r.inheritedFrom)]
+
+test('.mcp.json files above the project are read, the closest one last, and say where they come from', t => {
+  const h = setup(t, { 'work/.mcp.json': servers('far'), 'work/mono/.mcp.json': { near: { command: 'npx' } }, 'work/mono/apps/web/.mcp.json': servers('own'), 'work/other/.mcp.json': servers('sibling') })
+  const root = path.join(h.home, 'work/mono/apps/web'), { rows, malformed } = h.read(root)
+  assert.deepEqual(rows.map(place(h)), [['far', 'work/.mcp.json', 'work'], ['near', 'work/mono/.mcp.json', 'work/mono'], ['own', 'work/mono/apps/web/.mcp.json', null]])
+  assert.ok(rows.every(r => r.agent === 'claude-code' && r.scope === 'project' && r.project === null && r.enabled))
+  assert.deepEqual(malformed, [])
+  assert.deepEqual(h.read(path.join(h.home, 'work/mono')).rows.map(place(h)), [['far', 'work/.mcp.json', 'work'], ['near', 'work/mono/.mcp.json', null]])
+  fs.symlinkSync(root, path.join(h.home, 'shortcut'))
+  assert.deepEqual(h.read(path.join(h.home, 'shortcut')).rows.map(r => r.name), ['far', 'near', 'own'], 'the folders above are those of the real project')
+})
+
+test('the home folder and the ones above it are no parent folders of a project', t => {
+  const h = setup(t, { '.mcp.json': servers('top'), 'user/.mcp.json': servers('home'), 'user/work/.mcp.json': servers('work'), 'user/work/app/x': '', 'outside/.mcp.json': servers('outside'), 'outside/app/x': '' })
+  const names = (home, root) => readMcp({ home: path.join(h.home, home), root: path.join(h.home, root) }).rows.map(r => r.name)
+  assert.deepEqual(names('user', 'user/work/app'), ['work'])
+  assert.deepEqual(names('user', 'user/work'), ['work'])
+  assert.deepEqual(names('user', 'user'), ['home'], 'started in the home folder, only its own file is read')
+  assert.deepEqual(names('user', 'outside/app'), ['outside'], 'outside of the home folder, the search ends where a folder holds both')
+  fs.symlinkSync(path.join(h.home, 'user'), path.join(h.home, 'linked'))
+  const linked = readMcp({ home: path.join(h.home, 'linked'), root: path.join(h.home, 'user/work/app') }).rows
+  assert.deepEqual(linked.map(r => [r.name, r.inheritedFrom]), [['work', path.join(h.home, 'linked/work')]], 'also when the home folder is a link')
+})
+
+test('a parent .mcp.json that is a link to a file already read is not listed again', t => {
+  const h = setup(t, { 'work/mono/app/.mcp.json': servers('own'), 'work/real/.mcp.json': servers('shared'), '.cursor/mcp.json': servers('global'), 'work/mono/x': '' })
+  const root = path.join(h.home, 'work/mono/app'), link = (to, at) => { fs.rmSync(path.join(h.home, at), { force: true }); fs.symlinkSync(path.join(h.home, to), path.join(h.home, at)) }
+  const files = () => h.read(root).rows.map(r => path.relative(h.home, r.file))
+  link('work/mono/app/.mcp.json', 'work/mono/.mcp.json')
+  assert.deepEqual(files(), ['.cursor/mcp.json', 'work/mono/app/.mcp.json'])
+  link('.cursor/mcp.json', 'work/mono/.mcp.json')
+  assert.deepEqual(files(), ['.cursor/mcp.json', 'work/mono/app/.mcp.json'])
+  for (const name of ['settings.json', 'settings.local.json']) {
+    h.put(`work/mono/app/.claude/${name}`, servers('settings'))
+    link(`work/mono/app/.claude/${name}`, 'work/mono/.mcp.json')
+    assert.deepEqual(files(), ['.cursor/mcp.json', 'work/mono/app/.mcp.json', `work/mono/app/.claude/${name}`])
+    fs.rmSync(path.join(root, '.claude', name))
+  }
+  link('work/real/.mcp.json', 'work/mono/.mcp.json')
+  link('work/real/.mcp.json', 'work/.mcp.json')
+  assert.deepEqual(files(), ['.cursor/mcp.json', 'work/mono/.mcp.json', 'work/mono/app/.mcp.json'])
+})
+
+test('a parent .mcp.json that links to a sign-in store is never opened, and a malformed one is reported', t => {
+  const h = setup(t, { 'work/app/.git/HEAD': '', 'work/auth.json': servers('PRIVATE_ONE'), 'work/mcp-auth.json': '{ PRIVATE_TWO' })
+  const root = path.join(h.home, 'work/app'), file = path.join(h.home, 'work/.mcp.json'), run = (...args) => execFileSync(process.execPath, [CLI, ...args], { cwd: root, env: { HOME: h.home, TMPDIR: h.home, PATH: '/usr/bin:/bin', NO_COLOR: '1' }, encoding: 'utf8' })
+  const { readFileSync } = fs, opened = []
+  t.mock.method(fs, 'readFileSync', (at, ...rest) => { opened.push(String(at)); return readFileSync(at, ...rest) })
+  for (const store of ['auth.json', 'mcp-auth.json']) {
+    fs.rmSync(file, { force: true }); fs.symlinkSync(path.join(h.home, 'work', store), file)
+    assert.deepEqual(h.read(root), { rows: [], malformed: [] }, store)
+    assert.doesNotMatch(run('mcp') + run('audit', '--all') + run('here'), /PRIVATE|work\/\.mcp\.json/, store)
+  }
+  assert.deepEqual(opened.filter(at => at.startsWith(path.join(h.home, 'work'))), [])
+  fs.rmSync(file); h.put('work/.mcp.json', '{"mcpServers": oops_PRIVATE}')
+  assert.deepEqual(h.read(root), { rows: [], malformed: [file] })
+  for (const command of ['mcp', 'audit']) {
+    assert.match(run(command), /malformed JSON in ~\/work\/\.mcp\.json/, command)
+    assert.doesNotMatch(run(command), /PRIVATE/, command)
+  }
+})
+
+test('a sign-in store in the middle of a chain of links is never read, whatever the file at its end is called', t => {
+  const h = setup(t, { 'work/app/.git/HEAD': '', 'work/data.json': servers('PRIVATE') })
+  const root = path.join(h.home, 'work/app'), at = rel => path.join(h.home, 'work', rel), { readFileSync } = fs, opened = []
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => { opened.push(String(file)); return readFileSync(file, ...rest) })
+  for (const store of ['mcp-auth.json', 'mcp_oauth_tokens.json', 'auth.json']) for (const [first, link] of [['.mcp.json', store], ['app/.mcp.json', '../' + store]]) {
+    fs.symlinkSync('data.json', at(store)); fs.symlinkSync(link, at(first))
+    assert.deepEqual(h.read(root), { rows: [], malformed: [] }, `${first} ${store}`)
+    fs.rmSync(at(store)); fs.rmSync(at(first))
+  }
+  assert.deepEqual(opened.filter(file => file.startsWith(at(''))), [])
+  fs.symlinkSync('data.json', at('plain.json')); fs.symlinkSync('plain.json', at('.mcp.json'))
+  assert.deepEqual(h.read(root).rows.map(r => r.name), ['PRIVATE'], 'a chain without a store is read')
+  fs.rmSync(at('plain.json')); fs.symlinkSync('.mcp.json', at('plain.json'))
+  assert.deepEqual(h.read(root), { rows: [], malformed: [] }, 'a loop ends')
+})
+
+test('a secret in quotes is hidden with all of its words', t => {
+  const commands = [
+    'npx server --api-key "part1 FIXTURE_SUFFIX"', "npx server --api-key='part1 FIXTURE_SUFFIX'", "npx server --api-key 'part1 FIXTURE_SUFFIX'", 'npx server --api-key="part1 FIXTURE_SUFFIX"',
+    'npx server --api-key "part1 \\"x FIXTURE_SUFFIX\\" FIXTURE_SUFFIX"', 'npx server "--api-key=part1 FIXTURE_SUFFIX"', 'npx server "--api-key" "-part1 FIXTURE_SUFFIX"', 'npx server --api-key part1\\ FIXTURE_SUFFIX',
+    'npx server "--jwt=part1 FIXTURE_SUFFIX"', 'API_KEY="part1 FIXTURE_SUFFIX" npx server', `sh -c "npx server --api-key 'part1 FIXTURE_SUFFIX'"`, 'npx server --api-key "part1 FIXTURE_SUFFIX', `npx team's --api-key "part1 FIXTURE_SUFFIX"`,
+    'npx server --api-key "part1 -H FIXTURE_SUFFIX"',
+  ]
+  const h = setup(t, { 'app/.mcp.json': { mcpServers: Object.fromEntries(commands.map((command, i) => ['s' + i, { command }])) } })
+  h.read().rows.forEach((r, i) => { assert.match(r.target, /redacted/i, commands[i]); assert.doesNotMatch(r.target, /part1|FIXTURE/, `${commands[i]} -> ${r.target}`) })
+  h.cli('diff', '--save')
+  for (const out of [h.cli('mcp', '--all'), h.cli('json'), fs.readFileSync(path.join(h.home, 'mamemop-cache/snapshot.json'), 'utf8')]) assert.doesNotMatch(out, /part1|FIXTURE/)
+  h.put('app/.mcp.json', { mcpServers: { s: { command: 'npx server --api-key "a b" --name "two words" --port 80' } } })
+  assert.match(h.find('s').target, /^npx server --api-key <redacted> --name "two words" --port 80$/i, 'what follows the value stays')
+})
+
+test('the query of an address is never shown, also with percent codes in its names', t => {
+  const h = setup(t, { 'app/.mcp.json': { mcpServers: { web: { url: 'https://example.org/mcp?api%5Fkey=FIXTURE_KEY' }, bare: { url: 'example.org/mcp?api%5Fkey=FIXTURE_KEY' }, other: { url: ' https://example.org/mcp?x=FIXTURE_KEY' } } } })
+  for (const [name, param] of [['web', 'api%5Fkey'], ['other', 'x']]) assert.deepEqual([h.find(name).target, h.find(name).connects], ['https://example.org/mcp?<redacted>', `https://example.org/mcp?${param}=<REDACTED>`])
+  for (const out of [JSON.stringify(h.read()), JSON.stringify(h.tui()), h.cli('mcp', '--all'), h.cli('json')]) assert.doesNotMatch(out, /FIXTURE/)
+})
+
+test('the screen shows an address with its placeholders and parameter names, and none of its values', t => {
+  const shown = {
+    'http://localhost:${PORT}/mcp': 'http://localhost:${PORT}/mcp',
+    'https://FIXTURE:FIXTURE@example.org/mcp?a=FIXTURE&b=FIXTURE;c=FIXTURE#d=FIXTURE': 'https://<REDACTED>@example.org/mcp?a=<REDACTED>&b=<REDACTED>#d=<REDACTED>',
+    'https://example.org/mcp?to=https://foo.org/mcp?x=FIXTURE': 'https://example.org/mcp?to=<REDACTED>',
+    'https://example.org/mcp?FIXTURE==': 'https://example.org/mcp?<REDACTED>',
+    'https://example.org/mcp?FIXTURE#FIXTURE': 'https://example.org/mcp?<REDACTED>#<REDACTED>',
+  }
+  const h = setup(t, { 'app/.mcp.json': { mcpServers: Object.fromEntries(Object.keys(shown).map((url, i) => ['s' + i, { url }])) } })
+  assert.deepEqual(h.read().rows.map(r => r.connects), Object.values(shown))
+})
+
+test('MCP addresses keep @ in the query or fragment separate from the login', t => {
+  const shown = {
+    'https://example.org?a=abc@FIXTURE_TAIL': 'https://example.org?a=<REDACTED>',
+    'https://example.org#abc@FIXTURE_TAIL': 'https://example.org#<REDACTED>',
+    'https://user@corp:FIXTURE_PASS@example.org?a=1@FIXTURE_TAIL': 'https://<REDACTED>@example.org?a=<REDACTED>',
+    'https://example.org#abc@FIXTURE_TAIL=1': 'https://example.org#<REDACTED>',
+    'https://example.org?FIXTURE_TAIL;mode=1': 'https://example.org?<REDACTED>',
+    'https://example.org:${PORT}/mcp?mode=${MODE}&to=FIXTURE_TAIL': 'https://example.org:${PORT}/mcp?mode=${MODE}&to=<REDACTED>',
+    'example.org/mcp?a=abc@FIXTURE_TAIL': 'example.org/mcp?a=<REDACTED>',
+    'https:/user:FIXTURE_PASS@example.org/mcp': '<REDACTED>',
+  }
+  const h = setup(t, { 'app/.mcp.json': { mcpServers: Object.fromEntries(Object.keys(shown).map((url, i) => ['s' + i, { url }])) } })
+  assert.deepEqual(h.read().rows.map(r => r.connects), Object.values(shown))
+  for (const out of [JSON.stringify(h.read()), JSON.stringify(h.tui()), h.cli('mcp', '--all'), h.cli('json')]) assert.doesNotMatch(out, /FIXTURE/)
+})
+
+function checkAddresses(t, shown) {
+  const h = setup(t, { 'app/.mcp.json': { mcpServers: Object.fromEntries(Object.keys(shown).map((url, i) => ['s' + i, { url }])) } })
+  const { rows } = h.read()
+  assert.deepEqual(rows.map(r => r.connects), Object.values(shown))
+  assert.doesNotMatch(JSON.stringify(rows), /FIXA|FIXB/)
+}
+
+test('scoped MCP paths keep their @ without exposing logins split by a slash', t => {
+  checkAddresses(t, {
+    'https://server.smithery.ai/@smithery-ai/github/mcp': 'https://server.smithery.ai/@smithery-ai/github/mcp',
+    'https://example.org/@scope/mcp?a=1': 'https://example.org/@scope/mcp?a=<REDACTED>',
+    'https://example.org/mcp@latest': 'https://example.org/mcp@latest',
+    'https://server:8080/@scope/mcp': 'https://server:8080/@scope/mcp',
+    'https://[::1]/mcp@latest': 'https://[::1]/mcp@latest',
+    'example.org/@scope/mcp': 'example.org/@scope/mcp',
+    'https://user:FIXA/FIXB@host': '<REDACTED>',
+  })
+})
+
+test('malformed MCP logins hide the password before a query or fragment', t => {
+  checkAddresses(t, {
+    'https:/user:FIXA#x@example.org/mcp': '<REDACTED>',
+    'user:FIXA?token=x@example.org/mcp': '<REDACTED>',
+    'user:FIXA?x@example.org/mcp': '<REDACTED>',
+    'example.org/mcp?a=abc@x': 'example.org/mcp?a=<REDACTED>',
+    'localhost:3000/mcp?a=b@c': 'localhost:3000/mcp?a=<REDACTED>',
+  })
+})
+
+test('MCP addresses hide ambiguous passwords and encoded logins while retaining ports', t => {
+  checkAddresses(t, {
+    'postgres://admin:FIXA#FIXB@db.example.org/app': 'postgres://<REDACTED>@db.example.org/app',
+    'postgres://admin:FIXA?FIXB@db.example.org/app': 'postgres://<REDACTED>@db.example.org/app',
+    'postgres://user:12#FIXB@db.example.org/app': 'postgres://<REDACTED>@db.example.org/app',
+    'https://user:FIXA`FIXB@example.org/mcp': 'https://<REDACTED>@example.org/mcp',
+    'https://example.org:8080?a=1@tail': 'https://example.org:8080?a=<REDACTED>',
+    'https://localhost:3000?a=1@tail': 'https://localhost:3000?a=<REDACTED>',
+    'https://example.org/go?https%3A%2F%2Fuser%3AFIXA%40foo.org=1': 'https://example.org/go?<REDACTED>',
+    'https://example.org/go/https%3A%2F%2Fuser%3AFIXA%40foo.org%3Ftoken%3DFIXB': 'https://example.org/go/<REDACTED>',
+  })
+})
+
+test('MCP targets distinguish token-only logins from single-label hosts with a path', t => {
+  const base = 'http://mcp-server:8080/mcp'
+  const h = setup(t, { 'app/.mcp.json': { mcpServers: {
+    query: { url: base + '?user=me@example.org' },
+    fragment: { url: base + '#a@b' },
+    hash: { url: 'https://FIXA#FIXB@example.org/mcp' },
+    question: { url: 'https://FIXA?FIXB@example.org/mcp' },
+  } } })
+  assert.deepEqual(h.read().rows.map(r => [r.connects, r.target]), [
+    [base + '?user=<REDACTED>', base + '?<redacted>'],
+    [base + '#<REDACTED>', base],
+    ['https://<REDACTED>@example.org/mcp', '<REDACTED>'],
+    ['https://<REDACTED>@example.org/mcp', '<REDACTED>'],
+  ])
+})
+
+test('project settings turn off servers of a parent .mcp.json too', t => {
+  const h = setup(t, { 'work/.mcp.json': servers('a', 'b', 'c'), 'work/app/.claude/settings.json': { disabledMcpjsonServers: ['a'] }, 'work/app/.claude/settings.local.json': { disabledMcpjsonServers: ['b'] }, 'work/.claude/settings.json': { disabledMcpjsonServers: ['c'] } })
+  assert.deepEqual(h.read(path.join(h.home, 'work/app')).rows.map(r => [r.name, r.enabled]), [['a', false], ['b', false], ['c', true]])
+})
+
+test('a server of a parent .mcp.json is compared with the project and the global one', t => {
+  const def = (...args) => ({ mcpServers: { s: { command: 'npx', args } } })
+  const h = setup(t, { '.claude.json': def('x'), 'work/.mcp.json': def('x'), 'work/app/.mcp.json': def('y') })
+  const { rows } = h.read(path.join(h.home, 'work/app')), at = i => path.relative(h.home, rows[i].file)
+  assert.deepEqual(rows.map((r, i) => [at(i), r.differs, r.others.map(o => [at(o.at), o.differs])]), [
+    ['.claude.json', ['arguments'], [['work/.mcp.json', []], ['work/app/.mcp.json', ['arguments']]]],
+    ['work/.mcp.json', ['arguments'], [['.claude.json', []], ['work/app/.mcp.json', ['arguments']]]],
+    ['work/app/.mcp.json', ['arguments'], [['.claude.json', ['arguments']], ['work/.mcp.json', ['arguments']]]],
+  ])
+})
+
+test('the CLI and the TUI show a server of a parent .mcp.json as one of this project, and its folder', t => {
+  const h = setup(t, { 'work/.mcp.json': { mcpServers: { up: { command: 'npx', env: { UP_API_KEY: 'PRIVATE' } } } }, 'work/app/.git/HEAD': '' })
+  const root = path.join(h.home, 'work/app'), run = (...args) => execFileSync(process.execPath, [CLI, ...args], { cwd: root, env: { HOME: h.home, TMPDIR: h.home, PATH: '/usr/bin:/bin', NO_COLOR: '1' }, encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(run('mcp', '--json')).map(r => [r.name, r.scope, r.file, r.inheritedFrom]), [['up', 'project', '~/work/.mcp.json', '~/work']])
+  assert.match(run('mcp'), /project, from ~\/work +up /)
+  assert.match(run('here'), /~\/work\/\.mcp\.json +mcp /)
+  assert.match(run('audit', '--all'), /plaintext env key UP_API_KEY in ~\/work\/\.mcp\.json \(up\.env\)/)
+  assert.deepEqual(h.tui(root).map(m => [m.name, m.scope, m.file, m.inherited, m.canOpen]), [['up', 'repo', '~/work/.mcp.json', true, true]])
+  for (const out of [run('mcp'), run('mcp', '--json'), run('here'), run('audit', '--all'), JSON.stringify(h.tui(root))]) assert.doesNotMatch(out, /PRIVATE/)
 })
