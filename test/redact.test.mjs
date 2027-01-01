@@ -429,12 +429,22 @@ function checkUrlPreviews(url, expected) {
 }
 
 test('URL passwords can contain raw query, fragment and backtick characters', () => {
-  for (const password of ['FIXA#FIXB', 'FIXA?FIXB', '12#FIXB', '12?FIXB']) {
+  for (const password of ['FIXA#FIXB', 'FIXA?FIXB', 'FIXA#FIXB@FIXC', 'FIXA?FIXB@FIXC', '12#FIXB', '12?FIXB']) {
     checkUrlPreviews(`postgres://admin:${password}@db.example.org/app`, `postgres://${REDACTED}@db.example.org/app`)
   }
   checkUrlPreviews('https://user:FIXA`FIXB@example.org/mcp', `https://${REDACTED}@example.org/mcp`)
   for (const host of ['example.org:8080', 'localhost:3000', 'example.org:${PORT}', '[::1]:8443']) {
     const url = `https://${host}?a=1@tail`
+    checkUrlPreviews(url, url)
+  }
+})
+
+test('token-only logins can contain raw query and fragment characters', () => {
+  for (const mark of ['?', '#']) {
+    checkUrlPreviews(`https://FIXA${mark}FIXB@example.org/mcp`, `https://${REDACTED}@example.org/mcp`)
+  }
+  for (const base of ['https://example.org', 'https://localhost', 'https://${HOST}', 'http://mcp-server/mcp']) {
+    const url = base + '?a=1@tail'
     checkUrlPreviews(url, url)
   }
 })

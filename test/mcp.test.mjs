@@ -533,6 +533,22 @@ test('MCP addresses hide ambiguous passwords and encoded logins while retaining 
   })
 })
 
+test('MCP targets distinguish token-only logins from single-label hosts with a path', t => {
+  const base = 'http://mcp-server:8080/mcp'
+  const h = setup(t, { 'app/.mcp.json': { mcpServers: {
+    query: { url: base + '?user=me@example.org' },
+    fragment: { url: base + '#a@b' },
+    hash: { url: 'https://FIXA#FIXB@example.org/mcp' },
+    question: { url: 'https://FIXA?FIXB@example.org/mcp' },
+  } } })
+  assert.deepEqual(h.read().rows.map(r => [r.connects, r.target]), [
+    [base + '?user=<REDACTED>', base + '?<redacted>'],
+    [base + '#<REDACTED>', base],
+    ['https://<REDACTED>@example.org/mcp', '<REDACTED>'],
+    ['https://<REDACTED>@example.org/mcp', '<REDACTED>'],
+  ])
+})
+
 test('project settings turn off servers of a parent .mcp.json too', t => {
   const h = setup(t, { 'work/.mcp.json': servers('a', 'b', 'c'), 'work/app/.claude/settings.json': { disabledMcpjsonServers: ['a'] }, 'work/app/.claude/settings.local.json': { disabledMcpjsonServers: ['b'] }, 'work/.claude/settings.json': { disabledMcpjsonServers: ['c'] } })
   assert.deepEqual(h.read(path.join(h.home, 'work/app')).rows.map(r => [r.name, r.enabled]), [['a', false], ['b', false], ['c', true]])

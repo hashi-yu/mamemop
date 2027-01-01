@@ -204,7 +204,9 @@ function redactTarget(address, command) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
     try {
       const u = new URL(raw)
-      if ((u.search.includes('@') || u.hash.includes('@')) && looksLikeLogin(u.host)) return REDACTED
+      // URL normalizes an absent HTTP path to a slash.
+      const followedByPath = /^[^?#]*:\/\/[^/?#]*\//.test(raw)
+      if ((u.search.includes('@') || u.hash.includes('@')) && looksLikeLogin(u.host, followedByPath)) return REDACTED
       const base = redactInline(`${u.protocol}//${u.host}${u.pathname}`)
       return u.search ? `${base}?<redacted>` : base
     } catch {

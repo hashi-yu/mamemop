@@ -116,11 +116,11 @@ function isSecretParam(raw) {
   return [name, ...name.split(/[[\]]+/)].some(part => isSecretName(part) || /^(?:sig|signature|code|password)$/i.test(part))
 }
 
-// A raw ? or # can split a password. A numeric prefix is ambiguous on a
-// single-label host: prefer hiding user:12#rest@host to showing part of a login.
+// A raw ? or # can split a login. Without a path, a single-label host
+// can be a token, and a numeric port can be the start of a password.
 export function looksLikeLogin(authority, followedByPath = false) {
   const match = /^(\[[^\]]+\]|[^:[]*):([\s\S]*)$/.exec(authority)
-  if (!match) return false
+  if (!match) return !followedByPath && !!authority && !/[.:\[]|^localhost$|^\$\{[a-z_]\w*\}$/i.test(authority)
   const [, host, port] = match
   if (/^\$\{[A-Za-z_]\w*\}$/.test(port)) return false
   return !/^\d+$/.test(port) || Number(port) > 65535 || !followedByPath && !/\.|^localhost$|^\[/i.test(host)
@@ -128,7 +128,7 @@ export function looksLikeLogin(authority, followedByPath = false) {
 
 // Normally the last @ in the authority ends the login. Only extend the
 // match through a query or fragment when the preceding text looks like a login.
-const URL_HEAD = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/?#\s"'<>]+)([?#][^/\s"'<>@]*@)?/gi
+const URL_HEAD = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/?#\s"'<>]+)([?#][^/\s"'<>]*@)?/gi
 function loginEnd(authority, tail) {
   const at = authority.lastIndexOf('@') + 1
   return tail && looksLikeLogin(authority.slice(at)) ? authority.length + tail.length : at
