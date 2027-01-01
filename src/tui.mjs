@@ -1,5 +1,5 @@
 // Interactive view for `mamemop tui`: three columns, the kinds of things there are, the items of one kind, and what the selected item really holds. Keyboard only.
-// Read-only until a previewed change is confirmed, or o turns a skill on or off in a way that needs no preview; every write goes through changes.mjs, which saves an undo copy first. Only a change that was interrupted is put back without asking.
+// Read-only until a previewed change is confirmed, or o turns a skill on or off in a way that needs no preview; an MCP server always has one; every write goes through changes.mjs, which saves an undo copy first. Only a change that was interrupted is put back without asking.
 // Every piece is drawn at an absolute position, so a terminal that disagrees about a character's width
 // can never shift its neighbours, and every cell gets its background as a blank before that. Importing this file does nothing; runTui() owns the terminal until it exits.
 import fs from 'node:fs'
@@ -10,6 +10,7 @@ import { ORDER } from './capabilities.mjs'
 import { FIX_KINDS, planClean, planFix, planImpact, executePlan, restoreBackup } from './mutate.mjs'
 import { applyChanges, recoverUnfinished } from './changes.mjs'
 import { asksCodex, isQuick, planLater, planSkill } from './skill-plan.mjs'
+import { planMcp } from './mcp-plan.mjs'
 import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
 import { findScript, isMarkdown } from './tui-preview.mjs'
 import { surfaces, nextTheme, saveTheme, startTheme, themeTitle, THEMES, iconSet, isUtf8, startBackground, modeOf, symbol, meter, SLOT, halfRuns, beanImage, DELETE_IMAGES } from './tui-theme.mjs'
@@ -210,7 +211,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
    * mark: 'secret' or 'attention' (note says what for). state: 'on' or 'off', for what can be either. title: its name where there is more room. size: [text, share of the biggest]. tool: what its heading says, for the search. find: more words the search may match.
    * keep: its facts tell it from the next one, so its name gives way. apart: only what does that, for the search. go: { tab, sub, sel } or read: a file is where Enter leads. fix: what f would fix. toggle: the skill that o would turn on or off. gone: the one that d would delete. globalToo: a skill that is there for all projects as well.
    * view() gives the blocks beside it, todo() what can only be done by hand.
-   * group: what it belongs to, see gather() in tui-groups.mjs. fold: only on the row that stands for a group, the group itself. bulk: { id, name, paths } of a group that o would turn on or off as one.
+   * group: what it belongs to, see gather() in tui-groups.mjs. fold: only on the row that stands for a group, the group itself. bulk: { id, name, paths } of a group that o would turn on or off as one. server: the MCP server that it would.
    */
   const row = (id, name, facts = '', more = {}) => ({ id, name: clean(name).trim() || T.LABEL.noName, facts: clean(facts), mark: null, note: '', state: null, dim: false, find: '', view: () => [], ...more })
   const H = head => ({ head: clean(head) }), GAP = { gap: true }, SAY = say => ({ say })
@@ -388,7 +389,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       const same = [...new Set(files.get(alike(m)))], file = same.length > 1 ? shortNames(same).get(m.file) : ''
       const facts = differs => join(m.enabled ? T.TAG.on : T.TAG.off, differs && T.MCP.differs, !here() && m.scope === 'repo' && projectName(), file), all = facts(m.differs.length > 0)
       const twin = m.scope === 'repo' && servers.some(o => o.scope !== 'repo' && o.agent === m.agent && o.name === m.name && base(o.file) === base(m.file))
-      return { ...mcpRow(m, tab, file && sw(all) > 30 ? facts(false) : all), apart: file && join(twin && projectName(), file) }
+      return { ...mcpRow(m, tab, file && sw(all) > 30 ? facts(false) : all), server: m.id, apart: file && join(twin && projectName(), file) }
     })
   }
   const goneApp = app => state.apps.find(a => a.app === app)?.state === 'missing'
@@ -542,7 +543,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       const skill = x.kind === 'skill' && s.skills.find(k => k.path === x.path), r = skill ? skillRow(skill, tab === 'all' ? tool : tab, '') : { ...fileRow(x.path, tab, { own: x.scope === 'repo' }), name: clean(memoryName(x, m.measured)) }
       return { ...r, facts: '', note: '', mark: null, state: null, dim: false, size: [T.diskSize(x.bytes), x.bytes / most] }
     })
-    return [...memoryNote(), ...grouped([['', rows], [T.MEMORY.unknownSize, mcpRows(m.servers, tab).map(r => ({ ...r, mark: null, state: null }))]])]
+    return [...memoryNote(), ...grouped([['', rows], [T.MEMORY.unknownSize, mcpRows(m.servers, tab).map(r => ({ ...r, mark: null, state: null, server: undefined }))]])]
   }
 
   // ── What is worth a look, and only that: a key in plain text, work that is only here, what a removed app left, a broken shortcut, a file nobody can read ──
@@ -709,7 +710,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
   // Only o for one skill, a confirmed preview, and u on a result or right after such an o write anything.
   //   help:    {}
   //   working: { toggle, request, plan, from: the list, its selected row and where that is, as they were }
-  //   preview: { fix, actions, impact } or { toggle, request, plan } to apply, or { undo, rows } to undo; seen = it has been on screen, so keys typed blind cannot confirm it
+  //   preview: { fix, actions, impact } or { toggle, request, plan } to apply, the only way for an MCP server, or { undo, rows } to undo; seen = it has been on screen, so keys typed blind cannot confirm it
   //   result:  { lines, undo? }
   // undo outlives them: the changes made in this session, latest last. quick: made by o without a preview, and nobody has moved since, so that u needs none either.
   let change = { phase: 'idle' }
@@ -794,7 +795,13 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     const all = paths.flatMap(p => skillById().get('skill:' + p) ?? [])
     return bulkRequest(id, { who, scope: here() ? 'repo' : 'user', items: all.map(k => ({ name: k.name, real: fromTilde(k.path), here: k.places.all.filter(p => p.scope === (here() ? 'repo' : 'user')).map(p => p.agent), on: tools().filter(t => isOn(k, t)) })) })
   }
-  const requestOf = r => r.bulk ? bulkOf(r.bulk) : r.toggle ? toggleOf(r.toggle) : null
+  /** The same for an MCP server: one place in one file, whatever page it is on. */
+  function serverOf(id) {
+    const m = state.mcp.find(m => m.id === id)
+    return { action: m.enabled ? 'off' : 'on', agent: m.agent, scope: m.scope, name: m.name, file: fromTilde(m.file), inherited: m.inherited }
+  }
+  const requestOf = r => r.bulk ? bulkOf(r.bulk) : r.toggle ? toggleOf(r.toggle) : r.server ? serverOf(r.server) : null
+  const startServer = id => { const request = serverOf(id); stopPlanning(); stopPlanning = () => {}; change = { phase: 'preview', toggle: { server: id, name: clean(request.name) }, request, plan: planMcp(request, where()), note: '', scroll: 0, seen: false } }
   function previewToggle(toggle, note = '') {
     const { bulk } = toggle, request = bulk ? bulkOf(bulk, toggle.who) : toggleOf(toggle.path, toggle.who, toggle.gone), c = change = { phase: 'preview', toggle, request, plan: null, note, scroll: 0, seen: false }
     stopPlanning(); stopPlanning = () => {}
@@ -829,16 +836,16 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     setImmediate(() => { if (change === c && !leaving) { applyToggle(); render() } })
   }
   function applyToggle() {
-    const c = change, { toggle, request } = c, quick = c.phase === 'working', make = toggle.bulk ? togglerOf(toggle.bulk.id).now : planSkill
+    const c = change, { toggle, request } = c, quick = c.phase === 'working', make = toggle.server ? planMcp : toggle.bulk ? togglerOf(toggle.bulk.id).now : planSkill
     let now = null
     const run = applyChanges(() => (now = make(request, { ...where(), known: c.plan.codex })).ok ? now : null, { expect: c.plan.seen })
     if (!run.ok) backToRow(c)
     if (run.moved) { change = { phase: 'preview', toggle, request, plan: now, note: T.PREVIEW_CHANGE.moved, scroll: 0, seen: false }; return }
     if (!run.ok) { reload(); return finish(false, T.RESULT.failed, [sentence(run.why), run.kept && T.PREVIEW_CHANGE.copyIn(tilde(run.kept))], { toggle }) }
-    const last = { id: run.id, path: tilde(run.dir), from: { ...place(), id: quick ? c.from.id : current()?.id }, to: place(), title: toggle.bulk ? T.BULK.done(request.action, now.items.filter(i => i.state === 'change').length, toggle.name) : T.TOGGLE.done(request.action, toggle.name) }
+    const last = { id: run.id, path: tilde(run.dir), from: { ...place(), id: quick ? c.from.id : current()?.id }, to: place(), title: toggle.bulk ? T.BULK.done(request.action, now.items.filter(i => i.state === 'change').length, toggle.name) : (toggle.server ? T.MCP_TOGGLE : T.TOGGLE).done(request.action, toggle.name) }
     noQuickUndo(); undo.push(last)
-    if (quick) {
-      last.spot = c.from.spot; last.quick = spot() === last.spot
+    if (quick || toggle.server) { // the preview has said everything there is to read, so the list comes back with the row as it is now
+      last.spot = quick ? c.from.spot : spot(); last.quick = spot() === last.spot
       reload()
       change = { phase: 'idle' }; refreshing = false; said = request.action === 'on' ? 'turnedOn' : 'turnedOff'; resting = 'next'
       return
@@ -878,7 +885,22 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       setTimeout(() => setImmediate(() => { if (change === c && !leaving) { c.compared = true; render() } }), REPEAT_MS) // keys that are waiting go first
     })
   }
+  function serverLines(c, { say, facts, warn, gap }) {
+    const P = T.PREVIEW_CHANGE, W = T.TOGGLE, M = T.MCP_TOGGLE, { request, plan } = c, about = [[W.target, [agentName(request.agent)]], [T.FACT.scope, [request.scope === 'repo' ? T.SCOPE.fact(state.project) : M.allProjects]]]
+    say(M.title(request.action, c.toggle.name), 'body', true)
+    if (!plan.ok) {
+      gap(); say(W.cannot, 'body', true); say(sentence(plan.why))
+      facts([...about, ...(plan.file ? [[W.inFile, [tilde(plan.file)]]] : [])])
+      gap(); say(M.goBack, 'muted')
+      return
+    }
+    const said = x => W.value(x.via === 'json' ? x.path.join('.') : `${x.header.slice(1, -1)}.${x.key}`, x.before, x.after)
+    facts([...about, [P.file, [tilde(plan.changes[0].file), ...plan.changes.map(said)]], [P.savedTo, ['~/.mamemop-backups']]])
+    gap(); say(M.newChats)
+    warn(plan.notes.flatMap(n => n.kind === 'private' ? [P.privateFile(n.file, n.maybe)] : M.note[n.kind] ? [M.note[n.kind](n)] : W.note[n.kind] ? [W.note[n.kind](n)] : []))
+  }
   function toggleLines(c, { say, facts, warn, gap }) {
+    if (c.toggle.server) return serverLines(c, { say, facts, warn, gap })
     const P = T.PREVIEW_CHANGE, W = T.TOGGLE, { request, plan } = c
     const about = [[W.target, [whoText(request)]], [T.FACT.scope, [scopeName()]]]
     if (c.toggle.bulk) return bulkLines(c, { say, facts, warn, gap, about })
@@ -1441,7 +1463,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
       change.more = Math.max(0, all.length - floor); change.scroll = clamp(0, change.scroll, change.more); lastPage = Math.max(1, floor - 1)
       all.slice(change.scroll, change.scroll + floor).forEach((parts, i) => parts.forEach(([dx, t, ink, bold]) => words(TOP + i, x + from + dx, w - dx, t, ink, bold)))
       if (done && !change.scroll) icon(TOP, x, change.ok ? 'on' : 'attention')
-      footer([...(done ? [['Enter', 'close'], ...(change.undo ? [['u', 'undo']] : [])] : [...(confirmable() ? [[change.toggle ? 'y' : 'Enter', 'apply']] : []), ...(change.toggle && !change.applying ? [['Tab', 'tools']] : []), ['Esc', 'cancel']]), ...(change.more ? [['↑↓', 'scroll']] : []), ['q', 'quit']])
+      footer([...(done ? [['Enter', 'close'], ...(change.undo ? [['u', 'undo']] : [])] : [...(confirmable() ? [[change.toggle ? 'y' : 'Enter', 'apply']] : []), ...(change.toggle && !change.toggle.server && !change.applying ? [['Tab', 'tools']] : []), ['Esc', 'cancel']]), ...(change.more ? [['↑↓', 'scroll']] : []), ['q', 'quit']])
     }
     function notice() { // all there is until the window is large enough. What was open stays as it is
       const N = T.SMALL, now = N.size(cols, rows), least = N.least(MIN_COLS, MIN_ROWS), M = 2
@@ -1602,7 +1624,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     else if (k === '\x1b' || k === '\x7f' || nav === 'left' || c.phase === 'result' && k === '\r' || c.phase === 'help' && k === '?') { stopPlanning(); change = { phase: 'idle' } }
     else if (c.phase === 'help' && k === 't') switchTheme()
     else if (c.phase === 'preview' && yes && c.seen && confirmable()) c.toggle ? confirmToggle() : c.undo ? applyUndo(c.undo, c.expect) : applyFix()
-    else if (c.phase === 'preview' && c.toggle && k === '\t' && !c.applying) { const all = whoList(c.toggle.gone); previewToggle({ ...c.toggle, who: all[(all.indexOf(c.toggle.who) + 1) % all.length] }) }
+    else if (c.phase === 'preview' && c.toggle && !c.toggle.server && k === '\t' && !c.applying) { const all = whoList(c.toggle.gone); previewToggle({ ...c.toggle, who: all[(all.indexOf(c.toggle.who) + 1) % all.length] }) }
     else if (c.phase === 'result' && k === 'u' && c.undo && c.seen) startUndo(c.undo, true)
   }
   /** While Codex is asked about what o wants, the list can be looked at. Every other key would be meant for a screen that may be another one by then. */
@@ -1655,7 +1677,7 @@ export function runTui({ theme: wanted, icons, background } = {}) {
     else if (k === 'o') {
       const r = current()
       if (resting) { if (resting === 'timed') rest(); said = saidBefore } // it is still held down
-      else if (canToggle()) r.bulk ? startBulk(r.bulk) : toggleAtOnce(r.toggle)
+      else if (canToggle()) r.bulk ? startBulk(r.bulk) : r.server ? startServer(r.server) : toggleAtOnce(r.toggle)
     }
     else if (k === 'd') { if (canDelete()) previewToggle(skillToggle(current().gone, true)) }
     else if (k === 'u' && canStart() && undo.length) startUndo(undo.at(-1), !!undo.at(-1).quick)

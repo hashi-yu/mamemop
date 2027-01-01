@@ -49,6 +49,7 @@ A little pixel bean sits below the list of kinds and watches your setup with you
 - Folds skills and hooks that belong together into one row, and points out copies of the same skill that differ.
 - Turns a whole group of skills on or off with `o`, after a preview, and takes it all back with one `u`.
 - Turns a single skill on or off at once with `o`, in Claude Code, Codex, and OpenCode, and back with `u`. When there is something to know first, such as another copy with the same name, it shows a preview instead.
+- Turns an MCP server on or off with `o`, after a preview, and back with `u`. It only changes settings that are yours alone: a file that a project shares is never touched.
 - Previews every delete before writing, stops if a change would break another setup, and keeps your later edits when you undo.
 - Flags exposed keys, bloated chat memory, and unpushed Git work.
 - Runs on plain Node.js with zero dependencies.

@@ -50,14 +50,14 @@ function contextOf({ action, scope, folder, who, real }, { home = os.homedir(), 
 const named = (c, folder) => ({ ...c, folder, of: agent => (agent === 'opencode' ? c.openPlaces : c.places).filter(p => p.agent === agent && p.scope === c.scope && p.folder === folder) })
 
 /** The undo copy of a file holds every private value that is in it. */
-function privateNote(c, file, { always = false } = {}) { // always: it is a file that can have keys in it, so that is said even when none was found
+export function privateNote(c, file, { always = false } = {}) { // always: it is a file that can have keys in it, so that is said even when none was found
   const seen = c.once(`private ${file}`, () => isThere(file) && safeReadPreview(file, { maxLines: Infinity }))
   const found = seen && (!seen.ok || seen.blocked || seen.truncated || seen.redactedCount)
   return found ? [{ kind: 'private', file: c.show(file) }] : seen && always ? [{ kind: 'private', file: c.show(file), maybe: true }] : []
 }
 
 /** The shared settings of this project that `file` really is, or null. A link is followed when it is written, and what others share must not change through it. */
-function sharedAs({ project, cwd }, file) {
+export function sharedAs({ project, cwd }, file) {
   const known = unique([project.root, project.mainReal, ...dirsBetween(cwd, project.root)].filter(Boolean)).map(dir => path.join(dir, '.claude/settings.json')).find(p => isSame(p, file))
   if (known) return known
   const real = realOf(file), inProject = [project.root, project.mainReal].filter(Boolean).some(dir => within(real, realOf(dir)))
@@ -102,11 +102,15 @@ function claudeNotes(c, { file, before }) {
   if (commands.length) notes.push({ kind: 'command', paths: commands.map(c.show) })
   const others = unique(claude.filter(p => p.folder !== folder && p.scope === scope && mine.some(m => m.real === p.real)).map(p => p.folder))
   if (others.length) notes.push({ kind: 'other-name', names: others })
-  if (scope === 'repo') {
-    if (realOf(project.root) !== project.mainReal) notes.push({ kind: 'this-worktree' })
-    else if (hasWorktrees(project)) notes.push({ kind: 'all-worktrees' })
-    if (project.inRepo && !isThere(file) && c.once('untracked', () => spawnSync('git', ['-C', project.root, 'check-ignore', '-q', '--', file], { stdio: 'ignore', timeout: 2000 }).status === 1)) notes.push({ kind: 'untracked', file: c.show(file) })
-  }
+  if (scope === 'repo') notes.push(...localNotes(c, file))
+  return notes
+}
+/** What is to be known about the settings of a project that are not shared. */
+export function localNotes(c, file) {
+  const { project } = c, notes = []
+  if (realOf(project.root) !== project.mainReal) notes.push({ kind: 'this-worktree' })
+  else if (hasWorktrees(project)) notes.push({ kind: 'all-worktrees' })
+  if (project.inRepo && !isThere(file) && c.once('untracked', () => spawnSync('git', ['-C', project.root, 'check-ignore', '-q', '--', file], { stdio: 'ignore', timeout: 2000 }).status === 1)) notes.push({ kind: 'untracked', file: c.show(file) })
   return notes
 }
 /** Commands of Claude Code with the name of the skill. */
