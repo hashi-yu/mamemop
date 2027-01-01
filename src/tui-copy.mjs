@@ -282,7 +282,7 @@ export const KEYS = [
   ['p', 'Only this project, or all of this Mac'],
   ['/', 'Search the list you are in, or everything from the first column'],
   ['f', 'Preview a fix. Nothing changes until you confirm'],
-  ['o', 'Turn a skill on or off at once. A group asks first'],
+  ['o', 'Turn a skill on or off at once. A group asks first, MCP too'],
   ['d', 'Delete a skill, after a preview'],
   ['u', 'Undo the last change'],
   ['t', 'Next theme, saved for next time'],
@@ -430,6 +430,17 @@ export const MCP = {
   whereAbove: file => `${file}, parent folder`,
   where: (file, own, inRepo) => `${file}, ${own ? `this ${inRepo ? 'project' : 'folder'}` : 'all projects'}`,
   neverOpened: 'This part of the file sits beside your chat history, so it is not opened here.',
+}
+// Turning one on or off. What both previews say is in TOGGLE.
+export const MCP_TOGGLE = {
+  title: (action, name) => `Turn ${action} MCP server "${name}"`,
+  done: (action, name) => `Turned ${action} MCP server "${name}"`,
+  allProjects: 'All projects',
+  newChats: 'New chats use this. A tool that is open now may need a restart.',
+  goBack: 'Press Esc to go back.',
+  note: {
+    'stays-elsewhere': d => `Another file has this server ${d.action === 'off' ? 'on' : 'off'} too, and stays as it is: ${d.paths.join(', ')}.`,
+  },
 }
 
 export const APP_STATE = { installed: 'installed', checking: 'checking…', missing: 'not installed', 'running-no-app': 'running, app not found' }

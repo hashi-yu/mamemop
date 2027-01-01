@@ -13,10 +13,11 @@ import { editCodexSkills } from './codex-app.mjs'
 
 /**
  * What a change to settings can also have: agent, the tool that they belong to.
- * @typedef {{ via: 'json', file: string, path: string[], before: any, after: any, jsonc?: boolean }} JsonChange   undefined: the key is not there. jsonc: comments and trailing commas are allowed
+ * @typedef {{ via: 'json', file: string, path: string[], before: any, after: any, jsonc?: boolean, of?: string[] }} JsonChange   undefined: the key is not there. jsonc: comments and trailing commas are allowed. of: the entry that the key is about. An undo never makes it again
  * @typedef {{ via: 'opencode-rule', file: string, rule: { action: string, resource: string, effect: string }, before: number, after: number }} OpenCodeRuleChange   how often this rule is in the list: one more goes to the end, one less is the last one
  * @typedef {{ via: 'codex-skill', file: string, skill: string, before: boolean, after: boolean, cwd?: string }} CodexSkillChange   skill: a SKILL.md
  * @typedef {{ via: 'toml-table', file: string, header: string, block: string }} TomlTableChange      takes this table out
+ * @typedef {{ via: 'toml-bool', file: string, header: string, key: string, before: boolean | undefined, after: boolean | undefined }} TomlBoolChange   a switch in this table. undefined: the key is not there
  * @typedef {{ via: 'codex-rule', file: string, block: string }} CodexRuleChange                     takes every [[skills.config]] table that reads like this out
  * @typedef {{ via: 'tree', from: string, identity: object }} TreeChange                             moves a folder or a link into the record. identity: an identityOf(). A record also has `to`
  * @typedef {{ via: 'path', path: string, before?: string, after: { kind: 'absent' } | { kind: 'symlink', target: string } }} PathChange   before: a stateOf()
@@ -148,7 +149,8 @@ const TOML = Object.fromEntries(Object.entries({
   plain: String.raw`(?:true|false|[+-]?(?:inf|nan)|0x${HEX}(?:_?${HEX})*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*|(?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:[Tt ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?)|(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|[+-]?(?:0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?)(?=[\s,\]}#]|$)`,
 }).map(([name, source]) => [name, new RegExp(source, 'y')]))
 /**
- * Reads a whole TOML 1.1 text the way a program that uses it would, and gives its table headers: [{ line, array, keys }].
+ * Reads a whole TOML 1.1 text the way a program that uses it would, and gives its table headers: [{ line, array, keys, end, sets }]. end: where the header stops.
+ * sets: the keys that are set right in this table, as [{ keys, start, from, end }], with where the line of each starts to say something, and where its value is.
  * Throws for wrong syntax, and for a table or a key that is there twice, however it is spelled.
  */
 function readToml(text) {
@@ -168,9 +170,10 @@ function readToml(text) {
     return out
   }
   function assign(at) {
-    const path = keys(), last = path.pop()
+    const start = i, path = keys(), all = [...path], last = path.pop()
     if (!is('=')) wrong()
     take('space')
+    const from = i
     for (const k of path) {
       const next = at.inside.get(k) ?? table('dotted')
       if (next.how !== 'dotted') wrong()
@@ -178,6 +181,7 @@ function readToml(text) {
     }
     if (at.inside.has(last)) wrong()
     value(); at.inside.set(last, { how: 'value' })
+    return { keys: all, start, from, end: i }
   }
   function value() {
     if (is('[')) {
@@ -201,13 +205,14 @@ function readToml(text) {
     here = array || !there ? table('header') : Object.assign(there, { how: 'header' })
     at.inside.set(last, array ? { how: 'array', newest: here } : here)
     for (; counted < start; counted++) if (text[counted] === '\n') line++
-    headers.push({ line, array, keys: path })
+    headers.push({ line, array, keys: path, end: i, sets: [] })
   }
   while (i < text.length) {
     if (take('lineEnd') !== null) continue
     take('space')
     const start = i
-    is('[') ? header(start) : assign(here)
+    if (is('[')) header(start)
+    else { const set = assign(here); headers.at(-1)?.sets.push(set) }
     if (take('lineEnd') === null) wrong()
   }
   return headers
@@ -235,9 +240,9 @@ export function tomlSections(text) {
 /** The same table, however its name is spelled: with spaces around the dots, or with other quotes. */
 function sameHeader(a, b) {
   if (a === b) return true
-  const x = headerOf(a), y = headerOf(b)
-  return x !== null && y !== null && x.array === y.array && same(x.keys, y.keys)
+  return sameTable(headerOf(a), headerOf(b))
 }
+const sameTable = (x, y) => x !== null && y !== null && x.array === y.array && same(x.keys, y.keys)
 const tableAt = (toml, header) => toml.sections.find(s => sameHeader(s.header, header))
 /** A byte order mark belongs to the file, not to the line that happens to be the first. */
 const splitBom = text => text.startsWith('\uFEFF') ? ['\uFEFF', text.slice(1)] : ['', text]
@@ -258,6 +263,31 @@ function putTableBack(text, header, old) {
   const line = after ? after.end : now.sections[0]?.start ?? now.lines.length, before = now.lines.slice(0, line)
   if (before.length && !before.at(-1).endsWith('\n')) before.push(eol)
   return bom + [...before, ...block, ...now.lines.slice(line)].join('')
+}
+
+/** Where a switch is, or would go: { table, set }. Text in a comment or in a longer string is never taken for it. */
+function boolAt(text, { header, key }) {
+  const wanted = headerOf(header), tables = readToml(text).filter(h => sameTable(h, wanted))
+  if (tables.length !== 1) throw new Error('does not have this table, or has it more than once')
+  const set = tables[0].sets.find(s => s.keys[0] === key)
+  if (set && (set.keys.length > 1 || !/^(?:true|false)$/.test(text.slice(set.from, set.end)))) throw new Error(`has something else than true or false for "${key}"`)
+  return { table: tables[0], set }
+}
+/** true, false, or undefined when it is not set. Throws when that is not clear. */
+export function tomlSwitch(text, c) { const { set } = boolAt(text, c); return set && text.slice(set.from, set.end) === 'true' }
+/** A new switch goes right below the header. When one goes away, a comment beside it stays. */
+function writeBool(text, c, value) {
+  const { table, set } = boolAt(text, c), lineStart = at => text.lastIndexOf('\n', at - 1) + 1, lineEnd = at => { const end = text.indexOf('\n', at); return end < 0 ? text.length : end }
+  if (value !== undefined) {
+    if (set) return text.slice(0, set.from) + value + text.slice(set.end)
+    const end = lineEnd(table.end), at = text[end - 1] === '\r' ? end - 1 : end, eol = end < text.length ? text.slice(at, end + 1) : text.includes('\r\n') ? '\r\n' : '\n'
+    const near = table.sets[0]?.start ?? table.end, indent = /^[ \t]*/.exec(text.slice(lineStart(near)))[0]
+    return `${text.slice(0, at)}${eol}${indent}${c.key} = ${value}${text.slice(at)}`
+  }
+  if (!set) return text
+  const end = lineEnd(set.end), start = lineStart(set.start)
+  if (text.slice(set.end, end).trim()) return text.slice(0, set.start) + text.slice(set.end).replace(/^[ \t]+/, '')
+  return end < text.length ? text.slice(0, start) + text.slice(end + 1) : text.slice(0, start).replace(/\r?\n$/, '') // the last line takes the line end in front of it along
 }
 
 // ---- rules for skills in the settings of Codex ----
@@ -320,6 +350,7 @@ const VIA = {
     was: c => c.before, becomes: c => c.after,
     read: (text, c) => getJson(text, c.path, c),
     write(text, c, value, old) {
+      if (old !== undefined && c.of && getJson(text, c.of, c) === undefined) throw new Error('was edited after this change, and what it was about is not there any more')
       let next = setJson(text, c.path, value, c)
       // Objects that the change had to create go away with it, once they are empty.
       if (old !== undefined && value === undefined) for (let n = c.path.length - 1; n > 0; n--) {
@@ -343,6 +374,11 @@ const VIA = {
     was: c => c.block.trimEnd(), becomes: () => undefined,
     read(text, c) { const toml = tomlSections(text), at = tableAt(toml, c.header); return at && toml.block(at) },
     write: (text, c, value, old) => value === undefined ? removeTable(text, c.header) : putTableBack(text, c.header, old),
+  },
+  'toml-bool': {
+    toml: true,
+    was: c => c.before, becomes: c => c.after,
+    read: tomlSwitch, write: writeBool,
   },
   'codex-rule': {
     toml: true,

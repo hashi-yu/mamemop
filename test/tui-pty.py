@@ -2484,6 +2484,52 @@ def mcp_differs(cols, rows):
     return out, {}, {}
 
 
+def mcp_toggle(cols, rows):
+    """o on an MCP server always asks first, y turns it off on the same row, and one u gives every byte back. A file that a project shares is refused."""
+    tag = f'MCP toggle {cols}x{rows}'; out, ok = checks(tag)
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-mcp-toggle-{cols}-{rows}'))
+    at = lambda rel: os.path.join(home, rel)
+    secrets['cursor env'] = ''.join(random.Random(48).choice(string.ascii_letters + string.digits) for _ in range(32))
+    write(at('.cursor/mcp.json'), json.dumps({'mcpServers': {'docs': {'command': 'npx', 'env': {'DOCS_API_KEY': secrets['cursor env']}}}}, indent=2))
+    write(at('projects/app/.cursor/mcp.json'), json.dumps({'mcpServers': {'shared': {'command': 'npx'}}}))
+    config, local, backups = at('.codex/config.toml'), at('projects/app/.claude/settings.local.json'), at('.mamemop-backups')
+    CURSOR, CODEX, REPO, OWN, HOME_WEB = 'mcp:~/.cursor/mcp.json#docs', 'mcp:~/.codex/config.toml#local', 'mcp:~/projects/app/.mcp.json#repo-web', 'mcp:~/projects/app/.cursor/mcp.json#shared', 'mcp:~/.claude.json#home-web'
+    original = contents(home)
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=at('projects/app')) as a:
+        state = lambda id_: a.states_().get(id_)
+        offers = lambda: next((k for k in a.keys_shown() if k.startswith('o ')), None)
+        untouched = lambda: contents(home) == original and not os.path.exists(backups)
+        a.ready().open('cat:mcp')
+        for id_, name, tool, scope_, file, change, done in (
+                (CURSOR, 'docs', 'Cursor', 'All projects', '~/.cursor/mcp.json', 'mcpServers.docs.disabled: not set → true', lambda: json.loads(read(at('.cursor/mcp.json')))['mcpServers']['docs'].get('disabled') is True),
+                (CODEX, 'local', 'Codex', 'All projects', '~/.codex/config.toml', 'mcp_servers.local.enabled: not set → false', lambda: '[mcp_servers.local]\nenabled = false\n' in read(config)),
+                (REPO, 'repo-web', 'Claude Code', 'This project (app)', '~/projects/app/.claude/settings.local.json', 'disabledMcpjsonServers: ["home-tool"] → ["home-tool","repo-web"]', lambda: json.loads(read(local))['disabledMcpjsonServers'] == ['home-tool', 'repo-web'])):
+            a.ready().goto_first().goto(id_)
+            ok(f'{name}: the footer offers to turn it off, and no key is cut', offers() == 'o turn off' and state(id_) == 'on' and not a.st.get('footCut'), a.keys_shown())
+            a.key(b'o').ready(); snapshot(a, f'mcp-toggle-{name}'); t = a.text()
+            ok(f'{name}: o asks first and says what would change, where, and where the undo copy goes', a.st['page'] == 'change:preview' and all(a.says(x) for x in ('Nothing has changed yet', f'Turn off MCP server "{name}"', tool, scope_, file, change, '~/.mamemop-backups', 'private values', 'may need a restart')) and untouched(), t)
+            a.key(TAB).key(ENTER); ok(f'{name}: Tab and Enter do nothing here, and Tab is not offered', a.text() == t and 'Tab tools' not in a.keys_shown() and 'y apply' in a.keys_shown() and untouched(), a.text())
+            a.key(ESC).ready(); ok(f'{name}: Esc changes nothing', a.st['phase'] == 'idle' and a.st['sel'] == id_ and untouched(), a.text())
+            a.key(b'o').ready().key(b'y').ready(); snapshot(a, f'mcp-toggle-{name}-off')
+            ok(f'{name}: y turns it off, on the same row of the list', done() and a.st['phase'] == 'idle' and a.st['sel'] == id_ and state(id_) == 'off' and offers() == 'o turn on' and a.bean() == 'Turned off. Press u to undo it.' and 'u undo' in a.keys_shown(), a.text())
+            ok(f'{name}: one undo copy, for this user only', len(os.listdir(backups)) == 1 and os.stat(backups).st_mode & 0o077 == 0)
+            a.key(b'u').ready(); ok(f'{name}: one u gives every byte back', a.st['phase'] == 'idle' and a.st['sel'] == id_ and state(id_) == 'on' and untouched(), a.text())
+        a.goto_first().goto(CURSOR).key(b'o').ready().key(b'y').ready().key(b'o').ready(); ok('a server that is off can be turned on', a.says('Turn on MCP server "docs"') and a.says('mcpServers.docs.disabled: true → not set'), a.text())
+        a.key(b'y').ready(); ok('and is on again', state(CURSOR) == 'on' and a.bean() == 'Turned on. Press u to undo it.', a.text())
+        a.key(b'u').ready().key(b'u').ready()
+        if a.st['phase'] == 'preview':  # an older change is shown before it is undone
+            a.key(ENTER).ready().key(ESC).ready()
+        ok('both are undone', untouched(), a.text())
+        for id_, why, file in ((OWN, 'shared by everyone in this project', '~/projects/app/.cursor/mcp.json'), (HOME_WEB, 'It can only turn servers from a .mcp.json file on or off', '~/.claude.json')):
+            a.goto_first().goto(id_).key(b'o').ready(); snapshot(a, 'mcp-toggle-refused-' + re.sub(r'\W+', '-', id_)); t = a.text()
+            ok(f'{id_}: refused, with the reason and the file', a.st['page'] == 'change:preview' and all(a.says(x) for x in ('This cannot be done here', why, file, 'Press Esc to go back')) and 'y apply' not in a.keys_shown(), t)
+            a.key(b'y').key(TAB); ok(f'{id_}: and y does nothing', a.text() == t and untouched(), a.text()); a.key(ESC).ready()
+        a.home().open('cat:memory', 'memory:codex').goto(CODEX); ok('in the chat memory o is not offered for a server', offers() is None and a.key(b'o').st['phase'] == 'idle', a.keys_shown())
+        ok('q exits 0', a.finish() == 0); ok('0 banned words', not banned(a), banned(a)); out.update(a.verdicts(tag))
+    ok('0 changes under HOME at the end', untouched())
+    return out, {}, {}
+
+
 def same_names(cols, rows):
     """MCP servers and files with the same name: no two rows under one heading may read the same, and nothing that tells them apart is cut."""
     tag = f'same names {cols}x{rows}'; out, ok = checks(tag)
@@ -4109,6 +4155,7 @@ SCENARIO_DOCS = {
     'chat_memory': '110x30 and 160x45 (--size picks one): chat memory per tool, against the disk and mamemop bloat',
     'mcp_servers': '110x30 and 160x45 (--size picks one): MCP servers of all 6 tools, grouped, opened and redacted',
     'mcp_differs': '110x30 and 160x45 (--size picks one): the same MCP server set up differently, compared and redacted',
+    'mcp_toggle': '110x30 and 160x45 (--size picks one): o previews an MCP server on or off, only y applies it, one u gives every byte back, and shared files are refused',
     'same_names': '110x30 and 160x45 (--size picks one): MCP servers and files with the same name never read the same',
     'tool_files': '110x30 and 160x45 (--size picks one): add-ons, shared skills, instructions and what is off, per tool',
     'changes': '110x30 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
@@ -4241,6 +4288,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         ]),
         group('mcp_differs', 'the same MCP server in several places', [
             task('mcp_differs', mcp_differs, c, r, size=(c, r)) for c, r in sizes
+        ]),
+        group('mcp_toggle', 'o: an MCP server on or off', [
+            task('mcp_toggle', mcp_toggle, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('same_names', 'servers and files with the same name', [
             task('same_names', same_names, c, r, size=(c, r)) for c, r in sizes
@@ -4396,6 +4446,7 @@ TASK_WEIGHTS = {
     'chat_memory': {(110, 30): 7.0, (160, 45): 9.0},
     'mcp_servers': {(110, 30): 3.0, (160, 45): 4.0},
     'mcp_differs': {(110, 30): 3.0, (160, 45): 4.0},
+    'mcp_toggle': {(110, 30): 6.0, (160, 45): 7.0},
     'same_names': {(110, 30): 3.0, (160, 45): 5.0},
     'tool_files': {(110, 30): 3.0, (160, 45): 4.0},
     'changes': {(110, 30): 41.0, (160, 45): 43.0},

@@ -288,6 +288,16 @@ function compare(rows, parts, isHere) {
 }
 
 // ---- where each format keeps its servers: [[key of the file, servers by name]] ----
+const openCodeNested = doc => { const at = isObject(doc.mcp) ? doc.mcp.servers : null; return isObject(at) && !describesServer(at) && !hasSwitch(at) ? at : {} }
+/** Every place where settings of OpenCode list this server. With more than one, which of them counts is not for us to say. */
+export function openCodePaths(doc, name) {
+  const at = (from, isOne = () => true) => isObject(from) && Object.hasOwn(from, name) && isObject(from[name]) && isOne(from[name])
+  return [
+    ...(at(openCodeNested(doc)) ? [['mcp', 'servers', name]] : []),
+    ...(at(doc.mcp, def => describesServer(def) || hasSwitch(def)) ? [['mcp', name]] : []),
+    ...(at(doc.mcpServers) ? [['mcpServers', name]] : []),
+  ]
+}
 const mcpServers = doc => isObject(doc.mcpServers) ? [['mcpServers', doc.mcpServers]] : []
 const FORMATS = {
   mcpServers,
@@ -295,7 +305,7 @@ const FORMATS = {
   bare: doc => isObject(doc.mcpServers) ? mcpServers(doc) : [[null, doc]],
   // mcp.servers.<name>, the older mcp.<name>, or both. "servers" can also be the name of an older entry.
   opencode: doc => {
-    const mcp = isObject(doc.mcp) ? doc.mcp : {}, nested = isObject(mcp.servers) && !describesServer(mcp.servers) && !hasSwitch(mcp.servers) ? mcp.servers : {}
+    const mcp = isObject(doc.mcp) ? doc.mcp : {}, nested = openCodeNested(doc)
     const older = Object.entries(mcp).filter(([name, def]) => isObject(def) && !Object.hasOwn(nested, name) && (describesServer(def) || hasSwitch(def)))
     return [['mcp', { ...nested, ...Object.fromEntries(older) }], ...mcpServers(doc)]
   },
@@ -341,6 +351,8 @@ const PROJECT = [
   { agent: 'antigravity', format: 'mcpServers', file: '.agents/mcp_config.json', blankOk: true },
   { agent: 'pi', format: 'mcpServers', file: '.pi/mcp.json' },
 ]
+/** Every settings file of a project that can list servers, for all tools. All of them are shared, apart from Claude Code's settings.local.json. */
+export const PROJECT_MCP_FILES = PROJECT.map(source => source.file)
 const LAYERED = new Set(['codex', 'opencode', 'pi']) // here a project entry can change a global server without repeating it
 // Global files named in the default home layout, resolved through each tool's config root override.
 const homeFile = (home, rel) => {
@@ -352,19 +364,27 @@ const homeFile = (home, rel) => {
 
 /** Is `dir` the folder `inner`, or around it? */
 const holds = (dir, inner) => { const way = path.relative(dir, inner); return way !== '..' && !way.startsWith('..' + path.sep) }
+/** Where a .mcp.json above a project can be, the closest first: [{ file, dir, real: the same under its real name }]. The home folder and everything above it belong to no project, so the search ends there. */
+export function parentMcpPaths({ home, root }) {
+  const out = [], homeReal = realOf(home)
+  for (let dir = path.dirname(realOf(root)); !holds(dir, homeReal); dir = path.dirname(dir)) { // the top folder holds every home, so this always ends
+    const shown = holds(homeReal, dir) ? path.join(home, path.relative(homeReal, dir)) : dir // under the name of the home folder that ~ stands for
+    out.push({ file: path.join(shown, '.mcp.json'), dir: shown, real: path.join(dir, '.mcp.json') })
+  }
+  return out
+}
 /**
  * The .mcp.json files that Claude Code also reads in the folders above a project: [{ file, dir, text, real, doc, plain }], the one closest to the project last.
- * The home folder and everything above it belong to no project, so the search ends there. A file that is also a global one or one of the project's own, or is there twice, is left out.
+ * A file that is also a global one or one of the project's own, or is there twice, is left out.
  */
 export function parentMcpFiles({ home, root, json = jsonReader() }) {
-  const out = [], homeReal = realOf(home)
+  const out = []
   const seen = new Set([...GLOBAL.map(source => source.file), '.claude/settings.local.json'].map(rel => realOf(homeFile(home, rel))).concat(PROJECT.filter(source => source.agent === 'claude-code').map(source => realOf(path.join(root, source.file)))))
-  for (let dir = path.dirname(realOf(root)); !holds(dir, homeReal); dir = path.dirname(dir)) { // the top folder holds every home, so this always ends
-    const found = json(path.join(dir, '.mcp.json'))
+  for (const { file, dir, real } of parentMcpPaths({ home, root })) {
+    const found = json(real)
     if (!found || seen.has(found.real)) continue
     seen.add(found.real)
-    const shown = holds(homeReal, dir) ? path.join(home, path.relative(homeReal, dir)) : dir // under the name of the home folder that ~ stands for
-    out.unshift({ ...found, file: path.join(shown, '.mcp.json'), dir: shown })
+    out.unshift({ ...found, file, dir })
   }
   return out
 }
