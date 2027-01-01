@@ -115,8 +115,24 @@ function isSecretParam(raw) {
   try { name = decodeURIComponent(raw) } catch { return true }
   return [name, ...name.split(/[[\]]+/)].some(part => isSecretName(part) || /^(?:sig|signature|code|password)$/i.test(part))
 }
-// The last @ before the end of the authority separates the login from the host.
-const USERINFO = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)[^/?#\s"'`<>]+@/gi
+
+// A raw ? or # can split a password. A numeric prefix is ambiguous on a
+// single-label host: prefer hiding user:12#rest@host to showing part of a login.
+export function looksLikeLogin(authority, followedByPath = false) {
+  const match = /^(\[[^\]]+\]|[^:[]*):([\s\S]*)$/.exec(authority)
+  if (!match) return false
+  const [, host, port] = match
+  if (/^\$\{[A-Za-z_]\w*\}$/.test(port)) return false
+  return !/^\d+$/.test(port) || Number(port) > 65535 || !followedByPath && !/\.|^localhost$|^\[/i.test(host)
+}
+
+// Normally the last @ in the authority ends the login. Only extend the
+// match through a query or fragment when the preceding text looks like a login.
+const URL_HEAD = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/?#\s"'<>]+)([?#][^/\s"'<>@]*@)?/gi
+function loginEnd(authority, tail) {
+  const at = authority.lastIndexOf('@') + 1
+  return tail && looksLikeLogin(authority.slice(at)) ? authority.length + tail.length : at
+}
 
 // A semicolon or a nested question mark may introduce a secret, but never ends its value.
 function secretValueStart(param) {
@@ -133,7 +149,8 @@ function hasEncodedSecret(text) {
   for (let depth = 0; /%[\da-f]{2}/i.test(text); depth++) {
     if (depth === 2) return true
     try { text = decodeURIComponent(text) } catch { return true }
-    if (text.search(USERINFO) >= 0 || secretValueStart(text)) return true
+    if (secretValueStart(text)) return true
+    for (const [, , authority, tail] of text.matchAll(URL_HEAD)) if (loginEnd(authority, tail)) return true
   }
   return false
 }
@@ -179,7 +196,7 @@ function redactUrl(origin, rest, hide) {
   return origin + rest.replace(/([/?&#=])([^/?&#=]+)/g, (m, separator, raw) => {
     let value
     try { value = decodeURIComponent(raw) } catch { return separator + hide(REDACTED) }
-    return opaque.test(value) || SHAPES.some(shape => value.search(shape) >= 0) ? separator + hide(REDACTED) : m
+    return hasEncodedSecret(raw) || opaque.test(value) || SHAPES.some(shape => value.search(shape) >= 0) ? separator + hide(REDACTED) : m
   })
 }
 
@@ -412,12 +429,21 @@ function scrub(text, { names = true } = {}) {
     .replace(/((?:^|\s)(?:-u|--user)(?:\s+|=)["']?)([^\s"':]+:[^\s"']+)/g, (m, head) => hide(head, REDACTED))
   // Mask whole values before URL segments so a partial marker cannot hide a secret suffix.
   out = out
-    .replace(USERINFO, (m, scheme) => hide(scheme, REDACTED, '@'))
+    .replace(URL_HEAD, (m, scheme, authority, tail) => {
+      const end = loginEnd(authority, tail)
+      return end ? hide(scheme, REDACTED, '@', m.slice(scheme.length + end)) : m
+    })
     // An apostrophe inside a query value is data. Keep closing quotes at word boundaries.
     .replace(/([?&#;](?:[\w.%[\]-]{1,180}=)?)(?:[^&#\s"'<>]|<REDACTED>@|'(?![,;)|}\]]*(?:[&#\s"<>]|$)))+/g, (param, head) => {
+      // A name can itself be an encoded URL. Never copy an undecodable name.
+      if (head.includes('%')) {
+        try { decodeURIComponent(head) } catch { return hide(head[0], REDACTED) }
+        if (hasEncodedSecret(head) || /%(?:25)*3d/i.test(head)) return hide(head[0], REDACTED)
+      }
       const at = secretValueStart(param)
       const visible = at ? param.slice(0, at) : param
-      if (hasEncodedSecret(visible)) return hide(/%(?:25)*3d/i.test(head) ? head[0] : head, REDACTED)
+      // Nameless text can be a Git format such as %h;%ad. Look for URL delimiters first.
+      if ((head.length > 1 || /%(?:25)*(?:23|26|2f|3[abdf]|40)/i.test(visible)) && hasEncodedSecret(visible)) return hide(head, REDACTED)
       return at ? hide(visible, REDACTED) : param
     })
     .replace(/\b((?:https?|wss?):\/\/(?:<REDACTED>@)?[^/?#\s"'<>]*)((?:[^\s"'<>]|<REDACTED>|'(?=\S))*)/gi, (m, origin, rest) => redactUrl(origin, rest, hide))

@@ -419,6 +419,53 @@ test('only the last @ in the authority separates URL credentials from the host',
   }
 })
 
+function checkUrlPreviews(url, expected) {
+  assert.equal(redactInline(url), expected)
+  for (const [file, format] of [['url.json', s => JSON.stringify({ url: s }, null, 2)], ['url.toml', s => `url = "${s}"`], ['url.md', s => `See ${s} here`]]) {
+    const result = preview(file, format(url))
+    assert.equal(result.text, format(expected))
+    assert.equal(result.redactedCount > 0, url !== expected)
+  }
+}
+
+test('URL passwords can contain raw query, fragment and backtick characters', () => {
+  for (const password of ['FIXA#FIXB', 'FIXA?FIXB', '12#FIXB', '12?FIXB']) {
+    checkUrlPreviews(`postgres://admin:${password}@db.example.org/app`, `postgres://${REDACTED}@db.example.org/app`)
+  }
+  checkUrlPreviews('https://user:FIXA`FIXB@example.org/mcp', `https://${REDACTED}@example.org/mcp`)
+  for (const host of ['example.org:8080', 'localhost:3000', 'example.org:${PORT}', '[::1]:8443']) {
+    const url = `https://${host}?a=1@tail`
+    checkUrlPreviews(url, url)
+  }
+})
+
+test('encoded logins in parameter names are hidden with their values', () => {
+  const login = encodeURIComponent('https://user:FIXA@foo.org')
+  for (const name of [login, encodeURIComponent(login), 'bad%ZZname', 'bad%FF']) {
+    checkUrlPreviews(`https://example.org/go?${name}=1&page=2`, `https://example.org/go?${REDACTED}&page=2`)
+  }
+})
+
+test('Git pretty formats are plain text even when they resemble percent codes', () => {
+  for (const format of ['%h;%ad;%ae;%s', '%h#%ad', '%h;%an;%cd']) {
+    const command = `git log --pretty=format:"${format}"`
+    const result = preview('commands.md', command)
+    assert.equal(result.text, command)
+    assert.equal(result.redactedCount, 0)
+  }
+  for (const tail of ['?%3Ftoken%3DFIXA', '#https%3A%2F%2Fuser%3AFIXA%40foo.org']) {
+    checkUrlPreviews('https://example.org/' + tail, 'https://example.org/' + tail[0] + REDACTED)
+  }
+})
+
+test('encoded addresses in path segments hide logins and secret parameters', () => {
+  const base = 'https://example.org/go/'
+  for (const inner of ['https://user:FIXA@foo.org?token=FIXB', 'https://foo.org?token=FIXB']) {
+    checkUrlPreviews(base + encodeURIComponent(inner), base + REDACTED)
+  }
+  checkUrlPreviews(base + 'hello%20world', base + 'hello%20world')
+})
+
 test('encoded addresses in query and fragment values hide logins and secret parameters', () => {
   const nested = 'https://foo.org/mcp'
   for (const inner of [nested + '?token=FIXTURE_KEY', nested + '#api%5Fkey=FIXTURE_KEY',

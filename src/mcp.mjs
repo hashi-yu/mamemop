@@ -3,7 +3,7 @@
 // and of environment settings only the names are kept. Arguments are compared in memory, and only the word "arguments" comes out.
 import fs from 'node:fs'
 import path from 'node:path'
-import { isBlockedCredentialFile, isSecretName, redactInline, REDACTED, shellWords } from './redact.mjs'
+import { isBlockedCredentialFile, isSecretName, looksLikeLogin, redactInline, REDACTED, shellWords } from './redact.mjs'
 import { isToml, tomlSections } from './changes.mjs'
 import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 
@@ -204,6 +204,7 @@ function redactTarget(address, command) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
     try {
       const u = new URL(raw)
+      if ((u.search.includes('@') || u.hash.includes('@')) && looksLikeLogin(u.host)) return REDACTED
       const base = redactInline(`${u.protocol}//${u.host}${u.pathname}`)
       return u.search ? `${base}?<redacted>` : base
     } catch {
@@ -216,9 +217,16 @@ function redactTarget(address, command) {
 }
 /** An address as the screen shows it: the names in its query and fragment stay, every value there is hidden. A placeholder such as ${PORT} stays too. */
 function shownAddress(raw) {
-  const [, base, query] = /^([^?#]*)([\s\S]*)$/.exec(redactInline(raw.trim()))
-  // A remaining @ outside a masked login can be a malformed or scheme-less login.
-  if (base.replace(/^[a-z][a-z0-9+.-]*:\/\/<REDACTED>@/i, '').includes('@')) return REDACTED
+  raw = raw.trim()
+  const address = redactInline(raw)
+  // Inspect the first segment even for an incomplete scheme. Later @ signs
+  // are normal in scoped paths unless a password appears to have been split.
+  const rest = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)
+    ? address.replace(/^[a-z][a-z0-9+.-]*:\/\/+(?:<REDACTED>@)?/i, '')
+    : raw.replace(/^(?:[a-z][a-z0-9+.-]*:)?\/+/i, '')
+  const [authority] = rest.split(/[/?#]/, 1)
+  if (authority.includes('@') || rest.includes('@') && looksLikeLogin(authority, rest[authority.length] === '/')) return REDACTED
+  const [, base, query] = /^([^?#]*)([\s\S]*)$/.exec(address)
   return base + query.replace(/([?&#])([\w.%[\]-]{1,180}=(?=[^=&#]))?([^&#]+)/g, (m, mark, name = '', value) =>
     mark + name + (/^\$\{[A-Za-z_]\w*\}$/.test(value) ? value : REDACTED))
 }

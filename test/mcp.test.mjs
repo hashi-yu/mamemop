@@ -491,6 +491,48 @@ test('MCP addresses keep @ in the query or fragment separate from the login', t 
   for (const out of [JSON.stringify(h.read()), JSON.stringify(h.tui()), h.cli('mcp', '--all'), h.cli('json')]) assert.doesNotMatch(out, /FIXTURE/)
 })
 
+function checkAddresses(t, shown) {
+  const h = setup(t, { 'app/.mcp.json': { mcpServers: Object.fromEntries(Object.keys(shown).map((url, i) => ['s' + i, { url }])) } })
+  const { rows } = h.read()
+  assert.deepEqual(rows.map(r => r.connects), Object.values(shown))
+  assert.doesNotMatch(JSON.stringify(rows), /FIXA|FIXB/)
+}
+
+test('scoped MCP paths keep their @ without exposing logins split by a slash', t => {
+  checkAddresses(t, {
+    'https://server.smithery.ai/@smithery-ai/github/mcp': 'https://server.smithery.ai/@smithery-ai/github/mcp',
+    'https://example.org/@scope/mcp?a=1': 'https://example.org/@scope/mcp?a=<REDACTED>',
+    'https://example.org/mcp@latest': 'https://example.org/mcp@latest',
+    'https://server:8080/@scope/mcp': 'https://server:8080/@scope/mcp',
+    'https://[::1]/mcp@latest': 'https://[::1]/mcp@latest',
+    'example.org/@scope/mcp': 'example.org/@scope/mcp',
+    'https://user:FIXA/FIXB@host': '<REDACTED>',
+  })
+})
+
+test('malformed MCP logins hide the password before a query or fragment', t => {
+  checkAddresses(t, {
+    'https:/user:FIXA#x@example.org/mcp': '<REDACTED>',
+    'user:FIXA?token=x@example.org/mcp': '<REDACTED>',
+    'user:FIXA?x@example.org/mcp': '<REDACTED>',
+    'example.org/mcp?a=abc@x': 'example.org/mcp?a=<REDACTED>',
+    'localhost:3000/mcp?a=b@c': 'localhost:3000/mcp?a=<REDACTED>',
+  })
+})
+
+test('MCP addresses hide ambiguous passwords and encoded logins while retaining ports', t => {
+  checkAddresses(t, {
+    'postgres://admin:FIXA#FIXB@db.example.org/app': 'postgres://<REDACTED>@db.example.org/app',
+    'postgres://admin:FIXA?FIXB@db.example.org/app': 'postgres://<REDACTED>@db.example.org/app',
+    'postgres://user:12#FIXB@db.example.org/app': 'postgres://<REDACTED>@db.example.org/app',
+    'https://user:FIXA`FIXB@example.org/mcp': 'https://<REDACTED>@example.org/mcp',
+    'https://example.org:8080?a=1@tail': 'https://example.org:8080?a=<REDACTED>',
+    'https://localhost:3000?a=1@tail': 'https://localhost:3000?a=<REDACTED>',
+    'https://example.org/go?https%3A%2F%2Fuser%3AFIXA%40foo.org=1': 'https://example.org/go?<REDACTED>',
+    'https://example.org/go/https%3A%2F%2Fuser%3AFIXA%40foo.org%3Ftoken%3DFIXB': 'https://example.org/go/<REDACTED>',
+  })
+})
+
 test('project settings turn off servers of a parent .mcp.json too', t => {
   const h = setup(t, { 'work/.mcp.json': servers('a', 'b', 'c'), 'work/app/.claude/settings.json': { disabledMcpjsonServers: ['a'] }, 'work/app/.claude/settings.local.json': { disabledMcpjsonServers: ['b'] }, 'work/.claude/settings.json': { disabledMcpjsonServers: ['c'] } })
   assert.deepEqual(h.read(path.join(h.home, 'work/app')).rows.map(r => [r.name, r.enabled]), [['a', false], ['b', false], ['c', true]])
