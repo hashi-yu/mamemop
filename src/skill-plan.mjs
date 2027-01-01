@@ -57,7 +57,7 @@ export function privateNote(c, file, { always = false } = {}) { // always: it is
 }
 
 /** The shared settings of this project that `file` really is, or null. A link is followed when it is written, and what others share must not change through it. */
-export function sharedAs({ project, cwd }, file) {
+function sharedAs({ project, cwd }, file) {
   const known = unique([project.root, project.mainReal, ...dirsBetween(cwd, project.root)].filter(Boolean)).map(dir => path.join(dir, '.claude/settings.json')).find(p => isSame(p, file))
   if (known) return known
   const real = realOf(file), inProject = [project.root, project.mainReal].filter(Boolean).some(dir => within(real, realOf(dir)))

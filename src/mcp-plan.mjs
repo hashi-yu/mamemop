@@ -5,9 +5,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { changedText, isToml, refusalOf, stateOf, tomlSwitch, UNREADABLE_TOML } from './changes.mjs'
 import { findProject } from './collect.mjs'
-import { fileReader, jsonReader, openCodePaths, parentMcpFiles, PROJECT_MCP_FILES, readMcp } from './mcp.mjs'
+import { fileReader, jsonReader, openCodePaths, parentMcpPaths, PROJECT_MCP_FILES, readMcp } from './mcp.mjs'
 import { isBlockedCredentialFile } from './redact.mjs'
-import { localNotes, privateNote, sharedAs } from './skill-plan.mjs'
+import { localNotes, privateNote } from './skill-plan.mjs'
 import { claudeLayers, dirsBetween, within } from './skill-state.mjs'
 
 /**
@@ -16,7 +16,7 @@ import { claudeLayers, dirsBetween, within } from './skill-state.mjs'
  * @typedef {{ ok: false, why: string, file: string|null }} Refused
  */
 
-const OFF_LIST = 'disabledMcpjsonServers', TWICE = 'lists this server in more than one place, so it is not clear which one counts'
+const OFF_LIST = 'disabledMcpjsonServers', LOCAL = '.claude/settings.local.json', TWICE = 'lists this server in more than one place, so it is not clear which one counts'
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
 const isSame = (a, b) => { try { const x = fs.statSync(a, { bigint: true }), y = fs.statSync(b, { bigint: true }); return x.dev === y.dev && x.ino === y.ino } catch { return false } }
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -42,13 +42,26 @@ function works(c, request, changes) {
   const row = serversOf(c, file, changes.reduce(changedText, old)).find(isIt(request))
   return !!row && row.enabled === (request.action === 'on')
 }
+/** Every place of a file that this project shares, whether the lists show it or not: in its folders, in those of the main worktree, and each .mcp.json above. */
+function sharedFiles({ home, cwd, project }) {
+  const own = unique([project.root, project.mainReal, ...dirsBetween(cwd, project.root)]).filter(dir => !within(realOf(home), realOf(dir))) // what is in the home folder is the user's own
+  return [...own.flatMap(dir => PROJECT_MCP_FILES.filter(rel => rel !== LOCAL).map(rel => path.join(dir, rel))), ...parentMcpPaths({ home, root: project.root }).map(f => f.file)]
+}
+/** The shared file that `file` really is, or null: two links to one file somewhere else count too. */
+const sharedAs = (c, file) => sharedFiles(c).find(p => isSame(p, file)) ?? null
+const inProject = ({ home, project }, real) => [project.root, project.mainReal].some(dir => !within(realOf(home), realOf(dir)) && within(real, realOf(dir)))
+/** What is at a path, for `seen`. Nothing is read that is, or is reached through, a file with sign-ins, and no folder is looked into. */
+function lookAt(file) {
+  if (isBlockedCredentialFile(file)) return [[file, 'closed']]
+  return unique([file, realOf(file)]).map(p => [p, fs.lstatSync(p, { throwIfNoEntry: false })?.isDirectory() ? 'folder' : stateOf(p)])
+}
 function mustBeWritable(change) { const why = refusalOf(change); if (why) throw new Refusal(change.file, why) }
 
 // ---- Claude Code: a name in the project's own settings that are not shared, and only for servers from a .mcp.json ----
 function planClaude(c, request) {
   const { refuse, show, project, home, cwd } = c, { action, name } = request
   if (realOf(project.root) === realOf(home)) refuse(project.root, 'is your home folder, so there is no project here with settings of its own')
-  const file = path.join(project.root, '.claude/settings.local.json'), real = realOf(file), shared = sharedAs(c, file) ?? (path.basename(real) !== path.basename(file) && [project.root, project.mainReal].some(dir => within(real, realOf(dir))) ? real : null)
+  const file = path.join(project.root, LOCAL), real = realOf(file), shared = sharedAs(c, file) ?? (path.basename(real) !== path.basename(file) && inProject(c, real) ? real : null)
   if (shared) refuse(file, `is the same file as ${show(shared)}, which everyone in this project shares. Please make it a file of its own first`)
   const layers = claudeLayers({ home, cwd, project }), read = jsonReader()
   if (!layers.some(l => l.file === file)) refuse(file, `does not count here: in a subfolder of a worktree, Claude Code does not read it. Start mamemop in ${show(project.root)} instead`)
@@ -85,12 +98,10 @@ const SWITCHES = {
 }
 const OFF = { enabled: false, disabled: true }
 
-/** The shared file of this project that `file` really is, or null: one of its settings files, or anything in its folder. What is in the home folder is the user's own. */
-function projectFile({ home, cwd, project }, file) {
-  const real = realOf(file), homeReal = realOf(home), roots = unique([project.root, project.mainReal]).filter(dir => !within(homeReal, realOf(dir)))
-  const own = roots.length ? unique([...roots, ...dirsBetween(cwd, project.root)]).flatMap(dir => PROJECT_MCP_FILES.map(rel => path.join(dir, rel))) : []
-  const above = parentMcpFiles({ home, root: project.root }).map(f => f.file)
-  return [...own, ...above].find(p => isSame(p, file)) ?? (roots.some(dir => within(real, realOf(dir))) ? real : null)
+/** The shared file of this project that `file` really is, or null: one of its settings files, or anything in its folder. */
+function projectFile(c, file) {
+  const real = realOf(file)
+  return sharedAs(c, file) ?? (inProject(c, real) ? real : null)
 }
 /** Is this a place that can be changed for the user alone? That is said before anything else. */
 function mayChange(c, { agent, scope, file }) {
@@ -121,7 +132,7 @@ function codexOptions({ refuse }, { action, name, file }) {
 function jsonOptions({ refuse }, { action, agent, name, file }) {
   const jsonc = agent === 'opencode' || /(?:^|[\\/])\.gemini[\\/]settings\.json$/.test(file), doc = jsonReader()(file, { comments: jsonc })?.doc, { key, paths } = SWITCHES[agent](doc, name)
   if (paths.length !== 1) refuse(file, TWICE)
-  const [at] = paths, def = at.reduce((o, k) => o[k], doc), change = (key, after) => ({ via: 'json', agent, file, path: [...at, key], before: def[key], after, ...(jsonc && { jsonc }) })
+  const [at] = paths, def = at.reduce((o, k) => o[k], doc), change = (key, after) => ({ via: 'json', agent, file, path: [...at, key], of: at, before: def[key], after, ...(jsonc && { jsonc }) })
   for (const k of Object.keys(OFF)) if (def[k] !== undefined && typeof def[k] !== 'boolean') refuse(file, `has something else than true or false for "${k}"`)
   if (action === 'off') return [[change(key, OFF[key])]]
   const off = Object.keys(OFF).filter(k => def[k] === OFF[k]) // one that was written by hand can be either
@@ -143,7 +154,7 @@ export function planMcp(request, where = {}) {
     const changes = options.find(changes => works(c, request, changes))
     if (!changes) c.refuse(options[0][0].file, 'cannot be changed so that it takes effect')
     const target = changes[0].file, all = [...notes, ...privateNote(c, target, { always: true })]
-    const seen = unique([file, target, ...read].flatMap(f => [f, realOf(f)])).map(f => [f, isBlockedCredentialFile(f) ? 'closed' : stateOf(f)])
+    const seen = unique([file, target, ...read]).flatMap(lookAt)
     return { ok: true, label: `mcp-${action}`, changes, notes: all, seen: JSON.parse(JSON.stringify([changes, all, seen])) }
   } catch (err) {
     if (err instanceof Refusal) return err.answer

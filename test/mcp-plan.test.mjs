@@ -96,6 +96,15 @@ test('Claude Code: settings that are really a shared file, or make no sense, are
   fs.unlinkSync(l.at(LOCAL)); l.put('keys/.credentials.json', { disabledMcpjsonServers: [] }); l.link(l.at('keys/.credentials.json'), LOCAL); l.refused(LOCAL, /cannot be read/, 'off', MCP)
 })
 
+test('Claude Code: settings that are a .mcp.json above the project, or the same file somewhere else, are refused', t => {
+  const l = lab(t, { [ABOVE]: { mcpServers: { above: npx } }, [MCP]: { mcpServers: { docs: npx } }, 'elsewhere/one.json': { mcpServers: { above: npx } }, 'elsewhere/two.json': { mcpServers: { docs: npx } } })
+  const turns = (to, ...files) => { for (const f of files) { fs.rmSync(l.at(f), { force: true }); l.link(l.at(to), f) } }
+  l.link('../../.mcp.json', LOCAL); l.refused(LOCAL, /same file as ~\/work\/\.mcp\.json/, 'off', MCP)
+  turns('elsewhere/one.json', ABOVE, LOCAL); l.refused(LOCAL, /same file as ~\/work\/\.mcp\.json/, 'off', MCP)
+  turns('elsewhere/two.json', MCP, LOCAL); l.refused(LOCAL, /same file as ~\/work\/app\/\.mcp\.json/, 'off', MCP)
+  fs.unlinkSync(l.at(LOCAL)); l.put('elsewhere/own.json', {}); l.link(l.at('elsewhere/own.json'), LOCAL); l.does(null, 'off', MCP) // one of its own may be anywhere
+})
+
 test('Claude Code: a server from any other file has no switch', t => {
   const l = lab(t), files = ['.claude.json', '.claude/settings.json', SHARED, LOCAL]
   for (const f of files) { l.put(f, { mcpServers: { docs: npx } }); for (const action of ['off', 'on']) l.refused(f, /only turn servers from a \.mcp\.json/, action, f) }
@@ -219,7 +228,36 @@ test('.gemini/settings.json can have comments, and the other files cannot', t =>
   l.refused('.cursor/mcp.json', /does not list/, 'off', '.cursor/mcp.json')
 })
 
+test('a file for all projects that is a .mcp.json above the project is refused', t => {
+  const l = lab(t, { [ABOVE]: { mcpServers: { docs: npx } } }), f = '.cursor/mcp.json'
+  l.link(l.at(ABOVE), f); l.refused(f, /same file as ~\/work\/\.mcp\.json/, 'off', f)
+  fs.unlinkSync(l.at(f)); fs.renameSync(l.at(ABOVE), l.at('one.json')); for (const at of [f, ABOVE]) l.link(l.at('one.json'), at)
+  l.refused(f, /same file as ~\/work\/\.mcp\.json/, 'off', f)
+})
+
+test('undo never makes a server again that was deleted after the change', t => {
+  const l = lab(t)
+  for (const [f, by, put] of [['.cursor/mcp.json', { disabled: true }, mcp => ({ mcpServers: mcp })], ['.pi/agent/mcp.json', { enabled: false }, mcp => ({ mcpServers: mcp })], [OPEN, { enabled: false, disabled: true }, mcp => ({ mcp })]]) {
+    const other = { command: 'y' }
+    l.put(f, put({ docs: { type: 'local', command: 'x', ...by }, other })); const r = l.apply(l.plan('on', f))
+    l.put(f, put({ other })); const edited = l.read(f)
+    assert.equal(inspectUndo(r.id, { homeDir: l.home }).rows[0].state, 'blocked')
+    const back = l.undo(r); assert.equal(back.ok, false); assert.match(back.why, /not there any more/); assert.equal(l.read(f), edited)
+    l.put(f, put({ docs: { type: 'local', command: 'new' }, other })); assert.equal(l.undo(r).ok, true); assert.equal(l.isOn(f), false) // still there, only edited
+  }
+})
+
 // ---- safety ----
+test('nothing is read that a link reaches through a file with sign-ins, and no folder is looked into', t => {
+  const l = lab(t, { [MCP]: { mcpServers: { docs: npx } }, 'keys/store.json': { token: SECRET }, '.claude/settings.json/inside.json': { token: SECRET } }), opened = []
+  l.link('store.json', 'keys/auth.json'); l.link(l.at('keys/auth.json'), SHARED)
+  for (const how of ['readFileSync', 'openSync']) { const real = fs[how]; t.mock.method(fs, how, (p, ...more) => { opened.push(String(p)); return real(p, ...more) }) }
+  const p = l.plan('off', MCP)
+  assert.equal(p.ok, true, p.why); assert.ok(opened.includes(l.at(MCP)), 'the files that are read are seen here')
+  assert.deepEqual(opened.filter(f => /store\.json|auth\.json|inside\.json/.test(f) || f === l.at(SHARED)), [])
+  assert.deepEqual(p.seen[2].filter(([, state]) => ['closed', 'folder'].includes(state)), [[l.at(SHARED), 'closed'], [l.at('.claude/settings.json'), 'folder']])
+})
+
 test('a link to a file with sign-ins is never opened', t => {
   const l = lab(t, { '.codex/auth.json': { mcpServers: { docs: npx } } })
   l.link(l.at('.codex/auth.json'), '.cursor/mcp.json'); l.refused('.cursor/mcp.json', /cannot be read/, 'off', '.cursor/mcp.json')

@@ -13,7 +13,7 @@ import { editCodexSkills } from './codex-app.mjs'
 
 /**
  * What a change to settings can also have: agent, the tool that they belong to.
- * @typedef {{ via: 'json', file: string, path: string[], before: any, after: any, jsonc?: boolean }} JsonChange   undefined: the key is not there. jsonc: comments and trailing commas are allowed
+ * @typedef {{ via: 'json', file: string, path: string[], before: any, after: any, jsonc?: boolean, of?: string[] }} JsonChange   undefined: the key is not there. jsonc: comments and trailing commas are allowed. of: the entry that the key is about. An undo never makes it again
  * @typedef {{ via: 'opencode-rule', file: string, rule: { action: string, resource: string, effect: string }, before: number, after: number }} OpenCodeRuleChange   how often this rule is in the list: one more goes to the end, one less is the last one
  * @typedef {{ via: 'codex-skill', file: string, skill: string, before: boolean, after: boolean, cwd?: string }} CodexSkillChange   skill: a SKILL.md
  * @typedef {{ via: 'toml-table', file: string, header: string, block: string }} TomlTableChange      takes this table out
@@ -350,6 +350,7 @@ const VIA = {
     was: c => c.before, becomes: c => c.after,
     read: (text, c) => getJson(text, c.path, c),
     write(text, c, value, old) {
+      if (old !== undefined && c.of && getJson(text, c.of, c) === undefined) throw new Error('was edited after this change, and what it was about is not there any more')
       let next = setJson(text, c.path, value, c)
       // Objects that the change had to create go away with it, once they are empty.
       if (old !== undefined && value === undefined) for (let n = c.path.length - 1; n > 0; n--) {
